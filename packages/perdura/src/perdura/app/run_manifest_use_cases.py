@@ -1,6 +1,6 @@
-"""Record, once per run, the ablation configuration that run resolved.
+"""Record, once per run, the context bounds that run started with.
 
-The command identity carries both the resolved policy and the instant the run
+The command identity carries both the resolved bounds and the instant the run
 started, so a restart under the same configuration appends a second manifest
 (one per run, which is what a trajectory needs to be attributed) while an
 identical resubmission inside one run is the ordinary structural no-op.
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from perdura.kernel.ablation import AblationPolicy
 from perdura.kernel.instance.run_manifest import (
     RECORD_RUN_MANIFEST,
     RecordRunManifest,
@@ -38,20 +37,18 @@ class RunManifestRuntime(Protocol):
 async def record_run_manifest(
     runtime: RunManifestRuntime,
     *,
-    policy: AblationPolicy,
     bounds: RunContextBounds,
 ) -> AppendReceipt:
     """Commit the one durable fact stating what this run holds."""
 
     started_at = runtime.command_time()
-    # Built inline, and from the resolved projection rather than the
-    # configuration name, so the derived-id audit can read the key: `policy`
-    # and `bounds` are the content fields `RecordRunManifest`'s fingerprint
-    # covers, and the key names both here.
+    # Built inline so the derived-id audit can read the key: `bounds` is the
+    # content field `RecordRunManifest`'s fingerprint covers, and the key
+    # names it here.
     command_id = derive_ingress_command_id(
         IdempotencyKey(
             f"run-manifest:{started_at}:"
-            f"{project_run_manifest(policy, bounds).model_dump_json()}"
+            f"{project_run_manifest(bounds).model_dump_json()}"
         ),
         RECORD_RUN_MANIFEST,
     )
@@ -60,7 +57,6 @@ async def record_run_manifest(
             command_id=command_id,
             name=RECORD_RUN_MANIFEST,
             data=RecordRunManifest(
-                policy=policy,
                 bounds=bounds,
                 message_id=derive_message_id(command_id, 0),
                 occurred_at=started_at,

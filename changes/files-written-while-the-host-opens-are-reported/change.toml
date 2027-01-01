@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "files-written-while-the-host-opens-are-reported"
+
+[change.source]
+kind = "human_direction"
+summary = "A rehearsal of the consolidated runtime found that a file written while a restarted Host already answers, but before it watches the Agent's files, is never reported to the Agent."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized repairing the defects that the long-run rehearsal found, each in its own member with a test that fails without the repair."
+
+[change.contract]
+version = 1
+approved_base = "92b968af1555cb02a5d54cdd636d1078bbd89cc8" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A file created, changed or moved into a watched folder after the Host opened fires its subscription once, however late the Host starts watching that folder."
+acceptance = ["On a restarted Host whose API answers while its Agents still open, a file written and a file moved in both wake the Agent, for a subscription that had fired before.", "A file written while the Host was down does not fire a subscription that had fired before.", "Observers replaced while the Host runs report what changed between the two and repeat nothing.", "The tests fail without the change."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Host becomes ready as early as before, and stores nothing new."
+acceptance = ["No start waits for a file watch.", "No stored contract changes."]
+
+[change.contract.autonomy]
+allowed = ["Choose how a first reading recognizes a change since the Host opened", "Extend the existing file event tests"]
+requires_confirmation = ["Reporting files written while the Host was down to a subscription that had fired"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Date the first reading of a folder against the Host's opening, test it on a real restarted Host held before it watches, and state the remaining limits in the event architecture page."

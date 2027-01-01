@@ -118,7 +118,6 @@ async def test_a_fresh_login_proof_cannot_authenticate_changed_credential_bytes(
     )
     configuration = MagicMock(spec=GatewaySetupConfigurationPort)
     configuration.instance_dir = tmp_path
-    configuration.read_secret_values.return_value = {}
     configuration.resolve_secret_value.return_value = None
     configuration.im_profile_snapshot = AsyncMock(return_value=None)
     configuration.upsert_im_profile = AsyncMock(

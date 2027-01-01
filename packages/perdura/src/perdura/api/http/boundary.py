@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
 from contextlib import aclosing
 from typing import NoReturn, get_args
 
@@ -230,16 +230,6 @@ async def invoke_application[ResultT](
     return result.unwrap()
 
 
-def invoke_application_call[ResultT](
-    request: Request,
-    operation: Callable[[], Result[ResultT, BoundaryError]],
-) -> ResultT:
-    result = operation()
-    if isinstance(result, Failure):
-        _raise_boundary_error(request, result.failure())
-    return result.unwrap()
-
-
 def _boundary_problem_detail(
     request: Request,
     error: BoundaryError,
@@ -393,13 +383,14 @@ async def serialize_channel_events(
             if event.kind is ChannelEventKind.KEEPALIVE:
                 yield keepalive_payload()
                 continue
-            if event.data is None:
+            shown = event.data if event.unreadable is None else event.unreadable
+            if shown is None:
                 raise ValueError(
                     "Channel message event requires canonical message data"
                 )
             yield sse_event(
                 event.kind.value,
-                event.data.model_dump(mode="json"),
+                shown.model_dump(mode="json"),
                 event_id=None if event.cursor is None else str(event.cursor),
             )
 
@@ -411,7 +402,6 @@ __all__ = [
     "boundary_problem_response",
     "host_stopping_error",
     "invoke_application",
-    "invoke_application_call",
     "mutation_call_context",
     "request_call_context",
     "request_validation_problem_response",

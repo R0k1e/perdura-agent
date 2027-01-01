@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-events"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member lets native code register file and webhook events."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "9b79fd4aa7b9f6c79d7231459f529944fc1365c5" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "File watches and webhooks registered by native code need no Run or Step and follow the present permissions of the Context."
+acceptance = ["A file watch registered by code fires after a Host restart, and a webhook receives a request."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An approval for a subscription is valid only in the scope the person was shown."
+acceptance = ["Allow once on a file subscription admits the firings that the card names and no others."]
+
+[change.contract.autonomy]
+allowed = ["Change event source binding, file watch authority and webhook network to Context ownership"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove each gap through a real Host first, then fix it in the module that owns it and remove its line from the list of absent tools."

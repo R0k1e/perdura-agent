@@ -13,7 +13,6 @@ import { useNoticeStore } from "@/app/noticeStore";
 import { setupProviderTestUiApiV1SetupProviderTestPost } from "@/generated/ui/client";
 import {
   ModelRegistryEditor,
-  ModelRegistryToolbar,
   type ModelListStatus,
   type ModelTestResult,
 } from "@/domains/modelRegistry/ModelRegistryEditor";
@@ -29,8 +28,7 @@ import {
 } from "@/domains/modelRegistry/modelConnect";
 import { ModelConnectForm } from "@/domains/modelRegistry/ModelConnectForm";
 import {
-  defaultApiBaseForProvider,
-  draftsFromUnknownModelSettingsValue,
+  draftsFromModelEntries,
   modelSettingsPatchFromDrafts,
   providerDetailForName,
 } from "@/domains/modelRegistry/modelRegistryMappers";
@@ -49,14 +47,13 @@ import type {
 } from "@/generated/ui/schemas";
 import type {
   LocalizedSettingsDocument,
-  LocalizedSettingsField,
   LocalizedSettingsGroup,
 } from "./settingsPresentation";
 import type { ScopedSettingsTarget } from "@/domains/settings/scopedSettingsTarget";
 import type {
   DashboardRuntimeAccountUsageView,
 } from "@/generated/ui/schemas";
-import type { ProviderDescriptor } from "@/generated/ui/schemas";
+import { ProviderOptionsCatalogView, type ProviderDescriptor } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import { failureStatement, FailureNote } from "@/infra/platform/failurePresentation";
 import {
@@ -64,6 +61,7 @@ import {
   mutationRequestOptions,
 } from "@/infra/platform/mutationIntent";
 import { Button } from "@/primitives/Button";
+import { Select } from "@/primitives/Select";
 import { ConfirmDialog } from "@/primitives/dialog/ConfirmDialog";
 import { AnchoredPopover } from "@/primitives/popover/AnchoredPopover";
 import {
@@ -77,17 +75,13 @@ import {
   fieldEditableAtTarget,
   findScopedField,
   inheritedValueOptionLabel,
-  isRecord,
-  type ModelsFieldMetadataView,
 } from "./scopedFieldMetadata";
 import { useAutoSave } from "./useAutoSave";
-import { SettingsDraftRecovery, useSettingsDraftRecovery } from "./SettingsDraftRecovery";
+import { SettingsDraftRecovery, useImmediateSettingsSave, useSettingsDraftRecovery } from "./SettingsDraftRecovery";
 import { settingsFieldAnchorId } from "./settingsSearch";
 import { CapacityMeter } from "@/primitives/CapacityMeter";
 import { settingsGroupAnchorId } from "./settingsSearch";
 import { hint, whenTruncated } from "@/primitives/tooltip";
-
-type EditableModelDraft = ModelRegistryDraft;
 
 type AccountUsageDetailView = {
   label: string;
@@ -119,34 +113,29 @@ export function ModelsSection({
   const [testResults, setTestResults] = useState<Map<string, ModelTestResult>>(new Map());
   const [testingModelId, setTestingModelId] = useState<string | null>(null);
 
-  async function handleTest(model: EditableModelDraft) {
+  async function handleTest(model: ModelRegistryDraft) {
     if (testingModelId !== null) {
       return;
     }
     setTestingModelId(model.id);
     const signature = modelTestSignature(model, providerDetails);
+    const record = (result: ModelTestResult) => setTestResults((current) => new Map(current).set(model.id, result));
     try {
-      const intent = createMutationIntent({ modelId: model.id });
-      const result = await setupProviderTestUiApiV1SetupProviderTestPost(
-        {
-          model_entry: providerTestRequest(model, providerDetails).model_entry,
-          auth_mode: model.auth_mode,
-        },
-        mutationRequestOptions(intent),
-        api.fetch,
-      );
-      setTestResults((prev) =>
-        new Map(prev).set(model.id, {
-          kind: "answered",
-          response: result,
-          signature,
-        }),
-      );
-    } catch (error) {
-      setTestResults((prev) => new Map(prev).set(model.id, { kind: "failed", failure: error, signature }));
+      record({ kind: "answered", response: await testDraft(model, model.auth_mode), signature });
+    } catch (failure) {
+      record({ kind: "failed", failure, signature });
     } finally {
       setTestingModelId(null);
     }
+  }
+
+  function testDraft(draft: ModelRegistryDraft, authMode?: ModelRegistryDraft["auth_mode"]) {
+    const request = providerTestRequest(draft, providerDetails);
+    return setupProviderTestUiApiV1SetupProviderTestPost(
+      authMode === undefined ? request : { ...request, auth_mode: authMode },
+      mutationRequestOptions(createMutationIntent({ modelId: draft.id })),
+      api.fetch,
+    );
   }
   const scopedRegistryField =
     scopedSettingsDocument === null
@@ -156,15 +145,9 @@ export function ModelsSection({
     scopedSettingsDocument === null
       ? null
       : findScopedField(scopedSettingsDocument, "models.default_model_id");
-  const providerDetails = modelProviderDetails(scopedRegistryField);
-  const effectiveDefaultModelId =
-    typeof scopedDefaultModelValueField?.effective_value === "string"
-      ? scopedDefaultModelValueField.effective_value
-      : "";
-  const registrySourceModels =
-    scopedRegistryField !== null
-      ? editableModelDraftsFromScopedValue(scopedRegistryField.effective_value)
-      : [];
+  const registryMetadata = scopedRegistryField?.metadata;
+  const providerDetails = useMemo(() => ProviderOptionsCatalogView.safeParse(registryMetadata).data?.protocol_details ?? [], [registryMetadata]);
+  const canonical = registryDraftOf(scopedSettingsDocument);
   const {
     probes: subscriptionProbes,
     recheck: recheckSubscriptions,
@@ -172,12 +155,13 @@ export function ModelsSection({
     refreshFailure: subscriptionRefreshFailure,
   } =
     useSubscriptionProbes(api, providerDetails, onRefreshScopedSettings);
-  const [{ defaultModelId, modelsDraft }, setRegistryDraft] = useState({ defaultModelId: effectiveDefaultModelId, modelsDraft: registrySourceModels });
-  const setDefaultModelId = (value: string) => setRegistryDraft(current => ({ ...current, defaultModelId: value }));
-  const setModelsDraft = (value: EditableModelDraft[] | ((current: EditableModelDraft[]) => EditableModelDraft[])) => setRegistryDraft(current => ({ ...current, modelsDraft: typeof value === "function" ? value(current.modelsDraft) : value }));
-  const latestCanonical = useRef({ document: scopedSettingsDocument, defaultModelId: effectiveDefaultModelId, models: registrySourceModels });
-  latestCanonical.current = { document: scopedSettingsDocument, defaultModelId: effectiveDefaultModelId, models: registrySourceModels };
+  const [{ defaultModelId, modelsDraft }, setRegistryDraft] = useState(canonical);
+  const latestCanonical = useRef({ document: scopedSettingsDocument, draft: canonical });
+  latestCanonical.current = { document: scopedSettingsDocument, draft: canonical };
   const recovery = useSettingsDraftRecovery();
+  const scopedModelSave = useImmediateSettingsSave(onSaveScopedSettings, (error) => {
+    pushFailureNotice(t("settings.modelsSection.saveDefaultFailed"), error);
+  });
   const [saveFailure, setSaveFailure] = useState<unknown>(null);
   const saveIntent = useRef(onSaveScopedSettings);
   const modelEdits = useRef({ version: 0, saved: 0 });
@@ -203,33 +187,17 @@ export function ModelsSection({
 
   useEffect(() => {
     if (modelEdits.current.version !== modelEdits.current.saved) return;
-    const nextModels =
-      scopedRegistryField !== null
-        ? editableModelDraftsFromScopedValue(scopedRegistryField.effective_value)
-        : [];
-    setDefaultModelId(effectiveDefaultModelId);
-    setModelsDraft(nextModels);
-  }, [effectiveDefaultModelId, scopedRegistryField?.effective_value]);
+    setRegistryDraft(canonical);
+  }, [canonical.defaultModelId, scopedRegistryField?.effective_value]);
 
   const selectedModelIndex = selectedIndexIn(modelsDraft, selectedModelId, defaultModelId);
 
   const duplicateModelIds = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const model of modelsDraft) {
-      const id = model.model_id.trim();
-      if (id) {
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-      }
-    }
-    return new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id));
+    const ids = modelsDraft.map((model) => model.model_id.trim()).filter(Boolean);
+    return new Set(ids.filter((id, index) => ids.indexOf(id) !== index));
   }, [modelsDraft]);
 
-  const modelsDirty =
-    registryEditable &&
-    modelEdits.current.version !== modelEdits.current.saved;
-
-  const registryDirty =
-    registryEditable && modelsDirty && duplicateModelIds.size === 0;
+  const registryDirty = registryEditable && modelEdits.current.version !== modelEdits.current.saved && duplicateModelIds.size === 0;
   const saveModelsRegistry = async (save = saveIntent.current) => {
     const validationMessage = validateRegistryForSave(defaultModelId, modelsDraft);
     if (validationMessage !== null) {
@@ -242,12 +210,8 @@ export function ModelsSection({
     try {
       await save({ models: modelSettingsPatchFromDrafts(defaultModelId, modelsDraft, providerDetails) });
       modelEdits.current.saved = dispatchedVersion;
-      if (modelEdits.current.version === dispatchedVersion && latestCanonical.current.document !== dispatchedDocument) {
-        setDefaultModelId(latestCanonical.current.defaultModelId);
-        setModelsDraft(latestCanonical.current.models);
-      } else {
-        setModelsDraft((current) => [...current]);
-      }
+      const settled = modelEdits.current.version === dispatchedVersion && latestCanonical.current.document !== dispatchedDocument;
+      setRegistryDraft((current) => settled ? latestCanonical.current.draft : { ...current });
       setSaveFailure(null);
     } catch (error) {
       setSaveFailure(error);
@@ -260,13 +224,9 @@ export function ModelsSection({
     ...providerDetails.map((detail) => detail.name),
     ...modelsDraft.map((model) => model.protocol),
   ]);
-  const duplicateRegistryIds = new Set(
-    [...new Set(modelsDraft.map((model) => model.model_id.trim()).filter((id) => id.length > 0))]
-      .filter((id) => modelsDraft.filter((model) => model.model_id.trim() === id).length > 1),
-  );
   function updateModel(
     index: number,
-    updater: (model: EditableModelDraft) => EditableModelDraft,
+    updater: (model: ModelRegistryDraft) => ModelRegistryDraft,
   ) {
     markModelEdit();
     setRegistryDraft(current => {
@@ -282,10 +242,9 @@ export function ModelsSection({
   }
 
   /** Adds one model to the registry, makes it the reader's place and saves. */
-  function addDraft(draft: EditableModelDraft) {
+  function addDraft(draft: ModelRegistryDraft) {
     markModelEdit();
-    setModelsDraft((current) => [...current, draft]);
-    if (!defaultModelId) setDefaultModelId(draft.model_id);
+    setRegistryDraft((current) => ({ defaultModelId: current.defaultModelId || draft.model_id, modelsDraft: [...current.modelsDraft, draft] }));
     setSelectedModelId(draft.model_id);
     setAdding(false);
     setConnectFailure(null);
@@ -299,11 +258,7 @@ export function ModelsSection({
     setConnectFailure(null);
     const draft = connectedDraft({ idPrefix: "settings-model", fields, existing: modelsDraft, providerDetails });
     try {
-      const response = await setupProviderTestUiApiV1SetupProviderTestPost(
-        providerTestRequest(draft, providerDetails),
-        mutationRequestOptions(createMutationIntent({ modelId: draft.model_id })),
-        api.fetch,
-      );
+      const response = await testDraft(draft);
       if (response.ok) addDraft(draft);
       else setConnectFailure(providerTestFailure(response));
     } catch (error) {
@@ -313,7 +268,7 @@ export function ModelsSection({
     }
   }
 
-  function duplicateModel(model: EditableModelDraft) {
+  function duplicateModel(model: ModelRegistryDraft) {
     const modelId = uniqueModelId(`${model.model_id}-copy`, modelsDraft.map((candidate) => candidate.model_id));
     addDraft({ ...model, id: `settings-model:copy:${modelId}`, model_id: modelId });
   }
@@ -340,18 +295,14 @@ export function ModelsSection({
 
   // The single removal authority. The default model never reaches it: its menu
   // item is disabled, so a live reference cannot be deleted from under itself.
-  function removeModel(removed: EditableModelDraft) {
+  function removeModel(removed: ModelRegistryDraft) {
     markModelEdit();
     const nextModels = modelsDraft.filter((model) => model.id !== removed.id);
-    setModelsDraft(nextModels);
+    setRegistryDraft((current) => ({ ...current, modelsDraft: nextModels }));
     setSelectedModelId(nextModels[Math.min(selectedModelIndex, nextModels.length - 1)]?.model_id ?? null);
     setLocalError("");
     bumpModelsCommit();
   }
-  const defaultModelEffectiveValue =
-    typeof scopedDefaultModelValueField?.effective_value === "string"
-      ? scopedDefaultModelValueField.effective_value
-      : null;
   const defaultModelLocalValue =
     typeof scopedDefaultModelValueField?.local_value === "string"
       ? scopedDefaultModelValueField.local_value
@@ -366,7 +317,7 @@ export function ModelsSection({
     ...new Set(
       [
         ...registryModelIds,
-        defaultModelEffectiveValue ?? "",
+        canonical.defaultModelId,
         defaultModelLocalValue ?? "",
       ]
         .map((value) => value.trim())
@@ -377,7 +328,7 @@ export function ModelsSection({
     ? defaultModelId
     : (defaultModelLocalValue ?? "");
 
-  function modelStatus(model: EditableModelDraft): ModelListStatus {
+  function modelStatus(model: ModelRegistryDraft): ModelListStatus {
     const provider = providerDetails.find((detail) => detail.name === model.protocol);
     return provider?.requires_api_key === true && model.api_key_ref === "" && model.api_key === "" ? "attention" : "ready";
   }
@@ -385,16 +336,14 @@ export function ModelsSection({
   function changeDefaultModel(nextValue: string) {
     if (registryEditable) {
       markModelEdit();
-      setDefaultModelId(nextValue);
+      setRegistryDraft((current) => ({ ...current, defaultModelId: nextValue }));
       bumpModelsCommit();
       return;
     }
-    void onSaveScopedSettings({
+    scopedModelSave.save({
       models: {
         default_model_id: nextValue.length === 0 ? null : nextValue,
       },
-    }).catch((caught: unknown) => {
-      pushFailureNotice(t("settings.modelsSection.saveDefaultModelFailed"), caught);
     });
   }
 
@@ -417,16 +366,25 @@ export function ModelsSection({
       </div>
     ) : (
       <div id={settingsFieldAnchorId("models.default_model_id")} tabIndex={-1}>
-        <ModelRegistryToolbar
-          defaultModelDetail={undefined}
-          defaultModelLabel={scopedDefaultModelValueField.title}
-          defaultModelOptions={[
-            { label: inheritedValueOptionLabel(scopedDefaultModelValueField), value: "" },
-            ...defaultModelOptions.map((option) => ({ label: option, value: option })),
-          ]}
-          defaultModelValue={defaultModelSelectValue}
-          onDefaultModelChange={changeDefaultModel}
-        />
+        <Grid columns="implicit" gap="loose" className="model-registry-detail-toolbar">
+          <Grid columns="single" gap="tight" className="model-registry-default-field">
+            <Grid as="label" align="center" columns="implicit" gap="normal" className="model-registry-default-control">
+              <span>{scopedDefaultModelValueField.title}</span>
+              <Select
+                // The inherited choice keeps this list non-empty, so this string never reaches the screen.
+                ariaLabel={scopedDefaultModelValueField.title}
+                emptyOptionsMessage={scopedDefaultModelValueField.title}
+                onChange={changeDefaultModel}
+                options={[
+                  { label: inheritedValueOptionLabel(scopedDefaultModelValueField), value: "" },
+                  ...defaultModelOptions.map((option) => ({ label: option, value: option })),
+                ]}
+                placeholder={scopedDefaultModelValueField.title}
+                value={defaultModelSelectValue}
+              />
+            </Grid>
+          </Grid>
+        </Grid>
       </div>
     );
 
@@ -439,14 +397,12 @@ export function ModelsSection({
       <SettingsDraftRecovery failure={saveFailure} onRetry={() => saveModelsRegistry(recovery?.retry ?? onSaveScopedSettings)} onReload={async () => {
         try {
           const reloaded = recovery === null ? scopedSettingsDocument : await recovery.reload();
-          const defaultValue = reloaded?.fields.find((field) => field.key === "models.default_model_id")?.effective_value;
-          const registryValue = reloaded?.fields.find((field) => field.key === "models.models")?.effective_value;
           modelEdits.current.saved = modelEdits.current.version;
-          setDefaultModelId(typeof defaultValue === "string" ? defaultValue : "");
-          setModelsDraft(editableModelDraftsFromScopedValue(registryValue));
+          setRegistryDraft(registryDraftOf(reloaded));
           setSaveFailure(null);
         } catch (failure) { setSaveFailure(failure); }
       }} />
+      {scopedModelSave.note}
       {localError ? (
         <p className="status-error">{localError}</p>
       ) : duplicateModelIds.size > 0 ? (
@@ -522,15 +478,13 @@ export function ModelsSection({
                   onTest={() => { void handleTest(selectedModel); }}
                   source={modelSourceLine(selectedModel, providerDetails)}
                   testing={testingModelId === selectedModel.id}
-                  title={displayModelLabel(selectedModel, duplicateRegistryIds)}
+                  title={displayModelLabel(selectedModel, duplicateModelIds)}
                 />
               )}
-              duplicateNames={duplicateRegistryIds}
-              emptyDetail=""
+              duplicateNames={duplicateModelIds}
               emptyTitle={t("settings.modelsSection.noRegisteredModelsTitle")}
               listFooter={registryEditable ? (
                 <LocalSubscriptionList
-                  catalogPending={false}
                   connectedProviders={new Set(modelsDraft.map((model) => model.protocol))}
                   importingProvider={null}
                   onImport={importSubscription}
@@ -547,25 +501,6 @@ export function ModelsSection({
               onAdd={() => setAdding(true)}
               onChange={updateModel}
               onCommit={bumpModelsCommit}
-              onProviderChange={(model, nextProvider, nextProviderDetail) => {
-                const currentProviderDetail = providerDetailForName(
-                  providerDetails,
-                  model.protocol,
-                );
-                const currentApiBase = model.api_base.trim();
-                const currentProviderDefault = defaultApiBaseForProvider(currentProviderDetail);
-                const nextProviderDefault = defaultApiBaseForProvider(nextProviderDetail);
-                const nextApiBase =
-                  currentApiBase.length === 0 || currentApiBase === currentProviderDefault
-                    ? nextProviderDefault
-                    : model.api_base;
-                return {
-                  ...model,
-                  protocol: nextProvider,
-                  auth_mode: nextProviderDetail?.auth_mode ?? null,
-                  api_base: nextApiBase,
-                };
-              }}
               onSelect={(index) => {
                 setSelectedModelId(modelsDraft[index]?.model_id ?? null);
                 setAdding(false);
@@ -586,8 +521,15 @@ export function ModelsSection({
   );
 }
 
+/** The registry a settings document holds, as the editor drafts it. */
+function registryDraftOf(document: { fields: readonly { key: string; effective_value?: unknown }[] } | null): { defaultModelId: string; modelsDraft: ModelRegistryDraft[] } {
+  const value = (key: string) => document?.fields.find((field) => field.key === key)?.effective_value;
+  const defaultModelId = value("models.default_model_id");
+  return { defaultModelId: typeof defaultModelId === "string" ? defaultModelId : "", modelsDraft: draftsFromModelEntries(value("models.models"), "settings-model") };
+}
+
 function modelTestSignature(
-  model: EditableModelDraft,
+  model: ModelRegistryDraft,
   providerDetails: readonly ProviderDescriptor[],
 ): string {
   return JSON.stringify({
@@ -608,7 +550,7 @@ export function selectedIndexIn(
 
 /** How a model reaches its provider, in the words of the list and the detail head. */
 function modelSourceLine(
-  model: EditableModelDraft,
+  model: ModelRegistryDraft,
   providerDetails: readonly ProviderDescriptor[],
   brief = false,
 ): string {
@@ -621,7 +563,7 @@ function modelSourceLine(
 function ModelDetailHead({ editable, isDefault, model, onDelete, onDuplicate, onSetDefault, onTest, source, testing, title }: {
   editable: boolean;
   isDefault: boolean;
-  model: EditableModelDraft;
+  model: ModelRegistryDraft;
   onDelete: () => void;
   onDuplicate: () => void;
   onSetDefault: () => void;
@@ -784,78 +726,21 @@ function parseAccountUsageDetail(line: string): AccountUsageDetailView {
   };
 }
 
-function modelProviderDetails(field: LocalizedSettingsField | null): ProviderDescriptor[] {
-  if (!isModelsFieldMetadata(field?.metadata)) {
-    return [];
-  }
-  return field.metadata.protocol_details;
-}
-
-function isModelsFieldMetadata(value: unknown): value is ModelsFieldMetadataView {
-  if (!isRecord(value)) {
-    return false;
-  }
-  if (!Array.isArray(value.protocol_details)) {
-    return false;
-  }
-  return value.protocol_details.every(isProviderDescriptor);
-}
-
-function isProviderDescriptor(value: unknown): value is ProviderDescriptor {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return (
-    typeof value.name === "string"
-    && typeof value.auth_mode === "string"
-    && (typeof value.default_api_base_url === "string" || value.default_api_base_url === null)
-    && typeof value.auth_label === "string"
-    && typeof value.auth_copy === "string"
-    && typeof value.requires_api_key === "boolean"
-    && typeof value.accepts_auth_file === "boolean"
-    && typeof value.account_usage_access_mode === "string"
-    && (value.supports_custom_base_url === undefined || typeof value.supports_custom_base_url === "boolean")
-    && (typeof value.auth_file_path === "string" || value.auth_file_path === null)
-    && typeof value.login_status === "string"
-  );
-}
-
 function uniqueSorted(items: string[]): string[] {
   return [...new Set(items.filter(Boolean))].sort((left, right) => left.localeCompare(right));
 }
 
-function editableModelDraftsFromScopedValue(value: unknown): EditableModelDraft[] {
-  return draftsFromUnknownModelSettingsValue(value, "settings-model");
-}
-
 function validateRegistryForSave(
   defaultModelId: string,
-  models: readonly EditableModelDraft[],
+  models: readonly ModelRegistryDraft[],
 ): string | null {
-  if (models.length === 0) {
-    return t("settings.modelsSection.validation.addAtLeastOneModel");
-  }
-  const normalizedDefault = defaultModelId.trim();
-  if (normalizedDefault.length === 0) {
-    return t("settings.modelsSection.validation.selectDefaultModel");
-  }
+  const missing = (field: "model_id" | "model_name" | "protocol") => models.some((model) => model[field].trim() === "");
   const modelIds = models.map((model) => model.model_id.trim());
-  if (modelIds.some((modelId) => modelId.length === 0)) {
-    return t("settings.modelsSection.validation.everyModelNeedsId");
-  }
-  const modelNames = models.map((model) => model.model_name.trim());
-  if (modelNames.some((modelName) => modelName.length === 0)) {
-    return t("settings.modelsSection.validation.everyModelNeedsName");
-  }
-  const providers = models.map((model) => model.protocol.trim());
-  if (providers.some((provider) => provider.length === 0)) {
-    return t("settings.modelsSection.validation.everyModelNeedsProvider");
-  }
-  if (new Set(modelIds).size !== modelIds.length) {
-    return t("settings.modelsSection.duplicateModelIds");
-  }
-  if (!modelIds.includes(normalizedDefault)) {
-    return t("settings.modelsSection.validation.defaultModelMustReferenceConfigured");
-  }
-  return null;
+  if (models.length === 0) return t("settings.modelsSection.validation.addAtLeastOneModel");
+  if (defaultModelId.trim() === "") return t("settings.modelsSection.validation.selectDefaultModel");
+  if (missing("model_id")) return t("settings.modelsSection.validation.everyModelNeedsId");
+  if (missing("model_name")) return t("settings.modelsSection.validation.everyModelNeedsName");
+  if (missing("protocol")) return t("settings.modelsSection.validation.everyModelNeedsProvider");
+  if (new Set(modelIds).size !== modelIds.length) return t("settings.modelsSection.duplicateModelIds");
+  return modelIds.includes(defaultModelId.trim()) ? null : t("settings.modelsSection.validation.defaultModelMustReferenceConfigured");
 }

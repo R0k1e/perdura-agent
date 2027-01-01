@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-aging"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime test migration of aged Context history and recovery. Use actual native Inference and CodeRun commands in the shared aged Context fixture and retain the existing Step history read and upgrade evidence."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "9f5497b8b76e0d6e263f87c7ef3d63113476a379" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An aged Context is made through the real native execution command path with its own immutable configurations and recorded Inference and CodeRun facts."
+acceptance = ["A native aged store opens, selectively reads configurations, isolates damaged ended configurations, and reopens after writing new facts; existing legacy cases retain their exact assertions."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Native history, receipt recovery and stored views retain their facts across recovery."
+acceptance = ["A native aged history read matches the current state, and receipt recovery after a missing or stale projection preserves native usage and code facts. Existing Step archive recovery evidence remains present."]
+
+[change.contract.autonomy]
+allowed = ["Change test fixtures and tests of storage and recovery; preserve legacy read evidence"]
+requires_confirmation = ["Changing a user-visible product behavior", "Changing a decision in the runtime plan"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Admit native inferences, commit real code submissions, claims and settlements, and end the inferences. Use their committed facts for aged storage and receipt recovery tests."

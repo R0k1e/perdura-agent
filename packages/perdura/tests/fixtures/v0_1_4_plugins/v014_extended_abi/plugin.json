@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "v014-extended-abi",
+  "version": "0.1.0",
+  "description": "Immutable v0.1.4 plugin fixture covering events, IMSetupContract, ports, tool result presentation, and permissions.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "definitions": [
+        {
+          "name": "plugin.v014-extended-abi.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

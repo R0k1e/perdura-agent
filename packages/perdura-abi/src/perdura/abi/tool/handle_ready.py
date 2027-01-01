@@ -5,8 +5,10 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Annotated, Literal
 
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import OperationOutcome, SyscallError, SyscallResult
 from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -15,23 +17,6 @@ from perdura.primitive.identities import (
     RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field
-
-
-@unique
-class HandleIdentityKind(StrEnum):
-    CODE = "code"
-    SHELL_INVOCATION = "shell_invocation"
-    MCP_CALL = "mcp_call"
-    WEB_DOWNLOAD = "web_download"
-    RUNTIME_INSTALL = "runtime_install"
-    RUNTIME_PACKAGE = "runtime_package"
-    WEB_SEARCH = "web_search"
-    WEB_REQUEST = "web_request"
-    EMAIL_CONNECT = "email_connect"
-    IM_SETUP = "im_setup"
-    IM_ACTIVATION = "im_activation"
-    CONTEXT_GOAL = "context_goal"
-    BROWSER_WAIT = "browser_wait"
 
 
 @unique
@@ -201,6 +186,8 @@ class CodeHandleIdentity(BaseModel):
 
 
 class ContextGoalIdentity(BaseModel):
+    """A creator's goal-result readiness recorded before Contexts lost their goal."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal[HandleIdentityKind.CONTEXT_GOAL] = HandleIdentityKind.CONTEXT_GOAL
@@ -256,9 +243,6 @@ class HandleOperationSubmission(BaseModel):
     # complete the operation; the runtime does not synthesize a deadline.
     timeout_seconds: float | None = Field(gt=0.0)
     host_admission: WebTransferAdmission | None = None
-    # True leaves the Operation pre-effect after submission. A driver that
-    # queues the work behind its own worker records the start itself, through
-    # `record_handle_operation_started`, when the worker begins sending.
     defer_start: bool = False
 
 
@@ -280,6 +264,10 @@ class HandleCompletionWithResult(BaseModel):
     operation: str = Field(min_length=1)
     status: Literal[OperationOutcome.SUCCEEDED] = OperationOutcome.SUCCEEDED
     result: SyscallResult
+    # The external sources the work read, each with the version it read.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 class HandleCompletionWithError(BaseModel):
@@ -304,7 +292,7 @@ HandleCompletion = Annotated[
 
 
 class HandleReady(BaseModel):
-    """Durable owner-targeted readiness fact; result data stays in OperationState."""
+    """Durable owner-targeted readiness fact; result data stays with its Operation."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -327,7 +315,6 @@ __all__ = [
     "HandleCompletionKind",
     "HandleCompletionWithError",
     "HandleCompletionWithResult",
-    "HandleIdentityKind",
     "HandleOperationSubmission",
     "HandlePublicIdentity",
     "HandleReady",

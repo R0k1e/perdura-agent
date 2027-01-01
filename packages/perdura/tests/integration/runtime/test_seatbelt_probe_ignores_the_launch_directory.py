@@ -25,8 +25,6 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     probe_os_sandbox_capabilities,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.work")
-
 _sandbox_exec = shutil.which("sandbox-exec")
 
 

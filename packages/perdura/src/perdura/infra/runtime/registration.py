@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from anyio import CancelScope, move_on_after
+from loguru import logger
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.json import JsonObject
@@ -15,6 +16,7 @@ from perdura.abi.plugin.host_ports import (
     EffectPreparation,
     KernelOperationRegistration,
     PluginKernelOpContextScope,
+    PluginKernelOpProcessScope,
     PluginKernelOpRegistrar,
     PluginKernelOpRunScope,
     PluginKernelOpRuntimeOwner,
@@ -27,32 +29,16 @@ from perdura.abi.plugin.ownership import (
 )
 from perdura.abi.plugin.resource_driver import ResourceDriver
 from perdura.abi.plugin.ui import PluginUiResolver
-from perdura.app.config.final_bootstrap import FinalBootstrapConfig
+from perdura.kernel.agent.plugin_driver_registry import StartedRuntime
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
-    RunResourceAuthority,
+    HeldSessionAuthority,
 )
-from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.kernel.vfs.port import IVFSDispatcher
-from perdura.kernel.vfs.rate_limits import OpRateLimit
 from perdura.primitive.identities import ContextId, RunId
 
 # Type-boundary rationale: ResourceDriver's schema parameter is supplied by external Plugins at
 # runtime, so the host registry must erase that one generic parameter.
-
-
-def build_vfs_dispatcher(bootstrap: FinalBootstrapConfig) -> VFSDispatcher:
-    """Build the concrete VFS dispatcher from validated runtime configuration."""
-
-    limits = {
-        entry.operation: OpRateLimit(
-            max_concurrent=entry.limit.max_concurrent,
-            rate=entry.limit.rate,
-            window_secs=entry.limit.window_secs,
-        )
-        for entry in bootstrap.runtime.syscall_limits
-    }
-    return VFSDispatcher(rate_limit_fn=limits.get)
 
 
 @runtime_checkable
@@ -146,6 +132,7 @@ class RuntimeDriverRegistry:
         self._plugin_ui_bound_drivers: dict[int, BrowserDashboardDriver] = {}
         self._pending: list[_RegistrarInstallation] = []
         self._installed: dict[int, _RegistrarInstallation] = {}
+        self._foreign_runtimes: dict[str, list[StartedRuntime]] = {}
 
     def install_execution_registrar(
         self,
@@ -295,6 +282,13 @@ class RuntimeDriverRegistry:
             if isinstance(registrar, PluginKernelOpContextScope)
         )
 
+    async def release_process(self, context_id: ContextId) -> None:
+        """Release what the resident process of the Context's code held."""
+
+        for registrar in self._registrars():
+            if isinstance(registrar, PluginKernelOpProcessScope):
+                await registrar.release_process(context_id)
+
     def _run_scoped_registrars(self) -> tuple[PluginKernelOpRunScope, ...]:
         return tuple(
             registrar
@@ -310,6 +304,7 @@ class RuntimeDriverRegistry:
     def release_owner(self, owner: str) -> None:
         """Release every kernel operation this registration owner contributed."""
 
+        self._foreign_runtimes.pop(owner, None)
         self._pending = [entry for entry in self._pending if entry.owner != owner]
         released = tuple(
             registrar_id
@@ -355,20 +350,69 @@ class RuntimeDriverRegistry:
             return holders[0]
         return None
 
-    def run_resource_authorities(
+    def holds_sessions(self, context_id: ContextId) -> bool:
+        """Whether releasing this Context could end something still open.
+
+        A driver Perdura ships lists its sessions, and its other work is a
+        recorded operation. Any other runtime may keep a connection, a task or
+        plain memory without a record, so once it has started it counts as a
+        session unless it lists its own.
+        """
+
+        return any(
+            entry.registrar.held_by(context_id=context_id)
+            for entry in self._entries()
+            if isinstance(entry.registrar, HeldSessionAuthority)
+        ) or any(
+            (started := runtime.acquired) is not None
+            and not isinstance(started, HeldSessionAuthority)
+            for runtimes in self._foreign_runtimes.values()
+            for runtime in runtimes
+        )
+
+    async def close_sessions(self, context_id: ContextId) -> None:
+        """Close every session a driver lists for the Context."""
+
+        for entry in self._entries():
+            driver = entry.registrar
+            if not isinstance(driver, HeldSessionAuthority):
+                continue
+            for session in driver.held_by(context_id=context_id):
+                try:
+                    await driver.release_held(session, context_id=context_id)
+                except Exception:
+                    logger.exception(
+                        "A resting session could not be closed; "
+                        "context_id={} handle_type={}",
+                        context_id,
+                        session.handle_type,
+                    )
+
+    def expect_foreign(self, owner: str) -> None:
+        """`owner` is about to install a package Perdura does not ship."""
+
+        self._foreign_runtimes[owner] = []
+
+    def track_runtime(self, runtime: StartedRuntime, *, owner: str) -> None:
+        """Remember a runtime `owner` may start, if its package is a foreign one."""
+
+        if owner in self._foreign_runtimes:
+            self._foreign_runtimes[owner].append(runtime)
+
+    def session_authorities(
         self,
         *,
         chain: ContributionOwnerChain,
-    ) -> tuple[RunResourceAuthority, ...]:
-        """Return every driver on *chain* that lists the sessions a Task holds."""
+    ) -> tuple[HeldSessionAuthority, ...]:
+        """Return every driver on *chain* that lists the sessions a Context holds."""
 
         scopes = frozenset(chain)
-        found: list[RunResourceAuthority] = []
+        found: list[HeldSessionAuthority] = []
         for entry in self._entries():
             registrar = entry.registrar
             if entry.scope not in scopes:
                 continue
-            if not isinstance(registrar, RunResourceAuthority):
+            if not isinstance(registrar, HeldSessionAuthority):
                 continue
             if any(registrar is seen for seen in found):
                 continue
@@ -438,6 +482,17 @@ class RuntimeDriverRegistry:
         if isinstance(registrar, PluginKernelOpRuntimeOwner):
             return registrar.acquire_runtime_registrar()
         return registrar
+
+    def is_operation_of_foreign_package(
+        self, operation_name: str, *, chain: ContributionOwnerChain
+    ) -> bool:
+        """Whether a package Perdura does not ship serves this operation here."""
+
+        registrar = self.resolve_execution_registrar(operation_name, chain=chain)
+        return registrar is not None and any(
+            entry.registrar is registrar and entry.owner in self._foreign_runtimes
+            for entry in self._entries()
+        )
 
     def _track_special_driver(self, handler: object) -> None:
         if isinstance(handler, BrowserDashboardDriver):

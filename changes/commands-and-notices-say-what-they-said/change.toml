@@ -1,0 +1,70 @@
+[change]
+schema_version = 2
+id = "commands-and-notices-say-what-they-said"
+
+[change.source]
+kind = "agent_direction"
+summary = "An audit of the rewrite found missing Plugin cleanup and changes in command output, notices and retained evidence."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 to reproduce and repair the reported faults. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Plugins release each Run once when its work ends."
+acceptance = ["Observe the operation identity through overlapping code, cancellation, failure and restart."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Provider testing rejects incomplete selections."
+acceptance = ["Name supplied options requiring protocol and model."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Scripts can read token paths and resume a failed run."
+acceptance = ["Parse JSON paths and connected read and wait instructions."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Personal reports its model choice."
+acceptance = ["Observe one diagnostic when a model is supplied."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "A failed model save reaches the person after navigation."
+acceptance = ["Leave Settings before the rejection."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "Event and Activity pages show command evidence."
+acceptance = ["Read the latest time and exit code and available counts, duration, status and pause reason."]
+
+[[change.contract.requirements]]
+id = "REQ-007"
+outcome = "Failed sends reach the person after Agent handling."
+acceptance = ["Observe Personal before and after the handling Inference and after a new send."]
+
+[[change.contract.requirements]]
+id = "REQ-008"
+outcome = "Converted Steps retain readable inputs and actions."
+acceptance = ["Check a released store and describe the retained evidence without the system prompt."]
+
+[[change.contract.requirements]]
+id = "REQ-009"
+outcome = "Plugin factories have one owner at a time."
+acceptance = ["Cancel the first caller with a second waiting and observe factory overlap."]
+
+[change.contract.autonomy]
+allowed = ["Repair reproduced faults through existing paths and correct the recovery guide"]
+requires_confirmation = ["Changes to Plugin interfaces or the execution model"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006", "REQ-007", "REQ-008", "REQ-009"]
+action = "Exercise each boundary before repair and verify the corrected behavior with focused checks and repository validation."

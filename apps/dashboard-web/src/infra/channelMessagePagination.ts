@@ -1,6 +1,8 @@
 import type {
-  DashboardChannelMessagePageOutput,
   ChannelMessageViewOutput,
+  DashboardChannelActivityItemOutput,
+  DashboardChannelActivityPageOutput,
+  ChannelMessagePageOutput,
 } from "@/generated/ui/schemas";
 
 /**
@@ -103,9 +105,70 @@ export function liveChannelMessagesNotServed(
  * against each other, so it is never consulted.
  */
 export function flattenChannelMessagePages(
-  pages: readonly DashboardChannelMessagePageOutput[] | undefined,
+  pages: readonly ChannelMessagePageOutput[] | undefined,
 ): IndexedChannelMessages {
   return indexChannelMessages(
     [...(pages ?? [])].reverse().map((page) => [...page.messages].reverse()),
   );
+}
+
+/** Stable identity of one item in a channel activity page. */
+export function activityItemKey(item: DashboardChannelActivityItemOutput): string | null {
+  if (item.kind === "message" && item.message != null) {
+    return `message:${item.message.message_id}`;
+  }
+  if (item.kind === "code_run" && item.code_run != null) {
+    return `code_run:${item.code_run.code_run_id}`;
+  }
+  return null;
+}
+
+export type FlattenedChannelActivity = Readonly<{
+  servedMessages: IndexedChannelMessages;
+  codeRunItems: readonly DashboardChannelActivityItemOutput[];
+  orderKeyByMessageId: ReadonlyMap<string, number>;
+}>;
+
+/**
+ * Flatten newest-first channel activity pages into one oldest-first view of
+ * messages and CodeRuns.
+ *
+ * Pages arrive newest-first (`[head, ...archive, ...history]`) and each page's
+ * items are newest-first. Walking oldest-to-newest deduplicates both messages
+ * (newest `observation_position` wins in place) and CodeRuns (newest page
+ * observation wins in place, so a running CodeRun updates to settled without
+ * doubling and displaced head items never gap or duplicate against older pages).
+ */
+export function flattenChannelActivityPages(
+  pages: readonly DashboardChannelActivityPageOutput[] | undefined,
+): FlattenedChannelActivity {
+  const messageSequences: ChannelMessageViewOutput[][] = [];
+  const codeRunItems: DashboardChannelActivityItemOutput[] = [];
+  const codeRunIndexById = new Map<string, number>();
+  const orderKeyByMessageId = new Map<string, number>();
+  for (const page of [...(pages ?? [])].reverse()) {
+    const pageMessages: ChannelMessageViewOutput[] = [];
+    for (const item of [...page.items].reverse()) {
+      if (item.kind === "message" && item.message != null) {
+        pageMessages.push(item.message);
+        orderKeyByMessageId.set(item.message.message_id, item.order_key);
+      } else if (item.kind === "code_run" && item.code_run != null) {
+        const known = codeRunIndexById.get(item.code_run.code_run_id);
+        if (known === undefined) {
+          codeRunIndexById.set(item.code_run.code_run_id, codeRunItems.length);
+          codeRunItems.push(item);
+        } else {
+          codeRunItems[known] = item;
+        }
+      }
+    }
+    if (pageMessages.length > 0) {
+      messageSequences.push(pageMessages);
+    }
+  }
+  return {
+    servedMessages: indexChannelMessages(messageSequences),
+    codeRunItems,
+    orderKeyByMessageId,
+  };
 }

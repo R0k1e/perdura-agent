@@ -1,0 +1,33 @@
+[change]
+schema_version = 2
+id = "a-catalog-entry-is-one-block"
+
+[change.source]
+kind = "agent_direction"
+summary = "A Linux run found that an update of a module in the capability catalog left out the Handle types that the catalog shows inside that module. An update replaces the earlier text of its name, so an Agent whose agents.create was hidden read that the management of its running child was gone too."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-28
+statement = "Assigned by the coordinating Agent on 2026-12-28 to repair this fault. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "b9b72a86f2e41586053a7288899d81c28ee57718" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An update of the capability catalog states a whole block: a module with its submodules, calls and Handle types."
+acceptance = [
+  "An Agent that applies each update to the catalog it was sent loses only agents.create when that call is hidden, keeps the management of its child, and reads the first catalog again once the call is restored.",
+  "The text of the whole catalog and of man() stays the same for every role.",
+]
+
+[change.contract.autonomy]
+allowed = ["Cut the catalog into entries at its unindented lines."]
+requires_confirmation = ["A change to the text of the catalog."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read the requests of a Host as the Agent does, reproduce the lost Handle types, and make each outermost block one entry."

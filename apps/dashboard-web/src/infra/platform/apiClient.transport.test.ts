@@ -29,7 +29,7 @@ it("retains the selected server's method refusal through the generated create cl
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
     const origin = `http://127.0.0.1:${address.port}`;
-    const failure: unknown = await dashboardContextCreate({ name: "知识管理", goal: "管理我的个人知识库" }, { headers: { "Idempotency-Key": "selected-create" } }, createApiClient(origin).fetch).catch((error: unknown) => error);
+    const failure: unknown = await dashboardContextCreate({ name: "知识管理", instructions: "管理我的个人知识库" }, { headers: { "Idempotency-Key": "selected-create" } }, createApiClient(origin).fetch).catch((error: unknown) => error);
     expect(received).toEqual(["GET /ui-api/v1/auth/session", "POST /ui-api/v1/contexts"]);
     expect(failure).toBeInstanceOf(ApiError);
     expect(failure).toMatchObject({ status: 405, transport: { method: "POST", url: `${origin}/ui-api/v1/contexts`, contentType: "text/plain", allow: "GET", requestId: "selected-refusal" } });

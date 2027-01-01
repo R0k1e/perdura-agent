@@ -1,4 +1,8 @@
-"""Runtime admission leaves the provider's own syscall ceiling intact."""
+"""Runtime admission leaves the provider's own syscall ceiling intact.
+
+A Command other than a delivery's is admitted without reading its Context's
+state at all.
+"""
 
 from unittest.mock import AsyncMock, Mock
 
@@ -17,19 +21,16 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import (
     ContextCommandActorPort,
     ContextCommandAdmission,
+    ContextWorkPort,
 )
-from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
@@ -46,19 +47,11 @@ _RECORD_SECONDS = 0.2
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("record_wait", ("receipt", "snapshot"))
+@pytest.mark.parametrize("record_wait", ("receipt",))
 async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
     record_wait: str,
 ) -> None:
     owner = ContextId("owner")
-    state = ContextState(
-        record=ContextRecord(
-            context_id=owner,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            goal="test",
-        ),
-    )
     receipt = AppendReceipt(
         first_position=LogPosition(1),
         last_position=LogPosition(1),
@@ -69,19 +62,18 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
         if record_wait == "receipt":
             clock.advance(_RECORD_SECONDS)
 
-    async def snapshot(*args: object) -> ContextState:
-        if record_wait == "snapshot":
+    async def now(*args: object) -> None:
+        if record_wait == "now":
             clock.advance(_RECORD_SECONDS)
-        return state
 
     actors = Mock(spec=ContextCommandActorPort)
     actors.read_command_receipt = AsyncMock(side_effect=read_receipt)
-    actors.snapshot = AsyncMock(side_effect=snapshot)
+    actors.now = AsyncMock(side_effect=now)
     actors.submit = AsyncMock(return_value=receipt)
     admission = ContextCommandAdmission(
         actors=actors,
         coordinator=ContextAdmissionCoordinator(),
-        transports=Mock(spec=ContextTransportPreparation),
+        work=Mock(spec=ContextWorkPort),
     )
     command = Command(
         command_id=CommandId("change-title"),
@@ -128,3 +120,4 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
     )
     assert scope.cancelled_caught
     assert not provider_finished
+    actors.now.assert_not_awaited()

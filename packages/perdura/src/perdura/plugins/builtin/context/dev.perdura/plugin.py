@@ -1,15 +1,8 @@
 """Register the native Context surface through the canonical Plugin loader."""
 
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
 from perdura.abi.plugin.context import PluginContext
 from perdura.abi.plugin.declaration_document import kernel_registrar_document
-from perdura.abi.plugin.manifest import plugin_name
 from perdura.abi.plugin.module_reference import PluginCallableReference
-from perdura.abi.plugin.tool_result import (
-    build_plugin_tool_result_definition,
-    build_plugin_tool_result_presentation_registration,
-)
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.availability import OWN_SPACE
 from perdura.abi.tool.communication_message import CommunicationMessageHandle
@@ -50,9 +43,6 @@ from perdura.plugins.builtin.context.workspace_management import (
 from perdura.plugins.tool._module_plugin import (
     register_builtin_tool_module,
     register_builtin_top_level_tools,
-)
-from perdura.plugins.tool.communication_send_result_visibility import (
-    COMMUNICATION_SEND_TOOL_RESULT_ADMIT,
 )
 
 
@@ -213,24 +203,3 @@ def register(ctx: PluginContext) -> None:
             info_doc="Write the instance settings every workspace inherits; workspace.settings.read() shows the values in effect.",
         ),
     )
-
-
-_MESSAGE_DEFINITION_0 = build_plugin_tool_result_definition(
-    plugin_name("tool-context"), scope=MessageScope.CONTEXT
-)
-
-
-def message_definitions(*, scope: MessageScope) -> tuple[MessageDefinition, ...]:
-    return tuple(
-        definition.model_copy(update={"scope": scope})
-        for definition in (_MESSAGE_DEFINITION_0,)
-    )
-
-
-_MESSAGE_PRESENTATION_0 = build_plugin_tool_result_presentation_registration(
-    plugin_name("tool-context"), admit=COMMUNICATION_SEND_TOOL_RESULT_ADMIT
-)
-
-
-def message_presentations() -> tuple[MessagePresentationRegistration, ...]:
-    return (_MESSAGE_PRESENTATION_0,)

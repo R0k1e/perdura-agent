@@ -14,25 +14,22 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
-from helpers.grounded_work_prelude import grounded_programs
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.context_view import ContextView
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import FileEventSource
 from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
@@ -41,49 +38,44 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
+pytestmark = pytest.mark.anyio
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit a fixed file-watch subscription and wait/suspend Step through the fixed grounded prelude; the user-directory pattern is repr-quoted data and no process or installer is emitted.",
+    reason="Emit a fixed file-watch subscription; the user-directory pattern is repr-quoted data and no process or installer is emitted.",
 )
 def _subscribe_and_park(pattern: str) -> tuple[object, ...]:
-    return grounded_programs(
-        execute_python_turn(
+    return (
+        code_tool_turn(
             "Watching the exports directory.",
             "exports = await events.subscribe(\n"
             f"    source=events.source.file.watch([{pattern!r}], changes=['created']),\n"
-            "    action=events.action.msg(text='an export arrived'),\n"
-            ")\n"
-            "await scenario_work.wait(exports)\n"
-            "await suspend()",
+            ")",
         ),
+        "Watching the exports directory.",
     )
 
 
 _WAKE_REPORT_AND_RETURN = (
-    execute_python_turn(
-        "An export arrived; waiting for the next one.",
-        "await scenario_work.wait(exports)\nawait suspend()",
-    ),
-    execute_python_turn(
+    "An export arrived; waiting for the next one.",
+    code_tool_turn(
         "Another export arrived.",
         "(row,) = [r for r in await events.list_subscriptions() "
         "if r['origin'] == 'agent']\n"
         "report = {'directory': row['source']['directory'], "
         "'paths': row['source']['paths'], 'fire_count': row['fire_count']}\n"
-        "await scenario_work.cancel()",
+        "report",
     ),
-    execute_python_turn("Returning the report.", "return report"),
+    "The export counts are recorded.",
 )
 
 
-def _subscription(snapshot: ContextState) -> FileEventSource | None:
+def _subscription(snapshot: ContextView) -> FileEventSource | None:
     return next(
         (
             record.subscription.source
-            for record in snapshot.events.subscriptions
+            for record in snapshot.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory is not None
         ),
@@ -91,11 +83,11 @@ def _subscription(snapshot: ContextState) -> FileEventSource | None:
     )
 
 
-def _fires(snapshot: ContextState) -> int:
+def _fires(snapshot: ContextView) -> int:
     return next(
         (
             record.fire_count
-            for record in snapshot.events.subscriptions
+            for record in snapshot.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory is not None
         ),
@@ -103,15 +95,19 @@ def _fires(snapshot: ContextState) -> int:
     )
 
 
-def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs) and any(
-        item.active_wait is not None for item in snapshot.work.items
+def _latest(snapshot: ContextView) -> InferenceAdmission:
+    return max(snapshot.inferences, key=lambda item: float(item.admitted_at))
+
+
+def _parked(snapshot: ContextView) -> bool:
+    return parked(snapshot) and snapshot.inference_facts[-1].phase is (
+        RunPhase.SUCCEEDED
     )
 
 
 async def _settled(host: LaneHost, context_id: str) -> object:
-    completed = await wait_for_context_completion(
-        host.sdk, SDKContextIdentity(context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SDKContextIdentity(context_id)
     )
     assert isinstance(completed, Success), completed
     return completed.unwrap()
@@ -135,7 +131,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="Analyse the export when it arrives",
+                instructions="Analyse the export when it arrives",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -168,7 +164,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
         open_lane_host(root) as host,
     ):
         state = host_server_state(host.app)
-        await wait_for_context_state(
+        first_wake = await wait_for_context_state(
             state,
             context_id=context_id,
             predicate=lambda snapshot: _fires(snapshot) == 1
@@ -176,6 +172,14 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
             and _parked(snapshot),
             what="the file moved in while down to wake the Agent and park it again",
         )
+        first_fire = next(
+            first_wake.last_firing(record.subscription.subscription_id)
+            for record in first_wake.subscriptions
+            if isinstance(record.subscription.source, FileEventSource)
+            and record.subscription.source.directory == str(real.resolve())
+        )
+        assert first_fire is not None
+        assert _latest(first_wake).origin.input_message_id == first_fire
         (real / "created.csv").write_text("id,total\n2,20\n", encoding="utf-8")
         await wait_for_context_state(
             state,
@@ -183,20 +187,28 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
             predicate=lambda snapshot: _fires(snapshot) == 2,
             what="the file created while the Host runs to fire the watch again",
         )
-        await wait_for_context_state(
+        second_wake = await wait_for_context_state(
             state,
             context_id=context_id,
             predicate=lambda snapshot: inference.unserved_turns == 0
-            and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
-            what="the second wake's Steps to finish",
+            and parked(snapshot),
+            what="the second wake's inference to finish",
         )
+        second_fire = next(
+            second_wake.last_firing(record.subscription.subscription_id)
+            for record in second_wake.subscriptions
+            if isinstance(record.subscription.source, FileEventSource)
+            and record.subscription.source.directory == str(real.resolve())
+        )
+        assert second_fire is not None and second_fire != first_fire
+        assert _latest(second_wake).origin.input_message_id == second_fire
         run = await _settled(host, context_id)
         attention = await host.http.get("/ui-api/v1/attention")
         permissions = await host.http.get(
             f"/ui-api/v1/contexts/{context_id}/permissions"
         )
 
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == {
         "directory": str(real.resolve()),
         "paths": ["*.csv"],

@@ -5,7 +5,7 @@ from typing import Annotated
 
 from perdura.abi.plugin.provider import ProviderError, ProviderErrorCode
 from perdura.abi.plugin.upstream_error import UPSTREAM_ERROR_KEY, UpstreamErrorText
-from perdura.kernel.execution.code_history_compression import COMPRESSION_OUTPUT_NAME
+from perdura.kernel.execution.code_history_compaction import COMPRESSION_OUTPUT_NAME
 from pydantic import StringConstraints, TypeAdapter
 
 AgentSentence = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]

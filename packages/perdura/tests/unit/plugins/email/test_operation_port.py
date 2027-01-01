@@ -11,8 +11,13 @@ import anyio
 import pytest
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
+from helpers.instance_rows import instance_receipt, run_command
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.source_delays import record_source_delays, tell_every_outage
+from helpers.source_notices import NotedContexts, StoppedWhileRead
+from loguru import logger
 from perdura.abi.context import ContextRevision
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.email import (
     EmailAddress,
@@ -53,6 +58,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
+from perdura.abi.plugin.provider_stream_liveness import bind_provider_stop
 from perdura.abi.plugin.secret_materialization import (
     MaterializedSecretBinding,
     MaterializedSecretBindings,
@@ -90,22 +96,14 @@ from perdura.infra.runtime.gateway.email_operation_port import (
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.lifecycle_commands import (
-    ContextCloseRequested,
-    apply_context_lifecycle,
+from perdura.kernel.context.models import (
+    ContextDeclarations,
+    ContextLifecycle,
+    ContextRecord,
 )
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.instance.gateways import (
-    RegisterEmailConnection,
-    RemoveEmailConnection,
-    decide_register_email_connection,
-    decide_remove_email_connection,
-    reduce_gateway_message,
-)
-from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.deadline import create_local_deadline
+from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.email.execution_provider import (
     EmailOperationContext,
     email_operation_context,
@@ -115,8 +113,6 @@ from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    LogPosition,
-    OccurredAt,
     OperationId,
     PluginName,
     PluginVersion,
@@ -443,25 +439,12 @@ async def test_owned_email_read_cannot_reconnect_after_its_live_proof_expires(
     )
 
     async def submit_instance(command):
-        data = command.data
-        if isinstance(data, RegisterEmailConnection):
-            fact = decide_register_email_connection(data, runtime.state.gateways)
-        elif isinstance(data, RemoveEmailConnection):
-            fact = decide_remove_email_connection(data, runtime.state.gateways)
-        else:
-            raise AssertionError("Unexpected Instance command")
-        gateways = reduce_gateway_message(runtime.state.gateways, fact)
-        position = LogPosition(runtime.state.log_position + 1)
-        runtime.state = runtime.state.model_copy(
-            update={"gateways": gateways, "log_position": position}
-        )
-        return AppendReceipt(
-            first_position=position, last_position=position, message_ids=(fact.meta.id,)
-        )
+        runtime.state, facts = run_command(runtime.state, command.data)
+        return instance_receipt(runtime.state, facts)
 
     runtime.submit_instance = submit_instance
     connections = EmailConnectionUseCases(runtime)
-    execution = EmailExecutionOwner(context_id=context_id, run_id=RunId("agent"))
+    execution = EmailExecutionOwner(context_id=context_id, run_id=None)
     acquired = EmailConnection(
         connection_id=email_connection_identity(
             admission.account.owner,
@@ -530,7 +513,9 @@ async def test_owned_email_read_cannot_reconnect_after_its_live_proof_expires(
         plugin_registry=registry,
     )
     operator = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     credential = admission.credentials[0]
     original_binding = next(
@@ -584,13 +569,10 @@ async def test_owned_email_read_cannot_reconnect_after_its_live_proof_expires(
         )
         assert isinstance(result, Success), result
     elif revocation == "closing":
-        state = runtime.states[context_id]
-        runtime.states[context_id] = apply_context_lifecycle(
-            state,
-            ContextCloseRequested(
-                context_id=context_id,
-                expected_revision=state.record.revision,
-            ),
+        runtime.rewrite(
+            context_id,
+            lifecycle=ContextLifecycle.CLOSING,
+            revision=runtime.states[context_id].record.revision + 1,
         )
     else:
         original = admission.credentials[0].binding
@@ -795,7 +777,7 @@ async def test_agent_read_uses_live_session_and_rw_connection_obeys_current_none
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Email",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(
                 permissions=PermissionConfiguration(rules=(rule,))
             ),
@@ -870,8 +852,16 @@ class _SequenceFactory:
 
 
 @pytest.mark.anyio
-async def test_a_failed_inbound_consumer_is_reported_and_reconnects() -> None:
-    """A dead inbound stream tells its Context, reconnects, and tells it again."""
+@pytest.mark.parametrize("failures", [1, 3])
+async def test_a_failed_inbound_consumer_is_reported_and_reconnects(
+    monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    """A dead inbound stream tells its Context, reconnects, and tells it again.
+
+    A stream that dies again at once waits longer before each next connection.
+    """
+
+    delays = record_source_delays(monkeypatch)
 
     replacement = _QuietStreamAdapter()
     context = EmailOperationContext(
@@ -879,18 +869,16 @@ async def test_a_failed_inbound_consumer_is_reported_and_reconnects() -> None:
         config=_Config(),
         owner=IMProfileOwner.context(ContextId("owner")),
     )
-    facts = SimpleNamespace(
-        submit=AsyncMock(),
-        command_time=lambda: OccurredAt(1.0),
-        new_deadline=lambda: create_local_deadline(5.0),
-    )
+    facts = NotedContexts()
 
     async def retained(connection: EmailConnection) -> MaterializedEmailTransport:
         del connection
         return _transport(context)
 
     port = StandardEmailOperationPort(
-        _SequenceFactory([_FailingStreamAdapter(), replacement]),
+        _SequenceFactory(
+            [*(_FailingStreamAdapter() for _ in range(failures)), replacement]
+        ),
         inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
         retained_transport=retained,
         source_failures=facts,
@@ -903,19 +891,179 @@ async def test_a_failed_inbound_consumer_is_reported_and_reconnects() -> None:
     )
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while facts.submit.await_count < 2:
-                await anyio.sleep(0.02)
+            await facts.until(2 * failures)
         assert port.holds_connection(result.connection, context)
     finally:
         await port.aclose()
 
-    reported = [call.args for call in facts.submit.await_args_list]
-    assert [context_id for context_id, _command in reported] == [
-        _EMAIL_EXECUTION_OWNER.context_id,
-        _EMAIL_EXECUTION_OWNER.context_id,
-    ]
-    assert [command.data.handling for _context_id, command in reported] == [
-        SourceHandling.UNAVAILABLE,
-        SourceHandling.RESTORED,
-    ]
+    assert (
+        facts.heard(_EMAIL_EXECUTION_OWNER.context_id)
+        == facts.handlings()
+        == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED] * failures
+    )
+    assert delays.asked == list(range(1, failures + 1))
     assert replacement.calls[0] == "connect"
+
+
+@pytest.mark.anyio
+async def test_a_context_that_cannot_be_told_hears_later_while_mail_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_source_delays(monkeypatch, seconds=0.01)
+    context = EmailOperationContext(
+        execution=_EMAIL_EXECUTION_OWNER,
+        config=_Config(),
+        owner=IMProfileOwner.context(ContextId("owner")),
+    )
+
+    class RefusesOnce(NotedContexts):
+        """Each notice is refused once before it can be told."""
+
+        refusals = 0
+
+        async def submit(
+            self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+        ) -> None:
+            if self.refusals == len(self.commands):
+                self.refusals += 1
+                raise OSError("the Context cannot be written")
+            await super().submit(context_id, command, deadline=deadline)
+
+    facts = RefusesOnce()
+
+    async def retained(connection: EmailConnection) -> MaterializedEmailTransport:
+        del connection
+        if not facts.commands:
+            raise OSError("provider still down")
+        return _transport(context)
+
+    port = StandardEmailOperationPort(
+        _SequenceFactory([_FailingStreamAdapter(), _QuietStreamAdapter()]),
+        inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
+        retained_transport=retained,
+        source_failures=facts,
+    )
+    await port.connect(
+        "main",
+        context,
+        acquisition_id=OperationId("email-acquire"),
+        transport=_transport(context),
+    )
+    try:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await facts.until(2)
+    finally:
+        await port.aclose()
+    assert facts.handlings() == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
+
+
+@pytest.mark.anyio
+async def test_the_log_of_a_failed_stream_masks_the_password_the_server_repeats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _RepeatingAdapter(_FailingStreamAdapter):
+        async def events(self):
+            raise RuntimeError("LOGIN refused for ops with secret")
+            yield  # pragma: no cover - makes this an async generator
+
+    record_source_delays(monkeypatch)
+    context = EmailOperationContext(
+        execution=_EMAIL_EXECUTION_OWNER,
+        config=_Config(),
+        owner=IMProfileOwner.context(ContextId("owner")),
+    )
+    facts = NotedContexts()
+
+    async def retained(connection: EmailConnection) -> MaterializedEmailTransport:
+        del connection
+        return _transport(context)
+
+    port = StandardEmailOperationPort(
+        _SequenceFactory([_RepeatingAdapter(), _QuietStreamAdapter()]),
+        inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
+        retained_transport=retained,
+        source_failures=facts,
+    )
+    logged: list[str] = []
+    sink = logger.add(logged.append, level="CRITICAL", format="{message}")
+    try:
+        await port.connect(
+            "main",
+            context,
+            acquisition_id=OperationId("email-acquire"),
+            transport=_transport(context),
+        )
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await facts.until(2)
+    finally:
+        logger.remove(sink)
+        await port.aclose()
+
+    (entry,) = logged
+    assert "LOGIN refused for" in entry
+    assert "in events" in entry
+    assert "with secret" not in entry
+
+
+@pytest.mark.anyio
+async def test_the_next_host_tells_the_end_of_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_source_delays(monkeypatch, seconds=3600)
+    context = EmailOperationContext(
+        execution=_EMAIL_EXECUTION_OWNER,
+        config=_Config(),
+        owner=IMProfileOwner.context(ContextId("owner")),
+    )
+    facts = NotedContexts()
+    for adapter, notices in ((_FailingStreamAdapter(), 1), (_QuietStreamAdapter(), 2)):
+        port = StandardEmailOperationPort(
+            _SequenceFactory([adapter]),
+            inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
+            source_failures=facts,
+        )
+        await port.connect(
+            "main",
+            context,
+            acquisition_id=OperationId("email-acquire"),
+            transport=_transport(context),
+        )
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await facts.until(notices)
+        finally:
+            await port.aclose()
+    assert facts.handlings() == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
+
+
+@pytest.mark.anyio
+async def test_no_outage_is_told_once_the_stop_has_begun(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tell_every_outage(monkeypatch)
+    context = EmailOperationContext(
+        execution=_EMAIL_EXECUTION_OWNER,
+        config=_Config(),
+        owner=IMProfileOwner.context(ContextId("owner")),
+    )
+    # The first lookup is that of the connection, whether an outage has ended.
+    facts = StoppedWhileRead(lookups_before=1)
+    with bind_provider_stop(facts.stop):
+        port = StandardEmailOperationPort(
+            _SequenceFactory([_FailingStreamAdapter()]),
+            inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
+            source_failures=facts,
+        )
+        await port.connect(
+            "main",
+            context,
+            acquisition_id=OperationId("email-acquire"),
+            transport=_transport(context),
+        )
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await facts.stop.wait()
+                await anyio.sleep(0.1)
+        finally:
+            await port.aclose()
+    assert facts.commands == []

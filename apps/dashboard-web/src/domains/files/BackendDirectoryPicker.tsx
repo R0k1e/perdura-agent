@@ -12,7 +12,6 @@ type DirectoryEntry = { name: string; path: string };
 
 type BackendDirectoryPickerProps = {
   initialPath: string | null;
-  open: boolean;
   onSelectionChange: (source: string | null) => void;
   api: ApiClient | null;
   connectionId: string;
@@ -51,7 +50,6 @@ function matchingChildDirectories(
 
 export function BackendDirectoryPicker({
   initialPath,
-  open,
   onSelectionChange,
   api,
   connectionId,
@@ -64,7 +62,7 @@ export function BackendDirectoryPicker({
   const [activeIndex, setActiveIndex] = useState(0);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const listboxId = useId();
-  const levelQuery = useBackendDirectoryLevelQuery(api, connectionId, path, open);
+  const levelQuery = useBackendDirectoryLevelQuery(api, connectionId, path);
   const level = levelQuery.data ?? null;
   const resolvedPath = level?.current ?? null;
   const suggestions = useMemo(

@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "an-upgraded-agent-keeps-its-work"
+
+[change.source]
+kind = "human_direction"
+summary = "The upgrade of a released Context leaves out the code, output and errors of every Step up to the last Maintenance or compaction, although a released Maintenance only tidied names and a failed compaction summarized nothing. Of a conversation of 263 rounds 449 of 451 working Steps were missing from the prompt, with no word that they exist."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27: what an Agent had before the upgrade it has afterwards, as REQ-002 of a-released-context-becomes-rows says. Only a stored summary stands for the Steps it covers. This replaces the condition 'since its last Maintenance' in REQ-001 of the delivered v7-old-work-in-context. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every Step that no stored summary covers is in the context of an upgraded Agent, in the order of time, as the entries new code makes."
+acceptance = ["A Maintenance without a summary and a failed compaction leave out nothing.", "A stored summary stands for the Steps it covers and for no later one.", "Every message, code, output and error in the last request of the release is in the first request after the upgrade or named there as readable."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Context larger than the window after the upgrade takes the ordinary way of every Context."
+acceptance = ["The first message after the upgrade is answered.", "A Context that nobody writes to asks for no Maintenance because of the upgrade.", "A model whose Maintenance changes nothing is asked for at most one Maintenance beside each Inference, and for none while nobody writes."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An Agent whose prompt does not show all of its messages and CodeRuns is told so, and how it reads them."
+acceptance = ["The prompt counts what it does not show after an omission for size, after a Maintenance and after an edit.", "The calls it names return the records."]
+
+[change.contract.autonomy]
+allowed = ["Correct the documents that describe the carried work", "Add a captured released store with its last request"]
+requires_confirmation = ["Showing old work in a form of its own", "Losing any reading of old work"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Take what is covered from the stored summary alone and write the other Steps with the entry builders of new code."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002", "REQ-003"]
+action = "Say in the tail what the prompt does not show, and prove size, cost and end of Maintenance on a large released store."

@@ -73,6 +73,10 @@ const FIELD_COPY_KEYS: Readonly<
     title: "settings.builtIn.fields.diagnosticsRetentionMaxTraces.title",
     description: "settings.builtIn.fields.diagnosticsRetentionMaxTraces.description",
   },
+  "diagnostics.retention_max_diagnostics": {
+    title: "settings.builtIn.fields.diagnosticsRetentionMaxDiagnostics.title",
+    description: "settings.builtIn.fields.diagnosticsRetentionMaxDiagnostics.description",
+  },
   "diagnostics.evaluation_preset": {
     title: "settings.builtIn.fields.diagnosticsEvaluationPreset.title",
     description: "settings.builtIn.fields.diagnosticsEvaluationPreset.description",
@@ -112,10 +116,6 @@ const FIELD_COPY_KEYS: Readonly<
   "execution.context_budget_estimated_factor": {
     title: "settings.builtIn.fields.contextBudgetEstimatedFactor.title",
     description: "settings.builtIn.fields.contextBudgetEstimatedFactor.description",
-  },
-  "execution.code_context_keep_steps": {
-    title: "settings.builtIn.fields.contextKeepSteps.title",
-    description: "settings.builtIn.fields.contextKeepSteps.description",
   },
   "execution.observation_window": {
     title: "settings.builtIn.fields.observationWindow.title",

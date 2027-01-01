@@ -21,7 +21,7 @@ vi.mock("@/app/providers", () => ({ useAppServices: () => ({ api: createApiClien
 
 function settings(revision = 7, seed = 1, observation = 10): DashboardScopedSettingsDocumentView {
   return {
-    scope: "context", context_id: "owner", run_id: null, revision, lineage: [], read_only: false,
+    scope: "context", context_id: "owner", inference_id: null, revision, lineage: [], read_only: false,
     surfaces: [{ id: "execution", groups: [
       { id: "inference", kind: "scoped-fields", field_keys: ["execution.seed"] },
       { id: "context", kind: "scoped-fields", field_keys: ["execution.observation_window"] },
@@ -64,7 +64,7 @@ it.each([4, 1])("serializes and coalesces edits across settings groups using ack
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", runId: null }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", inferenceId: null }} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelectorAll('input[type="number"]')).toHaveLength(2), untilObserved); });
     const [seed, observation] = [...container.querySelectorAll<HTMLInputElement>('input[type="number"]')];
     await edit(seed, "2");
@@ -96,7 +96,7 @@ it.each(["retry", "reload"])("retains conflicted drafts until explicit %s", asyn
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", runId: null }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", inferenceId: null }} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector('input[type="number"]')).not.toBeNull(), untilObserved); });
     const seed = container.querySelector<HTMLInputElement>('input[type="number"]')!;
     await edit(seed, "9");
@@ -127,7 +127,7 @@ it("keeps an uncommitted draft's observed revision when a fetched baseline prece
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", runId: null }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", inferenceId: null }} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector('input[type="number"]')).not.toBeNull(), untilObserved); });
     const input = container.querySelector<HTMLInputElement>('input[type="number"]')!;
     await act(async () => {
@@ -157,7 +157,7 @@ it.each([false, true])("preserves a newer canonical read across a held acknowled
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const key = queryKeys.scopedSettingsDocument("remote", "context", "owner", null);
   const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
-  const render = () => root.render(<QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", runId: null }} /></QueryClientProvider>);
+  const render = () => root.render(<QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", inferenceId: null }} /></QueryClientProvider>);
   try {
     await act(async () => render());
     await act(async () => { await vi.waitFor(() => expect(container.querySelector('input[type="number"]')).not.toBeNull(), untilObserved); });
@@ -194,7 +194,7 @@ it.each(["instance", "context"])("keeps one in-flight save owner when a %s edito
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.appendChild(container); let root = createRoot(container);
-  const target = scope === "instance" ? { scope: "instance" as const } : { scope: "context" as const, contextId: "owner", runId: null };
+  const target = scope === "instance" ? { scope: "instance" as const } : { scope: "context" as const, contextId: "owner", inferenceId: null };
   const render = () => root.render(<StrictMode><QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={target} /></QueryClientProvider></StrictMode>);
   try {
     await act(async () => render());
@@ -225,7 +225,7 @@ it("releases a settled failed scope after its last editor closes", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.appendChild(container); let root = createRoot(container);
-  const render = () => root.render(<StrictMode><QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", runId: null }} /></QueryClientProvider></StrictMode>);
+  const render = () => root.render(<StrictMode><QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", inferenceId: null }} /></QueryClientProvider></StrictMode>);
   try {
     await act(async () => render());
     await act(async () => { await vi.waitFor(() => expect(container.querySelectorAll('input[type="number"]')).toHaveLength(2), untilObserved); });
@@ -254,7 +254,7 @@ it("keeps acknowledgment lineage for the final uncommitted draft flushed on clos
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<StrictMode><QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", runId: null }} /></QueryClientProvider></StrictMode>));
+    await act(async () => root.render(<StrictMode><QueryClientProvider client={client}><SettingsDocumentSurface api={createApiClient("https://owner.example")} connectionId="remote" target={{ scope: "context", contextId: "owner", inferenceId: null }} /></QueryClientProvider></StrictMode>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector('input[type="number"]')).not.toBeNull(), untilObserved); });
     const seed = container.querySelector<HTMLInputElement>('input[type="number"]')!;
     await edit(seed, "2");

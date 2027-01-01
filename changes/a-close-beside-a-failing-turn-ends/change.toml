@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-close-beside-a-failing-turn-ends"
+
+[change.source]
+kind = "agent_direction"
+summary = "A person archives a workspace while a turn of its Agent fails. The close ends the turn first, the lane's own command to end it is refused, and the lane counts as failed. Every later attempt of the close is refused, so the workspace stays closing until the Host restarts. The same holds for a workspace whose execution had failed for any reason before."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27: who ended the turn has decided it, by one rule for everything the lane ends, and the close of a failed Context goes on. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "c37a1890188e0013069dd4bccc61c03811772f38" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An archived workspace becomes closed on the running Host, whatever its execution failed at."
+acceptance = ["A close that ends a failing turn before the lane does is finished, and the lane does not count as failed.", "A workspace whose execution failed for good is archived without a restart.", "An open Context whose execution failed for good stays unavailable as before."]
+
+[change.contract.autonomy]
+allowed = ["Update the documents that describe a failed execution and a close"]
+requires_confirmation = ["Restarting the execution of an open Context past its restart bound"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Force both orders on a real Host, let an end that something else decided stand, and let a closing Context start new lanes."

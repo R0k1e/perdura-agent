@@ -42,7 +42,7 @@ export function AppPageRoute() {
     <Stack gap="0" className="app-page-body">
       <ContextQueryView connectionId={target.connectionId} query={query}>{() => application === undefined
         ? <SurfaceEmptyState icon={<Browsers aria-hidden="true" size={24} />} title={t("personal.applicationUnavailable")} />
-        : <DashboardFrame key={application.id} api={api} target={{ connectionId: target.connectionId, contextId: application.context_id, runId: application.run_id }}
+        : <DashboardFrame key={application.id} api={api} target={{ connectionId: target.connectionId, contextId: application.context_id, inferenceId: application.inference_id }}
           dashboardId={application.id} pluginName={application.plugin_name} contentRevision={application.content_revision} src={application.src} title={application.title} bridge={application.bridge}
           unavailable={application.unavailable_reason === null ? null : { reason: application.unavailable_reason }} />}</ContextQueryView>
     </Stack>

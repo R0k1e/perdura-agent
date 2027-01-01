@@ -12,8 +12,8 @@ from perdura.app.application_boundary import (
     boundary_result,
 )
 from perdura.app.backend_dashboard import (
-    BackendApplicationService,
     BackendServerState,
+    BackendSurfaceService,
     build_backend_surface_service,
 )
 from perdura.app.config.service import ConfigService
@@ -167,7 +167,7 @@ def build_local_backend_application_service(
     settings: SettingsUseCases,
     server_state: BackendServerState,
     process_boundary: ResolvedProcessBoundary,
-) -> BackendApplicationService:
+) -> BackendSurfaceService:
     queries = LocalRuntimeQueryAdapter(
         config=config,
         runtime=runtime,

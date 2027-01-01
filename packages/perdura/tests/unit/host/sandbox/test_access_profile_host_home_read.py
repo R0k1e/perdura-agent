@@ -221,9 +221,6 @@ def test_linux_grants_no_host_home_root_even_when_one_is_declared(
     assert str(host_home) not in profile.file_read_roots
 
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
-
 def test_macos_excludes_the_host_homes_keychains_from_its_read_grant(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

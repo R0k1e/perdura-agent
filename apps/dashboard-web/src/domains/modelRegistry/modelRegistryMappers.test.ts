@@ -2,8 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelEntryViewOutput, ProviderDescriptor } from "@/generated/ui/schemas";
 import {
   createModelRegistryDraft,
-  draftFromModelEntry,
-  draftsFromUnknownModelSettingsValue,
+  draftsFromModelEntries,
   modelSettingsPatchFromDrafts,
 } from "./modelRegistryMappers";
 
@@ -46,10 +45,7 @@ function viewEntry(
 describe("modelRegistryMappers capability statements", () => {
   it("keeps the authentication file exclusively in its dedicated draft field", () => {
     const model = viewEntry({ args: { auth_file: "/tmp/login.json", temperature: "0.5" } });
-    for (const draft of [
-      draftFromModelEntry({ id: "model", model }),
-      ...draftsFromUnknownModelSettingsValue([model], "model"),
-    ]) {
+    for (const draft of draftsFromModelEntries([model], "model")) {
       expect(draft.auth_file).toBe("/tmp/login.json");
       expect(draft.args).toEqual({ temperature: "0.5" });
       const cleared = modelSettingsPatchFromDrafts(model.model_id, [{ ...draft, auth_file: "" }], providerDetails);
@@ -97,17 +93,14 @@ describe("modelRegistryMappers capability statements", () => {
     ] as const;
 
     for (const stated of combinations) {
-      const draft = draftFromModelEntry({
-        id: "model-1",
-        model: viewEntry(stated),
-      });
-      const patch = modelSettingsPatchFromDrafts("gpt-5.5", [draft], providerDetails);
+      const drafts = draftsFromModelEntries([viewEntry(stated)], "model");
+      const patch = modelSettingsPatchFromDrafts("gpt-5.5", drafts, providerDetails);
       expect(patch.models[0]).toMatchObject(stated);
     }
   });
 
   it("reads the three statements from a raw settings value", () => {
-    const drafts = draftsFromUnknownModelSettingsValue(
+    const drafts = draftsFromModelEntries(
       [
         {
           model_id: "stated",

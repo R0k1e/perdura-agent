@@ -1,0 +1,43 @@
+[change]
+schema_version = 2
+id = "a-start-loses-no-message-and-no-watched-folder"
+
+[change.source]
+kind = "agent_direction"
+summary = "Review found a queued chat send that can expire before connection, a refused directory listing that can silence a watch, and a webhook attachment that can stay detached after Resume."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 to prove and repair the three faults. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "b9b72a86f2e41586053a7288899d81c28ee57718" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A queued chat send survives a slow connection or reconnect."
+acceptance = [
+  "The Host starts while the account is still connecting and sends once on readiness.",
+  "A send that may have reached the provider is never repeated.",
+]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A refused directory listing leaves the watch able to recover."
+acceptance = ["The next successful listing reports the missed file once and later changes still fire."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Resume restores a paused webhook subscription."
+acceptance = ["Deliveries fire once each after Resume and restart, including after repeated reconciliation."]
+
+[change.contract.autonomy]
+allowed = ["Exercise the real Host with local stand-ins for providers and native notifications"]
+requires_confirmation = ["A change to third-party Plugin interfaces"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Reproduce each fault at its public boundary and commit each repair with its regression test."

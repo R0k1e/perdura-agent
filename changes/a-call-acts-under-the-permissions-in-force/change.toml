@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-call-acts-under-the-permissions-in-force"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: establish whether callers of the current file policy can act on an earlier one, and fix an access that should have been refused."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized having the permission in force at the moment of an access decide it, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 3
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A call that waited reads its files and starts its process under the permissions in force at that moment."
+acceptance = ["A protected file is not read or sent when full access was turned off while the send waited for its card, and the call says why.", "A command approved after full access was turned off runs once, inside the sandbox then in force.", "A permission widened during the wait does not make the call fail.", "The card settles once and does not stay open."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The card of an approved command and the tool's own description say where the command runs and as whom."
+acceptance = ["A shell.sudo card names the sandbox setting in force, and root only when the command runs as root.", "A shell.external card says that the command runs outside the sandbox, also on a root Host.", "A card names no choice that it does not offer.", "The description of shell.sudo states the rights it adds."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the current permission is read", "Extend shared test doubles"]
+requires_confirmation = ["A change of what an approval card grants", "A storage format change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce each access under an earlier permission, then read the permission where the access happens."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Word the titles and the description from the operation and the identity that the launch uses."

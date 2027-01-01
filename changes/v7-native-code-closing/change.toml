@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-code-closing"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Native lifecycle integration exposed a close path that interrupts running code by closing residency and can leave unclaimed code pending after closure. The existing archive and restore contract requires cancellation and settlement before CLOSED."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch, including conformance repairs exposed by integration tests."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Closing a Context requests ordinary asynchronous cancellation of running CodeRuns and releases their residency only after settlement."
+acceptance = ["A native CodeRun awaiting an event receives cancellation during archive, finishes its asynchronous cleanup, settles as cancelled and its Context reaches CLOSED."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Code already submitted before closure settles without executing when it has not yet been claimed; closing and closed Contexts admit no new work."
+acceptance = ["A real Host closed while a submission waits for its claim records its cancelled settlement before CLOSED, and after restore no queued code runs or external effects occur."]
+
+[change.contract.autonomy]
+allowed = ["Reconcile CodeRun queue and Context close completion using existing cancellation, claim and settlement authorities; add focused public Host regression evidence"]
+requires_confirmation = ["Changing the approved archive lifecycle or cancellation semantics", "Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Exercise closure during running and unclaimed code, keep cancellation and resource settlement ordered and verify Context archive and restore through the Host API."

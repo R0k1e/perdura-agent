@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-agent-interface"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member is phase P2: the Agent-side interface and prompt rendering."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "396ea9ff9b3920bbda7c6c29ffec8cdaa2dc90b7" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every Agent-side Handle follows one asyncio protocol: calling submits, terminal objects are awaitable, cancelling an await never cancels the work, and the parked wait, suspend and blocking get semantics are gone."
+acceptance = ["The old wait, suspend, withdraw and HandleNotReady waiting interfaces are deleted from the Agent surface and its tests.", "Await, cancel and timeout behave as the plan's section 5.1 describes, covered through the public boundary."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The sandbox runs in a single mode with me available to every CodeRun, and the Agent interface matches the plan's section 5 list with short ids through me.get(id)."
+acceptance = ["The sandbox execution_mode dual-mode branches count is zero.", "AgentHandle exposes send, delegate, history, cancel and reopen plus the Personal-only management operations; the four reply Handles are one ChannelHandle."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "One renderer builds every prompt from snapshots and shows the model its live variables, replacing the second assembler."
+acceptance = ["native_inference_prompt is merged into the renderer and the namespace observation is restored in the prompt.", "Model text is private and outbound speech goes only through code; the text-reply path is deleted."]
+
+[change.contract.autonomy]
+allowed = ["Delete the replaced interfaces, their tests and their documentation within the plan's sections 3.4, 5, 7.5, 7.6 and the matching rows of sections 12 and 12.1"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "scaffold-list-app",
+  "version": "0.1.0",
+  "description": "Workspace plugin draft for scaffold-list-app",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "ui": {
+        "path": "dashboard/index.html",
+        "requires_host_bridge": "perdura.dashboard.bridge.v1",
+        "ports": [
+          "scaffold-list-app.status",
+          "scaffold-list-app.refresh"
+        ],
+        "command_app": {
+          "title": "Scaffold List App",
+          "commands": [
+            {
+              "name": "scaffold-list-app.status",
+              "spawn": {
+                "command": [
+                  "python3"
+                ],
+                "timeout": 5
+              },
+              "script": "commands/state.py"
+            },
+            {
+              "name": "scaffold-list-app.refresh",
+              "spawn": {
+                "command": [
+                  "python3"
+                ],
+                "timeout": 5,
+                "env": [
+                  [
+                    "APP_ACTION",
+                    "refresh"
+                  ]
+                ]
+              },
+              "script": "commands/state.py"
+            }
+          ],
+          "widget": "list",
+          "list_page": {
+            "status": "scaffold-list-app.status",
+            "actions": [
+              {
+                "label": "Refresh",
+                "command": "scaffold-list-app.refresh"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

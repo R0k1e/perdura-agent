@@ -31,16 +31,15 @@ from perdura.abi.execution.filesystem_identity import (
     FilesystemNamespace,
 )
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    PythonEnvironmentPermissionObject,
-)
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PythonEnvironmentPermissionObject
 from perdura.infra.process.managed_process import ProcessOutput
 from perdura.infra.runtime.execution.live_step_context import (
     CurrentFilePolicyResolver,
     LiveStepKernelContext,
 )
 from perdura.infra.runtime.execution.task_environment import (
+    EnvironmentChange,
     TaskEnvironmentCommandRunner,
     TaskEnvironmentManager,
     production_task_environment_seed,
@@ -154,14 +153,20 @@ class ManagedEnvironmentOwner:
 
     @asynccontextmanager
     async def lease(
-        self, *, environment_root: Path, expected: PythonEnvironmentPermissionObject
-    ) -> AsyncIterator[None]:
+        self,
+        *,
+        environment_root: Path,
+        expected: PythonEnvironmentPermissionObject,
+        changes: bool = False,
+    ) -> AsyncIterator[EnvironmentChange]:
         if environment_root != self.root:
             raise PermissionError("The fixture owns another environment")
         async with self.manager.lease(
-            context_id=expected.context_id, expected_birth=expected.environment_identity
-        ):
-            yield
+            context_id=expected.context_id,
+            expected_birth=expected.environment_identity,
+            changes=changes,
+        ) as change:
+            yield change
 
 
 async def empty_managed_environment(

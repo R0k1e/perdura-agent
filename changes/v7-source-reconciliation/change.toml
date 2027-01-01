@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-source-reconciliation"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member is phase P6: source reconciliation."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "feb648c8bece2f1cc8c71544cf9903342144228a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Operation that reads an external source records the source identity and the version it read, using the revision, ETag, content digest or modification time the source provides."
+acceptance = ["File and web reads record a source version, and a source that offers none is recorded as unversioned."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Context entries and WorkItem results carry the sources they rest on with the version read, and a Maintenance inference receives the list of entries whose source changed."
+acceptance = ["After a source changes, the next Maintenance input names each affected entry and lets the Agent page the original record.", "Repeated rewrites of one entry keep its link to the original source."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An effectful Operation and WorkItem completion accept based_on references; the Runtime compares versions before committing and raises StaleSource to the code when one changed."
+acceptance = ["A changed source, a changed instruction and a replaced template each stop the dependent effect before it commits, with no partial effect.", "An unchanged source adds no model call and the effect commits once, including across a Host restart."]
+
+[change.contract.autonomy]
+allowed = ["Extend the existing Operation, context entry and WorkItem records, and delete any source bookkeeping they replace"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Extend the existing owner of this behaviour and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Compare versions at the existing commit point and prove the refusal with injected source changes."

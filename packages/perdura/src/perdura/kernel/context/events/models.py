@@ -2,42 +2,47 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
-from collections.abc import Callable, Mapping
-from itertools import pairwise
-from typing import Literal
+from collections.abc import Callable
+from hashlib import sha256
+from typing import NewType
 
-from perdura.abi.execution.done_when import ConditionRejection
+from perdura.abi.execution.code_run_notify import CodeRunNotify
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.events import (
-    CodeActionSpec,
-    EventActionKind,
-    EventSourceValue,
+    EventFunctionAction,
     EventSubscription,
+    EventSubscriptionOrigin,
     EventSubscriptionStatus,
-    FileEventValue,
-    MsgActionSpec,
+    FilesystemWatchSource,
+    FireOrdinal,
     RecurringTimerEventSource,
-    SpawnHoldReason,
+    RuntimeEventSourceSpec,
+    SubscriptionHoldReason,
     SubscriptionId,
+    SubscriptionName,
     TimerAtSource,
     TimerCronSource,
-    TimerEventValue,
     TimerEverySource,
     WebhookEventValue,
+    WorkItemEventSource,
+)
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
 )
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    OperationId,
+    RunId,
     ScheduleId,
 )
-from perdura.primitive.identity_span import IdentitySpan
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    field_validator,
     model_validator,
 )
 
@@ -86,16 +91,65 @@ class RuntimeSubscriptionNotCancellable(PermissionError):
         )
 
 
+EventActionId = NewType("EventActionId", str)
+
+
+def event_action_id(action: EventFunctionAction) -> EventActionId:
+    """The name of a function by its content: another text is another function."""
+
+    digest = sha256(f"{action.name}\x00{action.code}".encode()).hexdigest()
+    return EventActionId(digest[:32])
+
+
+class HeldSubscription(BaseModel):
+    """An `EventSubscription` whose function is named; its own row holds the code."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subscription_id: SubscriptionId
+    owner_context_id: ContextId
+    registered_by_run_id: RunId | None = None
+    source: RuntimeEventSourceSpec
+    filesystem_source: FilesystemWatchSource | None
+    action: EventActionId | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
+    origin: EventSubscriptionOrigin
+    name: SubscriptionName = None
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    allowed_once: tuple[AlwaysAllowEntry, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+
+    @classmethod
+    def of(cls, subscription: EventSubscription) -> HeldSubscription:
+        action = subscription.action
+        return cls.model_validate(
+            {
+                **dict(subscription),
+                "action": None if action is None else event_action_id(action),
+            }
+        )
+
+
 class EventSubscriptionRegistered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    subscription: EventSubscription
+    subscription: HeldSubscription
+    code_goal_revision: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     timer_armed: bool = False
     timer_due_at: OccurredAt | None = None
 
 
 class EventSubscriptionUpdated(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    subscription: EventSubscription
+    subscription: HeldSubscription
+    # The time a timer waits for now; facts of v0.1.4 have it in an entry of its own.
+    next_due_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EventSubscriptionCancelled(BaseModel):
@@ -108,31 +162,37 @@ class EventSubscriptionResumed(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     subscription_id: SubscriptionId
+    # The time a timer waits for now; facts of v0.1.4 have it in an entry of its own.
+    next_due_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
-class SpawnFireReference(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+class EventFired(InputFact):
+    """A subscription fired. What occurred is in the row of the occurrence."""
 
-    kind: Literal[EventActionKind.SPAWN] = EventActionKind.SPAWN
-    registration_id: MessageId
-    selected: bool
-
-
-class EventFired(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
-    source: EventSourceValue
-    action: MsgActionSpec | CodeActionSpec | SpawnFireReference = Field(
-        discriminator="kind"
-    )
+    # It runs the subscription's function; any other firing wakes the model.
+    runs_code: bool = Field(default=False, exclude_if=lambda value: not value)
     timer_due_at: OccurredAt | None = None
     # The timer occurrence that used the subscription's last firing: nothing
     # fires after it, so its notice tells the owner the subscription ended.
     last_firing: bool = Field(default=False, exclude_if=lambda value: not value)
+    # The message input a message-source subscription claimed with this firing.
+    claimed_input: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.SUBSCRIPTION, key=str(self.subscription_id)
+        )
 
 
-class EventTimerMissed(BaseModel):
+class EventTimerMissed(InputFact):
     """Fact: timer occurrences whose time passed while the Host was stopped or
     the machine slept, recorded instead of being run late.
 
@@ -160,35 +220,79 @@ class EventTimerMissed(BaseModel):
             raise ValueError("A timer resumes after the firings it missed")
         return self
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.SUBSCRIPTION, key=str(self.subscription_id)
+        )
+
 
 class EventSourceConditionFailed(BaseModel):
+    """An arrival did not fire. The row of the occurrence says which and why."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
-    source: EventSourceValue
-    reason: ConditionRejection
-    detail: str = Field(min_length=1, max_length=512)
+
+
+class CommandTotals(BaseModel):
+    """The completed work of a subscription, ordered by firing time."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    attempts: int = 0
+    skipped: int = 0
+    duration_ms: float | None = None
+    fired_at: OccurredAt | None = None
+    status: OperationOutcome | None = None
+    exit_code: int | None = None
+
+    def ended(
+        self,
+        at: OccurredAt,
+        status: OperationOutcome | None,
+        duration_ms: float | None,
+        exit_code: int | None = None,
+    ) -> CommandTotals:
+        duration = self.duration_ms
+        if duration_ms is not None:
+            duration = (duration or 0) + duration_ms
+        latest = (
+            {"fired_at": at, "status": status, "exit_code": exit_code}
+            if self.fired_at is None or at >= self.fired_at
+            else {}
+        )
+        return self.model_copy(
+            update={"attempts": self.attempts + 1, "duration_ms": duration, **latest}
+        )
+
+    def skipped_one(self) -> CommandTotals:
+        return self.model_copy(update={"skipped": self.skipped + 1})
 
 
 class EventSubscriptionRecord(BaseModel):
-    """A retained rule, its occurrence count, and the Spawn dispatch slots."""
+    """A retained rule, its occurrence count, and why it is held, if it is."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    subscription: EventSubscription
+    subscription: HeldSubscription
     registered_message_id: MessageId
+    registered_at: OccurredAt
+    last_fired_at: OccurredAt | None = None
+    # The next time of a timer. It stays through a pause, since a resumed
+    # interval counts on from it; whether the timer waits, `waits_until` says.
+    due_at: OccurredAt | None = None
+    code_goal_revision: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     cancelled: bool = False
     fire_count: int = Field(default=0, ge=0)
+    commands: CommandTotals = Field(
+        default_factory=CommandTotals, exclude_if=lambda value: value == CommandTotals()
+    )
     # Timer occurrences that passed while the Host was stopped or the machine
     # slept. They never fired and used no count.
     missed_count: int = Field(default=0, ge=0)
-    last_fired_message_id: MessageId | None = None
-    pending_spawn_fire_id: MessageId | None = None
-    pending_spawn_fired_at: OccurredAt | None = None
-    active_spawn_operation_id: OperationId | None = None
-    active_spawn_fired_at: OccurredAt | None = None
-    spawn_failure_streak: int = Field(default=0, ge=0, le=3)
-    spawn_hold: SpawnHoldReason | None = None
+    hold: SubscriptionHoldReason | None = None
 
     @property
     def status(self) -> EventSubscriptionStatus:
@@ -204,6 +308,35 @@ class EventSubscriptionRecord(BaseModel):
             f"source={self.subscription.source.kind.value!r}"
         )
 
+    @property
+    def used_up(self) -> bool:
+        """Whether it fired its last time; a pause leaves that so, a cancel does not."""
+
+        return not self.cancelled and _is_exhausted(self)
+
+    @property
+    def waits_until(self) -> OccurredAt | None:
+        """The time this timer fires at, None while it cannot fire."""
+
+        return self.due_at if self.status is EventSubscriptionStatus.ACTIVE else None
+
+    @property
+    def schedule_id(self) -> ScheduleId:
+        """The occurrence that comes next, by its subscription and ordinal."""
+
+        return derive_event_schedule_id(
+            self.subscription.subscription_id, FireOrdinal(self.fire_count + 1)
+        )
+
+
+def derive_event_schedule_id(
+    subscription_id: SubscriptionId, fire_ordinal: FireOrdinal
+) -> ScheduleId:
+    digest = sha256(
+        f"event-schedule\x00{subscription_id}\x00{fire_ordinal}".encode()
+    ).hexdigest()
+    return ScheduleId(digest[:32])
+
 
 def _is_cancelled(record: EventSubscriptionRecord) -> bool:
     return record.cancelled
@@ -214,13 +347,13 @@ def _is_exhausted(record: EventSubscriptionRecord) -> bool:
     if timer_fires_once(source) and record.missed_count > 0:
         # A one-off timer whose only time passed unfired has nothing left.
         return True
-    if isinstance(source, TimerAtSource):
+    if isinstance(source, (TimerAtSource, WorkItemEventSource)):
         return record.fire_count > 0
     if isinstance(source, RecurringTimerEventSource):
         # A one-shot relative timer (formerly `TimerAfterSource`) is
         # `TimerEverySource(max_fires=1)`: this branch already exhausts it
         # after its one fire, identically to the absolute-timer branch above.
-        return record.fire_count >= source.max_fires
+        return source.max_fires is not None and record.fire_count >= source.max_fires
     return False
 
 
@@ -238,7 +371,7 @@ def timer_fires_once(source: object) -> bool:
 
 
 def _is_paused(record: EventSubscriptionRecord) -> bool:
-    return record.spawn_hold is not None
+    return record.hold is not None
 
 
 def _is_active(record: EventSubscriptionRecord) -> bool:
@@ -269,181 +402,11 @@ if len(_RULED_STATUSES) != len(EventSubscriptionStatus) or frozenset(
     )
 
 
-class EventState(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    subscriptions: tuple[EventSubscriptionRecord, ...] = ()
-
-    @field_validator("subscriptions")
-    @classmethod
-    def _canonical_records(
-        cls, value: tuple[EventSubscriptionRecord, ...]
-    ) -> tuple[EventSubscriptionRecord, ...]:
-        ids = tuple(record.subscription.subscription_id for record in value)
-        if len(ids) != len(frozenset(ids)):
-            raise ValueError("EventState requires unique subscription ids")
-        return tuple(
-            sorted(value, key=lambda record: str(record.subscription.subscription_id))
-        )
-
-    def get(self, subscription_id: SubscriptionId) -> EventSubscriptionRecord | None:
-        position = bisect_left(
-            self.subscriptions,
-            subscription_id,
-            key=lambda record: record.subscription.subscription_id,
-        )
-        if position < len(self.subscriptions):
-            record = self.subscriptions[position]
-            if record.subscription.subscription_id == subscription_id:
-                return record
-        return None
-
-    def require(self, subscription_id: SubscriptionId) -> EventSubscriptionRecord:
-        record = self.get(subscription_id)
-        if record is None:
-            raise KeyError(
-                f"Event subscription does not exist; subscription_id={subscription_id!r}"
-            )
-        return record
-
-    @classmethod
-    def admit_change(
-        cls,
-        *,
-        previous: BaseModel,
-        candidate: BaseModel,
-        fields: Mapping[str, object],
-        spans: Mapping[str, IdentitySpan],
-    ) -> EventState | None:
-        """Admit a change whose records stay in subscription-id order, unique.
-
-        Outside the span the records are the ones already admitted, in order,
-        so the order and uniqueness hold when they hold across the span and
-        its two neighbours. Anything else is left to the whole validator,
-        which sorts or refuses it.
-        """
-
-        del candidate
-        if not isinstance(previous, cls):
-            return None
-        admitted = cls.model_construct(set(fields), **fields)
-        span = spans.get("subscriptions")
-        if span is None:
-            return admitted
-        records = admitted.subscriptions
-        keys = tuple(
-            str(record.subscription.subscription_id)
-            for record in records[
-                max(span.start - 1, 0) : min(span.resulting_stop + 1, len(records))
-            ]
-        )
-        if any(left >= right for left, right in pairwise(keys)):
-            return None
-        return admitted
-
-    def _position(self, subscription_id: SubscriptionId) -> int:
-        return bisect_left(
-            self.subscriptions,
-            subscription_id,
-            key=lambda record: record.subscription.subscription_id,
-        )
-
-    def replace(self, replacement: EventSubscriptionRecord) -> EventState:
-        """This state with one record replaced where it stands.
-
-        Nothing is validated here: the state a command installs is validated
-        once, through `admit_change`, by the domain-command boundary.
-        """
-
-        subscription_id = replacement.subscription.subscription_id
-        self.require(subscription_id)
-        position = self._position(subscription_id)
-        records = self.subscriptions
-        return EventState.model_construct(
-            subscriptions=(
-                *records[:position],
-                replacement,
-                *records[position + 1 :],
-            )
-        )
-
-    def register(
-        self, subscription: EventSubscription, message_id: MessageId
-    ) -> EventState:
-        if self.get(subscription.subscription_id) is not None:
-            raise ValueError(
-                "EventState.register: duplicate subscription; "
-                f"subscription_id={subscription.subscription_id!r}"
-            )
-        position = self._position(subscription.subscription_id)
-        records = self.subscriptions
-        return EventState.model_construct(
-            subscriptions=(
-                *records[:position],
-                EventSubscriptionRecord(
-                    subscription=subscription,
-                    registered_message_id=message_id,
-                ),
-                *records[position:],
-            )
-        )
-
-    def update(self, subscription: EventSubscription) -> EventState:
-        record = self.require(subscription.subscription_id)
-        if record.cancelled:
-            raise ValueError(
-                "EventState.update: subscription was cancelled; "
-                f"subscription_id={subscription.subscription_id!r}"
-            )
-        return self.replace(record.model_copy(update={"subscription": subscription}))
-
-    def resume(self, subscription_id: SubscriptionId) -> EventState:
-        """Clear a paused subscription's hold and its failure streak."""
-
-        record = self.require(subscription_id)
-        if record.status is not EventSubscriptionStatus.PAUSED:
-            raise ValueError(
-                "EventState.resume: subscription is not paused; "
-                f"subscription_id={subscription_id!r} status={record.status.value!r}"
-            )
-        return self.replace(
-            record.model_copy(update={"spawn_hold": None, "spawn_failure_streak": 0})
-        )
-
-    def cancel(self, subscription_ids: frozenset[SubscriptionId]) -> EventState:
-        """Record that these subscriptions will never fire again."""
-
-        already_cancelled = tuple(
-            subscription_id
-            for subscription_id in sorted(subscription_ids)
-            if self.require(subscription_id).cancelled
-        )
-        if already_cancelled:
-            raise ValueError(
-                "EventState.cancel: subscription was already cancelled; "
-                f"subscription_ids={already_cancelled!r}"
-            )
-        return EventState(
-            subscriptions=tuple(
-                record.model_copy(
-                    update={
-                        "cancelled": True,
-                        "pending_spawn_fire_id": None,
-                        "pending_spawn_fired_at": None,
-                    }
-                )
-                if record.subscription.subscription_id in subscription_ids
-                else record
-                for record in self.subscriptions
-            )
-        )
-
-
 __all__ = [
+    "CommandTotals",
+    "EventActionId",
     "EventFired",
     "EventSourceConditionFailed",
-    "EventSourceValue",
-    "EventState",
     "EventSubscription",
     "EventSubscriptionCancelled",
     "EventSubscriptionNotOwned",
@@ -452,9 +415,9 @@ __all__ = [
     "EventSubscriptionResumed",
     "EventSubscriptionUpdated",
     "EventTimerMissed",
-    "FileEventValue",
+    "HeldSubscription",
     "RuntimeSubscriptionNotCancellable",
-    "TimerEventValue",
     "WebhookEventValue",
+    "event_action_id",
     "timer_fires_once",
 ]

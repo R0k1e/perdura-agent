@@ -371,6 +371,10 @@ async def test_proxy_tunnel_acquisition_releases_its_socket(ending: str) -> None
             await reader.readuntil(b"\r\n\r\n")
             entered.set()
             received.append(await reader.read(1))
+        except asyncio.IncompleteReadError:
+            # A short connect limit can end the acquisition before its
+            # CONNECT head arrives: the socket is still released.
+            pass
         finally:
             writer.close()
             await writer.wait_closed()
@@ -381,7 +385,11 @@ async def test_proxy_tunnel_acquisition_releases_its_socket(ending: str) -> None
     head = NetworkHttpRequestHead(
         method="GET",
         url="http://example.test/",
-        timeouts=NetworkHttpTimeoutCaps(connect=0.2),
+        # Only the timeout ending reaches its connect limit; a cancelled
+        # acquisition must still be waiting when it is cancelled.
+        timeouts=NetworkHttpTimeoutCaps(
+            connect=0.2 if ending == "timeout" else _UNREACHED_LIMIT_SECONDS
+        ),
     )
 
     async def fetch() -> None:
@@ -400,8 +408,8 @@ async def test_proxy_tunnel_acquisition_releases_its_socket(ending: str) -> None
     pending = asyncio.create_task(fetch())
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await entered.wait()
             if ending == "cancel":
+                await entered.wait()
                 pending.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await pending
@@ -409,7 +417,8 @@ async def test_proxy_tunnel_acquisition_releases_its_socket(ending: str) -> None
                 with pytest.raises(TimeoutError):
                     await pending
             await disconnected.wait()
-            assert received == [b""]
+            # The proxy read end-of-stream, never a byte after the head.
+            assert received == ([b""] if entered.is_set() else [])
     finally:
         if not pending.done():
             pending.cancel()

@@ -17,14 +17,18 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.http_app import open_test_http_client
+from helpers.context_completion import run_outcome
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
 from helpers.package_cache import LocalDistributionWheels, install_wheels_and_wait_turn
-from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.tool_sandbox_lane_support import (
-    execute_agent_program,
-    scripted_agent_host,
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    scripted_inference,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.tool_sandbox_lane_support import create_agent_context
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -33,39 +37,51 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 _NATIVE_LIBRARIES = ("pyarrow", "numpy")
 
-_PARK_ON_A_TIMER = """subscription = await events.subscribe(
-    source=events.source.timer.after(1.0),
-    action=events.action.msg(text="wake"),
+_WAKE_ON_A_TIMER = (
+    "subscription = await events.subscribe(events.source.timer.after(1.0))"
 )
-await suspend()"""
 
 _TURNS = (
-    execute_python_turn(
-        "Bind a string and a Handle, then park.",
-        'note = "parked with a string and a Handle"\n' + _PARK_ON_A_TIMER,
+    code_tool_turn(
+        "Bind a string and a Handle, then wait.",
+        f'note = "idle with a string and a Handle"\n{_WAKE_ON_A_TIMER}',
     ),
-    execute_python_turn(
+    "Waiting for the timer.",
+    code_tool_turn(
         "Read what this sandbox loaded.",
-        "import sys\n"
-        f"loaded = {{name: name in sys.modules for name in {_NATIVE_LIBRARIES!r}}}",
+        f"import sys\n{{name: name in sys.modules for name in {_NATIVE_LIBRARIES!r}}}",
     ),
-    execute_python_turn("Report it.", "return loaded"),
+    "Reported the imported modules.",
 )
 _FRAME_TURNS = (
     execute_python_turn(
-        "Bind a DataFrame, then park.",
+        "Bind a DataFrame, then wait.",
         'import pandas\nframe = pandas.DataFrame({"a": [1, 2, 3]})\n'
-        + _PARK_ON_A_TIMER,
+        f"{_WAKE_ON_A_TIMER}",
     ),
-    execute_python_turn("Read the DataFrame back.", 'values = frame["a"].tolist()'),
-    execute_python_turn("Report it.", "return values"),
+    "Waiting for the timer.",
+    execute_python_turn("Read the DataFrame back.", 'frame["a"].tolist()'),
+    "Read the frame.",
 )
 
 
 def _host_reports(store_root: str, connection: Connection) -> None:
     async def run() -> dict[str, object]:
-        async with open_test_http_client(Path(store_root)) as client:
-            parked = await execute_agent_program(client, "park on a Handle")
+        async with open_lane_host(Path(store_root)) as host:
+            created = await create_agent_context(host.sdk, "wait on a Handle")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=created.context_id,
+                predicate=lambda snapshot: any(
+                    note.text == "Reported the imported modules."
+                    for note in snapshot.notes
+                ),
+                what="the timer-woken inference to report native libraries",
+            )
+            assert [
+                record.fire_count for record in state.subscriptions if record.fire_count
+            ] == [1]
+            parked = run_outcome(state)
             host_after_first_park = {
                 name: name in sys.modules for name in _NATIVE_LIBRARIES
             }
@@ -134,16 +150,18 @@ async def test_an_installed_frame_survives_its_park(
         install_wheels_and_wait_turn(local_distribution_wheels.closure("pandas")),
         *_FRAME_TURNS,
     )
-    async with scripted_agent_host(
-        store_root=tmp_path / "instance",
-        monkeypatch=monkeypatch,
-        responses=turns,
-    ) as (client, inference):
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS * 3):
-            run = await execute_agent_program(client, "park with a DataFrame")
+    store_root = tmp_path / "instance"
+    async with scripted_inference(store_root, monkeypatch, turns) as inference:
+        async with open_lane_host(store_root) as host:
+            created = await create_agent_context(host.sdk, "wait with a DataFrame")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=created.context_id,
+                predicate=lambda snapshot: any(
+                    note.text == "Read the frame." for note in snapshot.notes
+                ),
+                what="the timer-woken inference to read the frame",
+            )
         assert inference.request_count == len(turns)
 
-    assert run.output == [1, 2, 3]
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")
+    assert run_outcome(state).output == [1, 2, 3]

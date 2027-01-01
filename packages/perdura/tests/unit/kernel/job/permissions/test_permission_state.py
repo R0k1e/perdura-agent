@@ -1,8 +1,7 @@
-"""Admission freezes a lineage. Account ownership still follows the current record."""
+"""Permission rules decide by the lineage they are read from."""
 
 from pathlib import Path
 
-from helpers.context_execution import bind_responsible, read_responsible
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -18,14 +17,11 @@ from perdura.abi.plugin.permission import (
     PermissionRuleProvenance,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId
 
 _HOME = Path("/Users/someone")
 _ACCOUNT = MessagingAccountPermissionObject(
@@ -43,39 +39,15 @@ def _context(
     declarations: ContextDeclarations | None = None,
     *,
     epoch: int = 0,
-) -> ContextState:
-    if declarations is None:
-        declarations = ContextDeclarations()
-    return bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Research",
-                goal="Retain useful work",
-                permission_goal_epoch=epoch,
-                declarations=declarations,
-            ),
-        )
-    )
-
-
-def _admit(state: ContextState, run_id: RunId | None = None) -> ContextState:
-    if run_id is None:
-        run_id = RunId("run")
-    lineage = ContextLineage(nodes=(state.record,))
-    return admit_run(
-        state,
-        RunInvocation(
-            context_id=state.record.context_id,
-            run_id=run_id,
-            operation_id=OperationId(f"invoke-{run_id}"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
+) -> ContextRecord:
+    return ContextRecord(
+        context_id=context_id,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Research",
+        instructions="Retain useful work",
+        permission_goal_epoch=epoch,
+        declarations=ContextDeclarations() if declarations is None else declarations,
     )
 
 
@@ -135,7 +107,7 @@ def test_parent_none_denies_an_account_and_a_context_read_stays_allowed() -> Non
                 rules=(_rule(parent_id, PermissionLevel.NONE),)
             )
         ),
-    ).record
+    )
     child = _context(
         child_id,
         ContextDeclarations(
@@ -143,7 +115,7 @@ def test_parent_none_denies_an_account_and_a_context_read_stays_allowed() -> Non
                 rules=(_rule(child_id, PermissionLevel.READ),)
             )
         ),
-    ).record.model_copy(update={"parent_context_id": parent_id})
+    ).model_copy(update={"parent_context_id": parent_id})
     account = _account()
     context_read = _context_read()
     denied = resolve_context_permissions(
@@ -155,7 +127,7 @@ def test_parent_none_denies_an_account_and_a_context_read_stays_allowed() -> Non
     assert denied.denied == (account,)
     assert denied.allowed == (context_read,)
     assert denied.missing == denied.asks == ()
-    neutral = _context(ContextId("neutral")).record
+    neutral = _context(ContextId("neutral"))
     unmatched = resolve_context_permissions(
         ContextLineage(nodes=(neutral,)), (account,), goal_epoch=0
     )
@@ -172,25 +144,21 @@ def test_parent_none_denies_an_account_and_a_context_read_stays_allowed() -> Non
     assert owned.denied == owned.missing == ()
 
 
-def test_run_admission_freezes_lineage_while_current_account_rules_change() -> None:
+def test_a_lineage_keeps_its_rules_while_the_current_rules_change() -> None:
     owner = ContextId("owner")
     ordinary = PermissionConfiguration(rules=(_rule(owner, PermissionLevel.READ),))
     state = _context(owner, ContextDeclarations(permissions=ordinary))
-    admitted = _admit(state)
     account = _account()
     context_read = _context_read()
     protected = _protected()
-    frozen = admitted.runs[0].configuration
-    assert frozen.lineage[0].revision == 0
-    assert frozen.permission_scopes[0].permissions.rules == ordinary.rules
-    original = ContextLineage(nodes=(state.record,), approval=ApprovalPolicy.NEVER)
+    original = ContextLineage(nodes=(state,), approval=ApprovalPolicy.NEVER)
     assert resolve_context_permissions(
         original, (account, context_read), goal_epoch=0, home=_HOME
     ).allowed == (account, context_read)
     assert resolve_context_permissions(
         original, (protected,), goal_epoch=0, home=_HOME
     ).denied == (protected,)
-    changed = state.record.model_copy(
+    changed = state.model_copy(
         update={
             "revision": 1,
             "declarations": ContextDeclarations(
@@ -241,17 +209,17 @@ def test_task_rules_follow_the_leaf_owner_and_its_goal_epoch() -> None:
         epoch=3,
     )
     account = _account()
-    lineage = ContextLineage(nodes=(state.record,))
+    lineage = ContextLineage(nodes=(state,))
     assert resolve_context_permissions(
         lineage, (account,), goal_epoch=99
     ).permits_effect
-    moved = state.record.model_copy(update={"permission_goal_epoch": 4})
+    moved = state.model_copy(update={"permission_goal_epoch": 4})
     assert resolve_context_permissions(
         ContextLineage(nodes=(moved,)), (account,), goal_epoch=3
     ).missing == (account,)
-    child = _context(ContextId("child"), epoch=3).record.model_copy(
+    child = _context(ContextId("child"), epoch=3).model_copy(
         update={"parent_context_id": owner}
     )
     assert resolve_context_permissions(
-        ContextLineage(nodes=(state.record, child)), (account,), goal_epoch=3
+        ContextLineage(nodes=(state, child)), (account,), goal_epoch=3
     ).missing == (account,)

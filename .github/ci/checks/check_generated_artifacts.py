@@ -36,14 +36,12 @@ GENERATION_ROOT = Path("tools/perdura_development/scripts/generation")
 GENERATORS = (
     GENERATION_ROOT / "generate_boundary_openapi.py",
     GENERATION_ROOT / "generate_remote_sdk.py",
-    GENERATION_ROOT / "generate_browser_locator_surface.py",
     GENERATION_ROOT / "generate_settings_field_table.py",
 )
 # Written by the generators above, and by nothing else.
 GENERATED_PATHS = (
     "schemas/openapi",
     "packages/perdura-sdk/src/perdura/sdk/_generated",
-    "packages/perdura/src/perdura/plugins/builtin/browser/locator_surface_generated.py",
     "docs/architecture/settings-fields.md",
 )
 DASHBOARD_DERIVATIVE_PATH = "apps/dashboard-web/src/generated"

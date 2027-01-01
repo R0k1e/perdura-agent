@@ -13,7 +13,9 @@ async def test_workspace_list_returns_authorized_handles(
 ) -> None:
     runtime = MagicMock()
     runtime.sys_call = AsyncMock(
-        return_value={"items": [{"context_id": "workspace-1", "goal": "Review"}]}
+        return_value={
+            "items": [{"context_id": "workspace-1", "instructions": "Review"}]
+        }
     )
     tool = WorkspaceListTool()
     tool.setup(runtime)

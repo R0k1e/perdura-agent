@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-provider-probe"
+
+[change.source]
+kind = "human_direction"
+summary = "Prepare the v7 Runtime convergence and Step retirement by making model connection probes use the native inference code tool when the Host selects native execution."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 Runtime refactor through retirement of the legacy execution path on the trial branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Model connection probes and actual native inference use one code tool request contract while the legacy execution path retains its existing probe."
+acceptance = ["A real Host sends the selected execution mode's tool definition and tool-choice policy in both unsaved-provider and saved-default connection tests.", "The probe accepts ordinary provider completions, including text, and keeps the existing transport failure and liveness rules.", "The existing experimental mode is selected consistently at composition and does not change during a Host lifetime."]
+
+[change.contract.autonomy]
+allowed = ["Extract and share the native code tool request contract, align existing composition and probe selection, and update affected tests and documentation."]
+requires_confirmation = ["Changing unrelated model setup contracts or adding a new configuration mode."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Share the native inference tool request and prove both setup paths through the existing provider transport."

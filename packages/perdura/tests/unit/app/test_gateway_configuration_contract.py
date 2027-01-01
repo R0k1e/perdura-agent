@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.builtin_plugins import register_builtin_plugin
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_settings
 from helpers.plugin_acquisition_context import context as acquisition_context
 from helpers.scripted_mail_servers import create_tls_material
@@ -55,11 +56,11 @@ from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailOperationPort,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.instance.plugins import (
     InstancePluginConfiguration,
     InstancePluginState,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
     ContextId,
@@ -139,7 +140,7 @@ def test_context_creation_refuses_a_host_environment_mapping() -> None:
 
 @dataclass(frozen=True)
 class _CommittedInstance:
-    state: InstanceState
+    state: InstanceRows
 
 
 def _instance_holding(payload: dict[str, object]) -> _CommittedInstance:
@@ -150,7 +151,7 @@ def _instance_holding(payload: dict[str, object]) -> _CommittedInstance:
         binding_message_id=MessageId("email-bound"),
     )
     return _CommittedInstance(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_settings(),
             plugins=InstancePluginState(
                 bindings=(binding,),

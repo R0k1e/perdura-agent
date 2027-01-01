@@ -5,7 +5,6 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from perdura import __main__ as cli_entrypoint
-from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.tool.availability import AgentRole
 from perdura.cli.composition.diagnostic import run_diagnose
 from perdura.infra.config.paths import build_instance_paths
@@ -13,10 +12,8 @@ from perdura.infra.diagnostics.message_log_access import (
     SqliteDiagnosticsMessageLogReader,
     iter_context_roots,
 )
-from perdura.infra.persistence.context.layout import context_runtime_artifacts_root
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.kernel.execution.termination import CoreDump, core_dump_path
-from perdura.primitive.identities import ContextId, RunId, StepSeq
+from perdura.kernel.context.rows import context_of
+from perdura.primitive.identities import ContextId, RunId
 from unit.host.diagnostics.diagnostic_bundle_fixtures import (
     replace_seeded_context_store,
     seed_canonical_context_tree,
@@ -160,13 +157,31 @@ def test_diagnose_exports_recorded_installation_and_health_evidence(
     }
 
 
+def _without_endpoint_sessions(value: object) -> object:
+    """A Message as the export writes it: an endpoint's session is a credential."""
+
+    if isinstance(value, dict):
+        return {
+            key: "<redacted:credential>"
+            if key == "session" and isinstance(item, str)
+            else _without_endpoint_sessions(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_without_endpoint_sessions(item) for item in value]
+    return value
+
+
 def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
     tmp_path, monkeypatch, capsys
 ):
     root = tmp_path / "instance"
     for context_id in ("context-a", "context-b"):
         seed_message_log(
-            root, context_id=context_id, run_ids=("run-a", "run-b"), goal=context_id
+            root,
+            context_id=context_id,
+            run_ids=("run-a", "run-b"),
+            instructions=context_id,
         )
     log_root = root / "_instance" / "logs"
     log_root.mkdir(parents=True)
@@ -179,13 +194,21 @@ def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
     (log_root / "host.log").write_text(newest)
     expected = [
         {
-            "context_id": str(reader.read_state().record.context_id),
-            "message": record.model_dump(mode="json"),
+            "context_id": reader.read(context_of).context_id,
+            "message": _without_endpoint_sessions(record.model_dump(mode="json")),
         }
         for context_root in iter_context_roots(root)
         for reader in (SqliteDiagnosticsMessageLogReader(context_root / "domain.db"),)
         for record in reader.iter_records()
     ]
+    # An endpoint's session is a credential field, which the export redacts.
+    sessions = 0
+    for entry in expected:
+        endpoint = entry["message"]["data"].get("endpoint")
+        if endpoint is not None and "session" in endpoint["descriptor"]:
+            endpoint["descriptor"]["session"] = "<redacted:credential>"
+            sessions += 1
+    assert sessions
     output = tmp_path / "diagnose.zip"
     assert (
         cli_entrypoint.main(
@@ -201,6 +224,7 @@ def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
         log = archive.read("host.log")
         manifest = json.loads(archive.read("manifest.json"))
     assert messages == expected
+    assert any("<redacted:credential>" in json.dumps(item) for item in messages)
     assert log.decode().endswith(newest)
     assert len(log) <= log_limit
     log_entry = next(
@@ -306,29 +330,8 @@ def test_diagnose_public_boundary_keeps_jsonl_valid_after_redaction(tmp_path, ca
     context_id, run_id = ContextId("logical/context"), RunId("same-run")
     goal = r"browser_session=\"step-1\""
     seed_message_log(
-        store_root, context_id=str(context_id), run_id=str(run_id), goal=goal
+        store_root, context_id=str(context_id), run_id=str(run_id), instructions=goal
     )
-    identity = derive_run_runtime_identity(context_id, run_id, 1)
-    runtime_root = context_runtime_artifacts_root(store_root, context_id)
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    for selected_identity, marker in [
-        (identity, "selected-attempt"),
-        (derive_run_runtime_identity(context_id, run_id, 2), "unrecorded-attempt"),
-    ]:
-        core_dump_path(runtime_root, selected_identity).parent.mkdir(parents=True)
-        dump = CoreDump(
-            run_id=run_id,
-            exit_signal=AgentSignal.SIGABRT,
-            step_seq=StepSeq(0),
-            reason=marker,
-            traceback=None,
-            locals_snapshot={},
-            last_syscalls=(),
-            timestamp=1.0,
-        )
-        core_dump_path(runtime_root, selected_identity).write_text(
-            dump.model_dump_json()
-        )
     output = tmp_path / "diagnosis.zip"
     assert (
         cli_entrypoint.main(
@@ -354,13 +357,9 @@ def test_diagnose_public_boundary_keeps_jsonl_valid_after_redaction(tmp_path, ca
             for line in archive.read("messages.jsonl").decode().splitlines()
         ]
         manifest = json.loads(archive.read("manifest.json"))
-        dumps = json.loads(archive.read("core-dumps.json"))
     assert messages
     assert manifest["context_id"] == str(context_id)
     assert manifest["scope"] == "context"
-    assert [item["dump"]["reason"] for item in dumps["core_dumps"]] == [
-        "selected-attempt"
-    ]
 
 
 def test_public_diagnose_reports_selector_exit_codes(tmp_path, capsys):
@@ -476,9 +475,7 @@ def test_subtree_export_keeps_failed_descendants_and_excludes_sibling(
     assert secret.encode() not in rendered
     assert b"<secret:PERDURA_DIAG_SECRET_TOKEN>" in rendered
     assert b"sandbox_failed" in rendered
-    assert tree.operation_id.encode() in rendered
-    assert tree.wait_message_id.encode() in rendered
-    assert tree.awaited_message_id.encode() in rendered
+    assert tree.failure_message_id.encode() in rendered
     assert tree.failure_message_id.encode() in rendered
     assert tree.grandchild_run_id.encode() in rendered
     assert b"context.closed" in rendered
@@ -540,10 +537,6 @@ def test_subtree_export_omits_a_store_that_disagrees_with_its_directory(
         parent_context_id=tree.root,
         provisioning_message_id="not-the-directory-provision",
         layer=AgentRole.CHILD,
-        ancestors=(
-            (tree.personal, None, AgentRole.PERSONAL),
-            (tree.root, tree.personal, AgentRole.WORKSPACE),
-        ),
     )
     replace_seeded_context_store(
         store_root,
@@ -552,10 +545,6 @@ def test_subtree_export_omits_a_store_that_disagrees_with_its_directory(
         parent_context_id=tree.sibling,
         provisioning_message_id=f"provision-{tree.closed_child}",
         layer=AgentRole.CHILD,
-        ancestors=(
-            (tree.personal, None, AgentRole.PERSONAL),
-            (tree.sibling, tree.personal, AgentRole.WORKSPACE),
-        ),
     )
     root_args = ["--instance", str(store_root), "export", "diagnose"]
     exact = tmp_path / "exact-mismatch.zip"
@@ -620,7 +609,6 @@ def test_subtree_export_omits_a_store_that_disagrees_with_its_directory(
         parent_context_id=tree.personal,
         provisioning_message_id="not-the-root-provision",
         layer=AgentRole.WORKSPACE,
-        ancestors=((tree.personal, None, AgentRole.PERSONAL),),
     )
     root_mismatch = tmp_path / "root-mismatch.zip"
     assert (

@@ -26,7 +26,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_sandbox_profile import code_authority, compiled_for_code
 from helpers.plugin_acquisition_context import CurrentLineage
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -47,9 +47,8 @@ from perdura.abi.execution.sandbox import (
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.capability import AccessScope
+from perdura.abi.plugin.access_level import AccessScope, FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,
@@ -60,7 +59,6 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
     context_store_path,
     context_workspace_root,
-    step_output_root,
 )
 from perdura.infra.persistence.instance.protected_storage import (
     protected_storage_directories,
@@ -92,20 +90,13 @@ from perdura.infra.runtime.sandbox.subprocess_launcher import (
     SandboxSubprocessKind,
     build_isolated_subprocess_cmd,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.models import AttemptOrdinal
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId, RunId
 
 _seatbelt_required = pytest.mark.skipif(
     platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
@@ -174,7 +165,7 @@ class _Layout:
             "mount_elsewhere": self.home / "projects",
             "own_workdir": self.workdir,
             "own_runtime_artifacts": own_runtime_artifacts_root,
-            "own_step_output_spool": step_output_root(own_runtime_artifacts_root),
+            "own_package_cache": self.runtime_root / "package-cache",
             "other_context_run_workdir": context_workspace_root(
                 self.instance, other_context
             ),
@@ -224,7 +215,7 @@ class _Layout:
                     dict.fromkeys(
                         (
                             *profile.runtime_rw_paths,
-                            str(self.targets["own_step_output_spool"].resolve()),
+                            str(self.targets["own_package_cache"].resolve()),
                         )
                     )
                 )
@@ -242,7 +233,7 @@ def _expected(denial: str) -> dict[str, str]:
         "mount_elsewhere": "ok",
         "own_workdir": "ok",
         "own_runtime_artifacts": denial,
-        "own_step_output_spool": "ok",
+        "own_package_cache": "ok",
         "other_context_run_workdir": "ok",
         "instance_private": denial,
         "instance_memory": "ok",
@@ -257,19 +248,15 @@ def _expected(denial: str) -> dict[str, str]:
 
 def _private_read_profile(layout: _Layout) -> SandboxProfile:
     context_id, run_id = ContextId("context-1"), RunId("run-1")
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Read",
-                goal="",
-            )
-        )
+    record = ContextRecord(
+        context_id=context_id,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Read",
+        instructions="",
     )
     current = CurrentLineage(
-        state.record,
+        record,
     )
     current.grant(
         PermissionRequirement(
@@ -283,19 +270,13 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
             level=PermissionLevel.READ,
         )
     )
-    state = state.model_copy(update={"record": current.record})
-    lineage = ContextLineage(nodes=(state.record,))
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=context_id,
-            run_id=run_id,
-            operation_id=OperationId("private-read"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
+    record = current.record
+    # full-access releases the filesystem boundary. The protected-read denial
+    # is proved under workspace-write.
+    authority = code_authority(
+        record,
+        LOCAL_INSTANCE_ID,
+        defaults=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
     )
     projection = build_context_filesystem_projection(
         context_id=context_id,
@@ -333,21 +314,9 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
         sealed_runtime_roots=lambda root: (),
         plugin_packages=lambda activation: (),
     )
-    return resolver(
-        activation=RunActivation(
-            run=state.run(run_id),
-            goal_signature=state.record.goal_signature,
-            attempt=AttemptOrdinal(1),
-            # full-access releases the filesystem boundary. The protected-read
-            # denial is proved under workspace-write.
-            settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
-            file_policy=CurrentFilePolicy(
-                instance_id=LOCAL_INSTANCE_ID,
-                context_id=context_id,
-                goal_epoch=state.record.permission_goal_epoch,
-                lineage=lineage,
-            ),
-        ),
+    return compiled_for_code(
+        resolver,
+        authority,
         projection=projection,
         runtime_root=layout.runtime_root,
         environment_root=layout.workdir / "environment",
@@ -687,6 +656,3 @@ async def test_bwrap_keeps_protected_storage_read_only_under_a_writable_mount(
     if runtime_in_private_tmp:
         expected.update(runtime_input="denied:EROFS", host_private_tmp="denied:ENOENT")
     assert outcomes == expected
-
-
-pytestmark = pytest.mark.contract_family("runtime.storage")

@@ -68,19 +68,25 @@ class _ObservedUvicornServer(SignalFreeUvicornServer):
         self._stopped.set()
 
 
-@asynccontextmanager
-async def serve_http_app(
-    app: FastAPI,
-    *,
-    before_lifespan: Callable[[int], None] | None = None,
-) -> AsyncGenerator[str]:
-    """Serve ``app`` on loopback while the caller owns its lifespan."""
-
+def open_loopback_listener() -> socket.socket:
     listen_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listen_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listen_socket.bind(("127.0.0.1", 0))
     listen_socket.listen(128)
     listen_socket.set_inheritable(True)
+    return listen_socket
+
+
+@asynccontextmanager
+async def serve_http_app(
+    app: FastAPI,
+    *,
+    before_lifespan: Callable[[int], None] | None = None,
+    listener: socket.socket | None = None,
+) -> AsyncGenerator[str]:
+    """Serve ``app`` on loopback while the caller owns its lifespan."""
+
+    listen_socket = listener if listener is not None else open_loopback_listener()
     bound = listen_socket.getsockname()
     port = int(bound[1])
     base_url = f"http://127.0.0.1:{port}"
@@ -115,4 +121,4 @@ async def serve_http_app(
         listen_socket.close()
 
 
-__all__ = ["serve_http_app"]
+__all__ = ["open_loopback_listener", "serve_http_app"]

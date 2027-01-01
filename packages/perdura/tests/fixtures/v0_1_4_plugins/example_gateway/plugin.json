@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "example-gateway",
+  "version": "0.1.0",
+  "description": "Standard IM gateway transport example.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register"
+    }
+  }
+}

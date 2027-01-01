@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import weakref
-from collections.abc import Callable, Container, Hashable, Mapping
+from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum, StrEnum, unique
@@ -34,7 +33,6 @@ from perdura.primitive.identities import (
 from perdura.primitive.identity_span import (
     IdentitySpan,
     IncrementalStateDiverged,
-    carried_positions,
     cross_check_incremental_state,
     identity_span,
 )
@@ -292,105 +290,6 @@ class IncrementallyAdmittedContainer(Protocol):
         fields: Mapping[str, object],
         spans: Mapping[str, IdentitySpan],
     ) -> BaseModel | None: ...
-
-
-def admit_unique_members[ContainerT: BaseModel, MemberT](
-    container_type: type[ContainerT],
-    *,
-    previous: BaseModel,
-    fields: Mapping[str, object],
-    spans: Mapping[str, IdentitySpan],
-    field: str,
-    members: Callable[[ContainerT], tuple[MemberT, ...]],
-    key: Callable[[MemberT], Hashable],
-    refusal: str,
-    held_keys: Callable[[ContainerT], Container[Hashable]] | None = None,
-) -> ContainerT | None:
-    """Admit one change to a container whose invariant is a unique member key.
-
-    An arriving key is a duplicate when it arrives twice or when the previous
-    container holds it at a position the change left in place. The previous
-    container's keys come from `held_keys` when the container keeps an index
-    of its own, and otherwise from one key-to-position map held beside each
-    container and carried to the next by the change, so no member outside the
-    span is read.
-    """
-
-    span = spans.get(field)
-    if span is None or not isinstance(previous, container_type):
-        return None
-    admitted = container_type.model_construct(set(fields), **fields)
-    carried = held_keys is None
-    previous_keys = (
-        _unique_key_positions(previous, field, members, key)
-        if held_keys is None
-        else held_keys(previous)
-    )
-    leaving: dict[Hashable, int] = {
-        key(member): position
-        for position, member in enumerate(
-            members(previous)[span.start : span.previous_stop], start=span.start
-        )
-    }
-    arriving: dict[Hashable, int] = {}
-    for position, member in enumerate(
-        members(admitted)[span.start : span.resulting_stop], start=span.start
-    ):
-        member_key = key(member)
-        if member_key in arriving or (
-            member_key in previous_keys and member_key not in leaving
-        ):
-            raise ValueError(f"{refusal}; duplicate={member_key!r}")
-        arriving[member_key] = position
-    if carried:
-        _remember_unique_key_positions(
-            admitted,
-            field,
-            carried_positions(
-                _unique_key_positions(previous, field, members, key),
-                leaving,
-                arriving,
-            ),
-        )
-    return admitted
-
-
-# One key-to-position map per container instance and field, for a container
-# that keeps no index of its own. Keyed by identity rather than by the model,
-# whose hash would walk every member; the entry dies with its container.
-_UNIQUE_KEY_POSITIONS: dict[
-    tuple[int, str],
-    tuple[weakref.ref[BaseModel], Mapping[Hashable, int]],
-] = {}
-
-
-def _unique_key_positions[ContainerT: BaseModel, MemberT](
-    container: ContainerT,
-    field: str,
-    members: Callable[[ContainerT], tuple[MemberT, ...]],
-    key: Callable[[MemberT], Hashable],
-) -> Mapping[Hashable, int]:
-    entry = _UNIQUE_KEY_POSITIONS.get((id(container), field))
-    if entry is not None and entry[0]() is container:
-        return entry[1]
-    positions: dict[Hashable, int] = {
-        key(member): position for position, member in enumerate(members(container))
-    }
-    _remember_unique_key_positions(container, field, positions)
-    return positions
-
-
-def _remember_unique_key_positions(
-    container: BaseModel,
-    field: str,
-    positions: Mapping[Hashable, int],
-) -> None:
-    entry_key = (id(container), field)
-
-    def _forget(_reference: weakref.ref[BaseModel]) -> None:
-        _UNIQUE_KEY_POSITIONS.pop(entry_key, None)
-
-    _UNIQUE_KEY_POSITIONS[entry_key] = (weakref.ref(container, _forget), positions)
 
 
 def _cross_checked_model_node[NodeT: BaseModel](
@@ -1086,7 +985,6 @@ __all__ = [
     "MessageSource",
     "MessageSourceKind",
     "RuntimeMessageSource",
-    "admit_unique_members",
     "is_internal_revalidation",
     "require_closed_frozen_model",
     "require_closed_frozen_model_instance",

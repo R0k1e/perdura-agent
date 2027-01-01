@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import anyio
 import pytest
+from helpers.context_view import view_context
+from helpers.host_context_observation import PARK_PROGRAM
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.json_narrowing import as_dict
 from helpers.mcp_component_authority import bind_component_authority
@@ -56,11 +58,9 @@ from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId, RunId
-
-pytestmark = pytest.mark.contract_family("runtime.mcp")
 
 
 async def _mcp_operations(
@@ -79,7 +79,7 @@ async def _mcp_operations(
         await runtime.create(
             MutationCallContext(call=call, idempotency_key=IdempotencyKey("context")),
             ContextCreateRequest(
-                goal="Retain the admitted MCP source lease",
+                instructions="Retain the admitted MCP source lease",
                 spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
             ),
         )
@@ -89,14 +89,14 @@ async def _mcp_operations(
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             while True:
-                state = await runtime.contexts.snapshot(context_id)
-                if state.runs:
-                    run = state.runs[-1]
+                state = await view_context(runtime.contexts, context_id)
+                if facts := state.inference_facts:
+                    inference_id = facts[-1].inference_id
                     break
                 await subscription.receive()
     finally:
         await subscription.aclose()
-    run_id = run.invocation.run_id
+    run_id = RunId(str(inference_id))
     configuration = await runtime.configurations.plugin_configuration(
         context_id, run_id
     )
@@ -186,7 +186,7 @@ async def test_a_second_host_can_first_connect_mcp_after_the_first_instance_is_r
         scripted_inference(
             first_instance,
             monkeypatch,
-            (execute_python_turn("Keep the source owner open.", "await suspend()"),),
+            (execute_python_turn("Keep the source owner open.", PARK_PROGRAM),),
         ),
         factory.open(
             config=None,
@@ -210,7 +210,7 @@ async def test_a_second_host_can_first_connect_mcp_after_the_first_instance_is_r
         scripted_inference(
             second_instance,
             monkeypatch,
-            (execute_python_turn("Keep the source owner open.", "await suspend()"),),
+            (execute_python_turn("Keep the source owner open.", PARK_PROGRAM),),
         ),
         factory.open(
             config=None,

@@ -19,17 +19,21 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
 from perdura.bootstrap import http_server
 from perdura.bootstrap.application_host import ShutdownClock
-from perdura.contracts.dashboard.backend import RemoteLoginPhase
 from perdura.infra.runtime.config import runtime_queries
 from perdura.infra.transport.remote_access import tailscale_funnel
-from perdura.infra.transport.remote_access.login import RemoteLoginState
+from perdura.infra.transport.remote_access.login import (
+    RemoteLoginController,
+    TailscaleAuthenticationObservation,
+    TailscaleAuthenticationState,
+)
 from perdura.infra.transport.remote_access.tailscale_funnel import (
     TailscaleFunnelController,
     TailscaleFunnelState,
     TailscaleFunnelTarget,
 )
+from sse_starlette.sse import AppStatus
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _PHONE_ORIGIN = "https://phone.example.ts.net:8443"
 
@@ -45,12 +49,14 @@ class _Authority:
         )
 
 
-class _ReadyLogin:
-    def state(self):
-        return RemoteLoginState(phase=RemoteLoginPhase.READY)
+async def _signed_in():
+    return TailscaleAuthenticationObservation(
+        state=TailscaleAuthenticationState.AUTHENTICATED
+    )
 
-    async def refresh(self):
-        return self.state()
+
+async def _no_sign_in_process():
+    raise AssertionError("A signed-in host starts no sign-in")
 
 
 @pytest.fixture
@@ -83,11 +89,17 @@ def fake_funnel(monkeypatch):
             enabled = argv[-1] != "off"
             return 0, "", ""
 
-        return TailscaleFunnelController(
+        listener = TailscaleFunnelController(
             target=TailscaleFunnelTarget(port=port),
             command_runner=runner,
             origin_probe=probe,
-        ), _ReadyLogin()
+        )
+        return listener, RemoteLoginController(
+            task_group=task_group,
+            process_factory=_no_sign_in_process,
+            status_reader=_signed_in,
+            on_signed_in=listener.enable,
+        )
 
     def set_ready(value, gate=None):
         nonlocal ready, probe_gate
@@ -345,6 +357,9 @@ async def test_signal_shutdown_closes_an_open_dashboard_stream_before_draining(
 
     monkeypatch.setattr(server, "startup", startup)
     monkeypatch.setattr(server, "capture_signals", nullcontext)
+    # `handle_exit` tells the SSE library that this process ends, for good: every
+    # stream a later test of this worker serves would close at once.
+    monkeypatch.setattr(AppStatus, "should_exit", False)
 
     async def run():
         try:

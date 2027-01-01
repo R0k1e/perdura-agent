@@ -39,14 +39,6 @@ export function providerMessageCharacterCount(content: ProviderMessageContent): 
   );
 }
 
-export function providerMessageMediaBlockCount(content: ProviderMessageContent): number {
-  if (typeof content === "string") {
-    return 0;
-  }
-  return content.filter((block) => providerMessageBlockField(block, "type") !== "text")
-    .length;
-}
-
 /**
  * Render one message's exact recorded content. Plain text renders verbatim —
  * byte-identical to every text-only Step's rendering. A media-bearing

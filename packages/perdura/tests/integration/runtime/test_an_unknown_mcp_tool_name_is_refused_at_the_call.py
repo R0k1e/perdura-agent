@@ -26,9 +26,10 @@ import anyio
 import httpx
 import pytest
 from helpers.context_completion import (
-    wait_for_context_completion,
-    wait_for_context_result,
+    RunOutcomeStatus,
+    wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.grounded_work_prelude import CLOSE_GROUNDED_WORK_PROGRAM, grounded_programs
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -44,13 +45,14 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
     scripted_inference,
+    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     json_object,
     patch_context_permission_rules,
+    read_written_json_object,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_stdio_endpoint
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -63,8 +65,10 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.runtime_settings import MCPServerConfig as NativeMCPServerConfig
 from perdura.api.http.deps import HostServerState
-from perdura.contracts.dashboard.steps import DashboardRunStepDetailView
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.app import context_settings_use_cases
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
@@ -74,7 +78,6 @@ from perdura.sdk import (
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     InteractionIntent,
     InteractionReply,
@@ -85,8 +88,6 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SDKContextIdentity
 from perdura.sdk._generated.models import MCPServerConfig, McpTransport
 from returns.result import Success
-
-pytestmark = pytest.mark.contract_family("runtime.mcp")
 
 _RECORDING_SERVER = (
     Path(__file__).resolve().parents[2] / "fixtures" / "recording_mcp_server.py"
@@ -100,19 +101,18 @@ _ECHOED = "hello"
 _ATTEMPT = """
 async def attempt(server, tool, *args, **arguments):
     try:
-        handle = await server.call(tool, *args, **arguments)
+        handle = await server.call(tool, *args, **arguments).handle()
     except Exception as exc:
         return {"refused_at_call": True, "is_type_error": type(exc) is TypeError}
     try:
-        blocks = await handle.get()
+        blocks = await handle
     except Exception as exc:
         return {"refused_at_call": False, "get_raised": type(exc).__name__}
     return {"refused_at_call": False, "blocks": blocks}
 """
 
 _RETURN_REPORT = execute_python_turn(
-    "Returning what the calls did.",
-    """return report""",
+    "Returning what the calls did.", written_report_return("report")
 )
 
 
@@ -134,20 +134,7 @@ class _Observed(NamedTuple):
     listings: int
     called: list[str]
     call_operation_tools: set[str]
-    step_details: tuple[DashboardRunStepDetailView, ...]
-
-
-def _call_operation_tool(arguments: JsonObject) -> str:
-    """The tool one recorded ``mcp.call`` Operation names.
-
-    Both the request that starts a call and the Operation that settles it are
-    recorded under ``mcp.call``; each names its tool.
-    """
-
-    identity = arguments.get("identity")
-    if isinstance(identity, dict):
-        return str(identity["tool_name"])
-    return str(arguments["tool"])
+    step_details: tuple[DashboardCodeRunDetailView, ...]
 
 
 class _Scenario(NamedTuple):
@@ -210,7 +197,7 @@ async def _create_mcp_context(
         created = (
             await client.contexts.create(
                 ContextCreateRequest(
-                    goal="call tools on the configured MCP server",
+                    instructions="call tools on the configured MCP server",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID, mcp_servers=[declaration]
                     ),
@@ -264,12 +251,12 @@ async def _observe(
             created, _rule = await _create_mcp_context(
                 client, operator, inference, declaration, scenario.key
             )
-            result = await wait_for_context_completion(
-                client, SDKContextIdentity(created.context_id)
+            result = await wait_for_store_completion(
+                store_root, SDKContextIdentity(created.context_id)
             )
             assert isinstance(result, Success), result
             run = result.unwrap()
-            assert run.status is ContextGoalStatus.RETURNED, run
+            assert run.status is RunOutcomeStatus.RETURNED, run
             state = await read_test_context_state(store_root, ContextId(run.context_id))
             requests = [
                 json.loads(line)
@@ -287,8 +274,10 @@ async def _observe(
             observed.append(
                 _Observed(
                     step_details=step_details,
-                    report=json_object(
-                        run.output, context="MCP unknown tool name run output"
+                    report=await read_written_json_object(
+                        store_root,
+                        ContextId(run.context_id),
+                        context="MCP unknown tool name run output",
                     ),
                     listings=sum(
                         1 for request in requests if request["request"] == "list"
@@ -299,16 +288,14 @@ async def _observe(
                         if request["request"] == "call"
                     ],
                     call_operation_tools={
-                        _call_operation_tool(
+                        str(
                             json_object(
                                 operation.request.arguments,
                                 context="mcp.call request",
-                            )
+                            )["tool"]
                         )
-                        for operation in state.operations.operations
+                        for operation in state.operations
                         if str(operation.request.name) == "mcp.call"
-                        and operation.run_id
-                        in {item.invocation.run_id for item in state.runs}
                     },
                 )
             )
@@ -321,8 +308,8 @@ async def test_a_misspelled_tool_name_is_refused_at_the_call_and_never_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A session opened with ``mcp.connect`` holds no rows until it is asked;
-    the refused name is never sent, and uncaught it fails its Step as bad
-    input."""
+    the refused name is never sent, and uncaught it fails its CodeRun with the
+    TypeError."""
 
     uncaught_step = 1
     (observed,) = await _observe(
@@ -361,9 +348,9 @@ report = {{
     # Each refused call asks the server for one fresh listing.
     assert observed.listings == 2
     uncaught = observed.step_details[uncaught_step]
-    assert uncaught.status == "failed"
-    assert uncaught.terminal_error is not None
-    assert uncaught.terminal_error.category == "input_validation"
+    assert uncaught.code_run.status == "failed"
+    assert uncaught.error is not None
+    assert uncaught.error.exception_type == "TypeError"
 
 
 _CATALOG_START = execute_python_turn(
@@ -380,25 +367,24 @@ async def read_catalog(candidate):
             "code": error.code if error is not None else None,
             "requirements": error.details.get("requirements") if error is not None else None}}
 async def operator_checkpoint():
-    pending = await me.dashboard.request_confirmation(
-        title="Continue the MCP scenario?", body="Update access before the next operation.")
-    await scenario_work.wait(pending)
+    pending = me.dashboard.request_confirmation(
+        question="Continue the MCP scenario?", body="Update access before the next operation.")
     return pending
 unknown = type(server)(server_name=server.server_name, session_id="never-acquired")
 report = {{"before": await read_catalog(server), "unknown": await read_catalog(unknown)}}
 checkpoint = await operator_checkpoint()
-await suspend()""",
+None""",
 )
 _CATALOG_DENIED = execute_python_turn(
     "Observe current server NONE without closing the held session.",
-    """await checkpoint.get()
+    """await checkpoint
 report["blocked_catalog"] = await read_catalog(server)
 checkpoint = await operator_checkpoint()
-await suspend()""",
+None""",
 )
 _CLOSE_DENIED = execute_python_turn(
     "Read the restored catalog and observe current session NONE.",
-    """await checkpoint.get()
+    """await checkpoint
 report["restored_catalog"] = await read_catalog(server)
 try:
     await server.close()
@@ -411,11 +397,11 @@ except Exception as exc:
         "code": error.code if error is not None else None,
         "requirements": error.details.get("requirements") if error is not None else None}
 checkpoint = await operator_checkpoint()
-await suspend()""",
+None""",
 )
 _CLOSE_RESTORED = execute_python_turn(
     "Remove session NONE and close the actual held session.",
-    """await checkpoint.get()
+    """await checkpoint
 report["after_close_refusal"] = await read_catalog(server)
 retained = type(server)(server_name=server.server_name, session_id=server.session_id)
 await server.close()
@@ -431,13 +417,13 @@ async def _catalog_checkpoint(
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             while True:
-                snapshot = state.services.runtime.resident_state(
-                    ContextId(created.context_id)
+                snapshot = await view_context(
+                    state.services.runtime, ContextId(created.context_id)
                 )
                 failures = [
-                    step.terminal.error
-                    for step in snapshot.steps
-                    if step.terminal is not None and step.terminal.error is not None
+                    settled
+                    for settled in snapshot.code_run_ends
+                    if settled.outcome is not CodeRunOutcome.SUCCEEDED
                 ]
                 assert not failures, failures
                 messages = (
@@ -447,16 +433,15 @@ async def _catalog_checkpoint(
                         kind="interaction_request",
                     )
                 ).unwrap()
-                if snapshot.runs and snapshot.runs[-1].phase is RunPhase.WAITING:
-                    for message in messages.messages:
-                        data = message.data
-                        if (
-                            isinstance(data, AddressableChannelInteractionRequestData)
-                            and data.request.intent is InteractionIntent.CONFIRMATION
-                            and data.lifecycle.state
-                            is InteractionRequestLifecycleState.AWAITING_RESPONSE
-                        ):
-                            return str(message.channel), str(message.message_id)
+                for message in messages.messages:
+                    data = message.data
+                    if (
+                        isinstance(data, AddressableChannelInteractionRequestData)
+                        and data.request.intent is InteractionIntent.CONFIRMATION
+                        and data.lifecycle.state
+                        is InteractionRequestLifecycleState.AWAITING_RESPONSE
+                    ):
+                        return str(message.channel), str(message.message_id)
                 await subscription.receive()
     finally:
         await subscription.aclose()
@@ -513,7 +498,7 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
         )
         connections = [
             operation
-            for operation in initial.operations.operations
+            for operation in initial.operations
             if str(operation.request.name) == "mcp.connect"
             and operation.result is not None
         ]
@@ -552,12 +537,17 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
             level=PermissionLevel.NONE,
             lifetime=PermissionRuleLifetime.TASK,
         )
-        await patch_context_permission_rules(
-            operator,
-            str(created.context_id),
-            PermissionRulesDraft(rules=[granted, session_none]),
-            idempotency_key="mcp-session-none",
-        )
+        with monkeypatch.context() as earlier:
+            # An earlier version stored such a rule without this check.
+            earlier.setattr(
+                context_settings_use_cases, "rule_without_effect", lambda _: None
+            )
+            await patch_context_permission_rules(
+                operator,
+                str(created.context_id),
+                PermissionRulesDraft(rules=[granted, session_none]),
+                idempotency_key="mcp-session-none",
+            )
         await _resume_catalog(client, created, second, "mcp-close-blocked")
         third = await _catalog_checkpoint(state, client, created)
         await patch_context_permission_rules(
@@ -567,8 +557,8 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
             idempotency_key="mcp-session-restored",
         )
         await _resume_catalog(client, created, third, "mcp-close-restored")
-        result = await wait_for_context_result(
-            client, SDKContextIdentity(created.context_id)
+        result = await wait_for_store_completion(
+            store_root, SDKContextIdentity(created.context_id)
         )
         if not isinstance(result, Success):
             snapshot = await read_test_context_state(
@@ -577,21 +567,28 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
             raise AssertionError(
                 (
                     result,
-                    [(run.phase.value, repr(run.error)) for run in snapshot.runs],
+                    [
+                        (fact.phase.value, repr(fact.error))
+                        for fact in snapshot.inference_facts
+                    ],
                     [
                         (
                             str(operation.request.name),
                             operation.phase.value,
                             repr(operation.error),
                         )
-                        for operation in snapshot.operations.operations
+                        for operation in snapshot.operations
                     ],
-                    [repr(step.terminal) for step in snapshot.steps],
+                    [repr(settled) for settled in snapshot.code_run_ends],
                 )
             )
         run = result.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run
-        report = json_object(run.output, context="MCP current object permissions")
+        assert run.status is RunOutcomeStatus.RETURNED, run
+        report = await read_written_json_object(
+            store_root,
+            ContextId(created.context_id),
+            context="MCP current object permissions",
+        )
     assert report["before"] == {"allowed": True, "names": ["echo", "reveal"]}
     assert report["blocked_catalog"] == report["before"]
     assert report["restored_catalog"] == report["before"]

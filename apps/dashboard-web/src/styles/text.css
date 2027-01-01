@@ -30,7 +30,6 @@
 .field-block span,
 .perdura-update-dialog-command span,
 .agent-form-reply-item dt,
-.detail-definition-row span,
 .plugin-im-presence-activity dt,
 .settings-connection-section > h2,
 .personal-search-group > h3,
@@ -40,7 +39,7 @@
   font-weight: var(--weight-semibold);
 }
 .perdura-update-dialog-meta span,
-.step-detail-tabs small,
+.code-run-detail-tabs small,
 .personal-daily-change-group .records-row-text {
   color: var(--text-tertiary);
   font-size: var(--role-meta-size);

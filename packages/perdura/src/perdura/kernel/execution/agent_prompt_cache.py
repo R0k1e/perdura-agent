@@ -78,6 +78,8 @@ def agent_prompt_cache_prefix(
 ) -> AgentPromptCachePrefix | None:
     """Project the exact stable leading text of a versioned Agent request."""
 
+    if snapshot.context_segments is not None:
+        return _segment_cache_prefix(snapshot)
     messages = snapshot.provider_messages
     if len(messages) < 2 or messages[0].role is not AgentProviderRole.SYSTEM:
         raise ValueError(
@@ -173,6 +175,64 @@ def agent_prompt_cache_prefix(
                 + retained_history_characters(snapshot)
             )
         ),
+    )
+
+
+def _segment_cache_prefix(snapshot: AgentPromptSnapshot) -> AgentPromptCachePrefix:
+    """The three breakpoints of a five-section inference.
+
+    The first user message holds the system section's Context part, the
+    standing context and work history. The final breakpoint ends after the tail.
+    The first is the routing boundary, so the cache key stays the same when
+    Maintenance publishes new standing context or history.
+    """
+
+    segments = snapshot.context_segments
+    if segments is None:
+        raise ValueError("Expected a five-section inference prompt")
+    system = snapshot.static_prompt_content
+    stable = segments.stable
+
+    def prefix(characters: int) -> str:
+        return fingerprint_prompt_cache_prefix(
+            system_role=AgentProviderRole.SYSTEM.value,
+            system_content=system,
+            first_user_prefix=stable[:characters],
+            transcript_presentation=None,
+        )
+
+    routing = len(segments.agent)
+    extended = segments.standing_end
+    through = (
+        stable,
+        *(prompt_cache_leading_text(block) or "" for block in segments.tail),
+    )
+    return AgentPromptCachePrefix(
+        directive=PromptCacheDirective(
+            message_index=1,
+            content_characters=routing,
+            fingerprint=prefix(routing),
+            extended=PromptCacheBoundary(
+                message_index=1,
+                content_characters=extended,
+                fingerprint=prefix(extended),
+            ),
+            retained_tail=PromptCacheBoundary(
+                message_index=len(through),
+                content_characters=len(through[-1]),
+                fingerprint=fingerprint_prompt_cache_retained_tail(
+                    system_role=AgentProviderRole.SYSTEM.value,
+                    system_content=system,
+                    messages_through_boundary=tuple(
+                        (AgentProviderRole.USER.value, text) for text in through
+                    ),
+                    transcript_presentation=None,
+                ),
+            ),
+        ),
+        stable_prompt_characters=len(system) + routing,
+        extended_prompt_characters=len(system) + extended,
+        retained_tail_prompt_characters=len(system) + sum(map(len, through)),
     )
 
 

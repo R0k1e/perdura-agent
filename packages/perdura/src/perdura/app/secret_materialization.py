@@ -45,8 +45,8 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -165,7 +165,7 @@ def select_messaging_secret_bindings(
     *,
     configuration: ResolvedContext,
     binding_configuration: ResolvedContext | None,
-    instance: InstanceState,
+    instance: InstanceRows,
     inheritance_units: tuple[PluginConfigInheritanceUnit, ...],
 ) -> dict[str, SecretBindingMetadata]:
     """Project only the actual selected profile's credential references."""
@@ -271,7 +271,7 @@ def _require_current_messaging_admission(
     selected: SelectedMessagingCredentialAdmission,
     *,
     configuration: ResolvedContext | None,
-    instance: InstanceState,
+    instance: InstanceRows,
 ) -> None:
     """Authentication follows actual value revisions, not permission identity."""
     admission = selected.admission
@@ -302,7 +302,7 @@ def current_secret_binding(
     name: str,
     *,
     configuration: ResolvedContext,
-    instance: InstanceState,
+    instance: InstanceRows,
 ) -> SecretBindingMetadata | None:
     """The binding a reference to ``name`` selects now for this Context.
 
@@ -336,7 +336,7 @@ def select_secret_materialization(
     requested: SecretBindingMetadata,
     *,
     configuration: ResolvedContext | None,
-    instance: InstanceState,
+    instance: InstanceRows,
 ) -> SelectedSecretMaterialization:
     """Use actual selected records, never a name-based fallback or old revision."""
     if requested.owner.scope is OwnerScopeKind.INSTANCE:
@@ -413,7 +413,7 @@ async def authorize_current_secrets(
     context_id: ContextId,
     current_configuration: Callable[[], ResolvedContext],
     binding_configuration: Callable[[ResolvedContext], ResolvedContext | None],
-    instance_state: Callable[[], InstanceState],
+    instance_state: Callable[[], InstanceRows],
     inheritance_units: tuple[PluginConfigInheritanceUnit, ...],
     authorize: Callable[
         [
@@ -536,7 +536,7 @@ async def materialize_current_secrets(
     context_id: ContextId,
     current_configuration: Callable[[], ResolvedContext],
     binding_configuration: Callable[[ResolvedContext], ResolvedContext | None],
-    instance_state: Callable[[], InstanceState],
+    instance_state: Callable[[], InstanceRows],
     inheritance_units: tuple[PluginConfigInheritanceUnit, ...],
     authorize: Callable[
         [

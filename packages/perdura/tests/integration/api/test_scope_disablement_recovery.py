@@ -16,7 +16,7 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _OPEN_RUN = execute_python_turn(
     "Open a Context before recording local disablements.",
@@ -27,7 +27,7 @@ _OPEN_RUN = execute_python_turn(
 async def _open_context(host: LaneHost) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Open a Context for disablement recovery.",
+            instructions="Open a Context for disablement recovery.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("scope-disablement-context-run"),

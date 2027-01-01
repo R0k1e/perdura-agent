@@ -22,7 +22,7 @@ def get_show_shape_docs() -> tuple[ShapeDoc, ...]:
         descriptions={
             "type": (
                 '"text" for a windowed text read, "media" for images/PDFs, '
-                '"value" for a Python value minted as a mailbox observation.'
+                '"value" for a Python value recorded as an observation.'
             ),
             "media_type": "Detected or caller-supplied MIME type; None for a value.",
             "filename": "Original filename when the source came from a path; None for a value.",

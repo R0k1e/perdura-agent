@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from perdura.primitive.hash import sha256_hex
+from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 
 OPERATION_ID_ALGORITHM_VERSION = 1
 DECISION_OPERATION_ORDINAL = 1
 FIRST_SANDBOX_OPERATION_ORDINAL = 2
 
 
-def derive_operation_id(*, step_id: str, operation_ordinal: int) -> str:
+def _identity_digest(*, step_id: str, operation_ordinal: int) -> str:
     if step_id.strip() == "":
         raise ValueError("derive_operation_id.step_id: expected non-empty StepId")
     if operation_ordinal < 1:
@@ -18,6 +19,13 @@ def derive_operation_id(*, step_id: str, operation_ordinal: int) -> str:
             f"actual={operation_ordinal}"
         )
     return sha256_hex(f"step_id={step_id}\noperation_ordinal={operation_ordinal}")
+
+
+def derive_operation_id(*, step_id: str, operation_ordinal: int) -> str:
+    return short_id_from_digest(
+        ObjectKind.OPERATION,
+        _identity_digest(step_id=step_id, operation_ordinal=operation_ordinal),
+    )
 
 
 __all__ = [

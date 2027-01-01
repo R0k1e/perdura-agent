@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "core-capabilities-skip-package-admission"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24, section 3.7: work, events, context, primitives and file are core capabilities held in Host code and load without package admission; shell, skill, plugin, web and the other Builtins stay ordinary Plugins."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized admitting the five core capabilities without package admission, per section 3.7 of the consolidation plan approved 2026-12-23/24."
+
+[change.contract]
+version = 1
+approved_base = "1295d032d503a8c7fdf82289020474561f0f996a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The core set is exactly primitives, tool-context, tool-events, tool-file and tool-work, declared in Host code; their Plugin sources and package digests are unchanged."
+acceptance = ["The shipped core package digests equal those of the base."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A core plugin's declarations are the document shipped with the installed code; a missing document is a build error and no admission child runs for it."
+acceptance = ["A Host start whose shipped documents lack a core package refuses with that cause and runs no validation for it."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Admission writes no definition pin for a core plugin, and pins already stored for one are kept."
+acceptance = ["A Context opened and run on a real Host holds pins for non-core Builtins only."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Context views use the Host's loaded core packages and take no package hold of their own; non-core package holds stay counted per digest in the Instance cache and are released with the last holder."
+acceptance = ["Open descriptors of a Host do not grow with the number of running Contexts.", "Removing a bound non-core plugin keeps the existing waiting rule.", "After a restart with changed core plugin source an unfinished execution goes on."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "A core plugin is never disabled, and the Plugin views mark it core."
+acceptance = ["The operator route and workspace.plugins.disable refuse each core plugin with the core reason."]
+
+[change.contract.autonomy]
+allowed = ["Place the core set where the layer contract allows its readers", "Update the tests and architecture pages that state the replaced behaviour"]
+requires_confirmation = ["Any change of a persisted shape, a plugin source or a package digest", "Any change of which plugins are core"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005"]
+action = "Declare the core set in the kernel, skip its pins, read its shipped declarations, serve Context views from the Host's loaded packages, refuse its disable, extend the Host scenarios and update the Plugin system page."

@@ -1,0 +1,230 @@
+[change]
+schema_version = 2
+id = "released-behaviour-stands-again"
+
+[change.source]
+kind = "agent_direction"
+summary = "Integrate the four assigned repairs on the line that fixes the visible tail and reports failures without posting for the Agent."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-28
+statement = "Assigned by the coordinating Agent on 2026-12-28. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 11
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Model calls follow progress and measured input while keeping the tail start fixed between Maintenance endings."
+acceptance = ["Check malformed answers and input limits through attention, completion and failed ownership without an automatic reply.", "Check image accounting, per-model measurements and sealed blocks across Maintenance."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The tool result and the retained tail share one selection of code output and pages."
+acceptance = ["Check coordinates, the next page call, the shared character limit and progress on changes to either stream.", "Exercise requests at 8000, 10000 and 32000 tokens."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Sessions and runs report their work and Plugins and schedules keep their contracts on the same line."
+acceptance = ["Check all four member tips in order and ancestry from the released base.", "Run the affected tests after each join, then static checks, unit tests and the request tests."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Only timers limit their actions to one running and one waiting. Every incoming message, file change and webhook gets its own action."
+acceptance = ["Exercise bursts and actions waiting for a person, and restore the original dispatch and output checks."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "Integrate the released records, commands and notices, limits and watches, and Dashboard evidence repairs."
+acceptance = ["Check timer totals, access waits, the failure streak and archived request identity.", "Run the near tests, static checks, unit, request and upgrade suites and the released record generator."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "Connection distinguishes local access from an unknown Tailscale state and allows closing unconfirmed access."
+acceptance = ["Check both languages and the Host with a local stand-in for the client."]
+
+[[change.contract.requirements]]
+id = "REQ-007"
+outcome = "The joined line carries the 0.1.5 repairs, including reliable access retries, safe diagnostics, mail replies, timed wakes and recovery at shutdown."
+acceptance = ["Check each released behavior against the current runtime and both released store formats.", "Check the connection state on the Host and in both languages and refuse a bundle if required secrets are missing.", "Verify the dependency review, installation guidance and release notes."]
+
+[[change.contract.requirements]]
+id = "REQ-008"
+outcome = "A long mail header preserves the fields needed to identify and reply to a message within bounded reads. Model requests use the configured sampling temperature."
+acceptance = ["Compare listing, detail and watch on an oversized header with the sender and reply fields beyond the first MiB.", "Observe a nondefault temperature on ordinary requests to a local provider."]
+
+[[change.contract.requirements]]
+id = "REQ-009"
+outcome = "Address confirmed regressions in the candidate and reduce avoidable reading and request costs while preserving recorded evidence and stable prefixes."
+acceptance = ["Measure each optimized path against the same inputs and check its public behavior.", "Reproduce and check each corrected runtime or display failure through its public boundary."]
+
+[[change.contract.requirements]]
+id = "REQ-010"
+outcome = "A Streamable HTTP session attempts remote termination once and releases local resources within a short cleanup budget even when the server never replies."
+acceptance = ["Use a stateful local MCP server to observe the tool result, the termination request and the client disconnect on a held clock.", "Check successful cleanup, ordinary requests, permission and credential handling through the existing transport and session tests."]
+
+[[change.contract.requirements]]
+id = "REQ-011"
+outcome = "On compact screens scroll controls leave the visible conversation and approval controls unobstructed."
+acceptance = ["Exercise a pending approval in a real Dashboard at 390 by 844, scroll away from the latest message and return to it.", "Inspect compact and wide captures and preserve the existing unread navigation, reading position and approval submission checks."]
+
+[[change.contract.requirements]]
+id = "REQ-012"
+outcome = "The model can distinguish a name displaced from the visible inventory from a withdrawn Skill or server."
+acceptance = ["Insert a name before a full listing, remove a visible name and restore a displaced one through the Host for both inventories.", "Check that the first 24 lines, remaining count, unchanged prefix and incremental updates stay intact."]
+
+[[change.contract.requirements]]
+id = "REQ-013"
+outcome = "An unexpected end of a ready chat receiver starts the same supervised reconnect as an inbound failure. An intentional disconnect or Host stop ends reception without another attempt."
+acceptance = ["Exercise normal exhaustion and failure through the public IM runtime, including a failed retry and an eventual restoration. Check outage notices, receiver release and the restored profile.", "Check that an explicit disconnect stops the retry and that the Host stop does not report an outage or start another receiver."]
+
+[[change.contract.requirements]]
+id = "REQ-014"
+outcome = "A conversation page reuses the rows already read in its snapshot while preserving pagination, delivery evidence and damage reporting."
+acceptance = ["Compare current and older pages with the same stored messages and compare decode counts before and after.", "Exercise overlapping reads and unreadable rows without retaining a scan of the full history."]
+
+[[change.contract.requirements]]
+id = "REQ-015"
+outcome = "The instance usage report reuses unchanged Context totals and reflects new calls and price changes on the next read."
+acceptance = ["Check totals and costs before and after a call and a price change, including workspace grouping and unavailable Contexts.", "Compare repeated reads of identical stores and exercise invalidation across commits."]
+
+[[change.contract.requirements]]
+id = "REQ-016"
+outcome = "A diagnosis and the Dashboard withhold text when the secret backend is missing after a recorded workspace binding."
+acceptance = ["Exercise direct and Plugin bindings, historical changes and configurations without bindings against both diagnostic scopes and page masking."]
+
+[[change.contract.requirements]]
+id = "REQ-017"
+outcome = "Host startup can finish while credentials for a saved IM creation or email connection wait for the person."
+acceptance = ["Hold the credential read through the opening window, then release it, withdraw the connection or stop the Host. Verify ownership, recovery and existing fast paths."]
+
+[[change.contract.requirements]]
+id = "REQ-018"
+outcome = "The Dashboard identifies a request and its continuations after a full context while preserving separate retries, costs and part details."
+acceptance = ["Exercise independent requests with the same name, multiple parts, failures, retries and pagination. Check the request and activity views in both languages."]
+
+[[change.contract.requirements]]
+id = "REQ-019"
+outcome = "Workspace settings show local and inherited prohibitions, their origins and their duration."
+acceptance = ["Verify the read-only view with and without prohibitions, on workspace switches and on narrow screens."]
+
+[[change.contract.requirements]]
+id = "REQ-020"
+outcome = "The settings reference explains the retired program timeout while preserving its historical value and the current operation limit."
+acceptance = ["Compare generated settings with the source and check old configurations, effective values and the lifetime of running code."]
+
+[[change.contract.requirements]]
+id = "REQ-021"
+outcome = "A stopped Host or cancelled diagnostics request ends its storage scan without reporting a partial byte count."
+acceptance = ["Hold a storage read while stopping the Host or cancelling the request. Check the remaining entries, the unavailable response and a fresh subsequent reading."]
+
+[[change.contract.requirements]]
+id = "REQ-022"
+outcome = "The Dashboard generator uses the fixed js-yaml 4.3.3 release through the root npm lock."
+acceptance = ["Reconcile the lock with the pinned npm toolchain, regenerate the Dashboard client and check the hosted dependency audit."]
+
+[[change.contract.requirements]]
+id = "REQ-023"
+outcome = "A stop requested of the supervisor ends even a Host that does not respond, before or after readiness. The Host keeps its full shutdown budget and ordinary startup has no new time limit."
+acceptance = ["Exercise a child that ignores a stop signal or a closed lifeline, check that it is reaped without restart, and retain graceful exit and restart behavior."]
+
+[[change.contract.requirements]]
+id = "REQ-024"
+outcome = "The unreleased notes identify the changes since 0.1.5, the effects on existing installations and the actions needed for automation and scripts."
+acceptance = ["Check the notes against the released behavior, the upgrade path, the Dashboard and the current command surface."]
+
+[[change.contract.requirements]]
+id = "REQ-025"
+outcome = "The owner approved refusing a tool call when a pre-use hook times out or raises. A post-use hook failure preserves the committed result."
+acceptance = ["Check both phases with a raised error, a timeout and caller cancellation. Verify the recorded refusal, absence of effects, the remaining hooks and diagnostic redaction."]
+
+[change.contract.autonomy]
+allowed = ["Integrate the eight assigned members and repair their interactions, tests and current documentation", "Repair subscription dispatch and the Connection controls", "Port the 0.1.5 repairs and review the affected dependencies"]
+requires_confirmation = ["Change a third-party Plugin interface or add another member"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Take the model, code result, session and Plugin repairs in order and verify both sides of each join."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-004", "REQ-005", "REQ-006"]
+action = "Restore external dispatch, join the four remaining members in order, repair Connection and verify the complete line."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-007"]
+action = "Carry the released repairs onto this line and verify the combined behavior and upgrade paths."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-008", "REQ-009"]
+action = "Reproduce the reported losses, repair their owners and compare the affected paths with the joined candidate."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-010"]
+action = "Reproduce the unanswered request at the HTTP boundary, constrain cleanup in the existing transport and verify the affected paths."
+
+[[change.execution.steps]]
+id = "STEP-006"
+requirements = ["REQ-011"]
+action = "Reproduce the overlap in the existing approval flow, separate the controls on compact screens and check the resulting layout and scroll behavior."
+
+[[change.execution.steps]]
+id = "STEP-007"
+requirements = ["REQ-012"]
+action = "Reproduce the notices through scripted provider requests, retain the distinction at the inventory boundary and validate the affected prompt paths."
+
+[[change.execution.steps]]
+id = "STEP-008"
+requirements = ["REQ-013"]
+action = "Reproduce the silent end with a finite adapter, route the unexpected end through the existing failure owner, and verify the stop and reconnect boundaries."
+
+[[change.execution.steps]]
+id = "STEP-009"
+requirements = ["REQ-014", "REQ-015"]
+action = "Reproduce duplicate reads, reuse named rows and per-Context totals, and verify the same outputs, damage handling and commit boundaries."
+
+[[change.execution.steps]]
+id = "STEP-010"
+requirements = ["REQ-001"]
+action = "Wait for the full continuation chain between sequential inputs in the backlog restart scenario and verify each request against the provider."
+
+[[change.execution.steps]]
+id = "STEP-011"
+requirements = ["REQ-016", "REQ-017"]
+action = "Integrate workspace secret evidence and bounded recovery, then check the missing backend and held credential cases across startup, shutdown and diagnostics."
+
+[[change.execution.steps]]
+id = "STEP-012"
+requirements = ["REQ-018", "REQ-019", "REQ-020"]
+action = "Integrate request displays, prohibition details and the settings guidance. Check the affected Dashboard routes, configuration and upgrade paths together."
+
+[[change.execution.steps]]
+id = "STEP-013"
+requirements = ["REQ-021"]
+action = "Verify the storage reader at the HTTP boundary under shutdown and cancellation and retain the existing logical byte counts."
+
+[[change.execution.steps]]
+id = "STEP-014"
+requirements = ["REQ-022"]
+action = "Override Orval's exact js-yaml pin, refresh the npm lock and verify the generated client and the affected build."
+
+[[change.execution.steps]]
+id = "STEP-015"
+requirements = ["REQ-023"]
+action = "Bound the supervisor's wait after an explicit stop and check stalled and ordinary children, including desktop shutdown."
+
+[[change.execution.steps]]
+id = "STEP-016"
+requirements = ["REQ-024"]
+action = "Reconcile the unreleased changelog with the verified differences and the upgrade checks."
+
+[[change.execution.steps]]
+id = "STEP-017"
+requirements = ["REQ-025"]
+action = "Use the recorded refusal path for failed pre-use hooks, preserve post-use results and verify the two phases separately."

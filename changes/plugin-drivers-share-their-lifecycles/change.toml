@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "plugin-drivers-share-their-lifecycles"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (plan section 8.y, internal plugin simplification): browser member forwarding and a shared provider layer. Shell, web, MCP and IM coordinator lifecycles move to the runtime effect pipeline and left this member on 2026-12-24."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized internal plugin simplification with no behaviour or Agent-visible change as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "476139f6ff6d8e007ba20c603c783dc01b3239c0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Browser members are forwarded by name: the classification rows are the only per-member data, signatures come from the installed Playwright, and the same members stay callable under the same Permission classes."
+acceptance = ["Kinds, effects, permission classes, adapters, parameters and return types of every member equal those at the approved base.", "A member without a row is not offered.", "The handles load where Playwright is not installed.", "The browser unit and lifecycle tests pass."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The LiteLLM, Codex subscription and Claude Code providers share one middle layer and keep only per-endpoint request, response and authentication adapters."
+acceptance = ["Provider product source lines decrease.", "The existing provider tests pass."]
+
+[change.contract.autonomy]
+allowed = ["Choose internal structure and helper names", "State the browser call timeout once on the Handle", "Refuse a browser parameter that does not bind on the Host instead of in the sandbox", "Adjust tests that reach private structure"]
+requires_confirmation = ["A change to a Permission requirement", "A storage format change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Replace the generated browser surface and its generator with runtime construction from the rows."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Extract the provider middle layer and reduce each provider to its adapter."

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "retired-run-readers-in-app"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: the application-layer part of the reader deletion that released-stores-upgrade-in-one-step authorizes as REQ-004."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized deleting the retired Run and Step readers once released stores convert them into native records, without losing a user-visible feature, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "46027336702ec26097db428434e7ccea6cfa5fcb" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The application layer, the Dashboard, API and CLI reads and the trajectory export read only Inferences, CodeRuns and the archive; no code there reads a stored Run or Step."
+acceptance = ["An upgraded released store shows the same work in the Dashboard, the API and the CLI as before.", "Public fields that can only be empty are reported and kept.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Delete code that reads stored Runs or Steps and the tests that only exercised it", "Port tests that seed Runs or Steps to native work or a released store"]
+requires_confirmation = ["Removing a public field", "Losing any user-visible feature or reading of old work"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Delete the readers, port their tests, and check a released store through the public readers."

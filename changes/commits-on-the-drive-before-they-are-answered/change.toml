@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "commits-on-the-drive-before-they-are-answered"
+
+[change.source]
+kind = "human_direction"
+summary = "A power loss can drop a recorded start whose effect ran, so the effect runs again, and can restore a withdrawn permission. A lookup that differs from its row hides that row or returns another one, and nothing reports it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Decided on 2026-12-25 for a power loss: a commit that releases an outside action or changes a permission is on the drive before anyone acts on it. The same day the findings on lookups were accepted for repair. How this is built, including that every commit is synced and that the fast setting of the stores is given up for it, was settled in the review of the change on 2026-12-26 and is not part of that decision. The commits were written on an earlier base before this record."
+
+[change.contract]
+version = 1
+approved_base = "ac471afec3e2722c2e1ac1cf175f936d1e610868" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A power loss repeats no action that began and restores no permission that was withdrawn."
+acceptance = ["Every commit is on the drive before its submitter is answered, and no kind of commit is excepted.", "A Host started from what the drive held at the last sync does not send a confirmed reply again: it reads as unknown, or is repeated under the same key where the gateway delivers one key once.", "The files of a Context are deleted only after the drive holds that it is being deleted."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "What the Host confirmed to a sender outside a store, or handed to another store, survives a power loss."
+acceptance = ["A Telegram message whose arrival was confirmed is still there after a power loss.", "A webhook delivery whose sender was answered runs its subscription after a power loss.", "A power loss before or after the commit of either side leaves one delegation, one WorkItem and one result."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A lookup that differs from its row is noticed, and only its own Context becomes unavailable."
+acceptance = ["A row found by a lookup value it does not have is refused as damaged.", "After an unclean stop a store whose two copies of the lookups differ does not open.", "A changed lookup definition fails the check of persisted structures until it is reviewed."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A committed Command is not reported as failed, and the smaller findings of the review are repaired."
+acceptance = ["A reader that holds back the truncation of the log leaves the Command committed, and a later commit truncates it.", "A page older than every row is empty.", "The first opening of a Context decodes no stored value.", "A call whose saved result file is gone is told to the Agent as lost, and its code still runs.", "A Context is opened by the owner it has at that moment, and an interrupted model request is read before its Command commits."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and modules"]
+requires_confirmation = ["Any change of user-visible behaviour beyond the requirements", "Any change of the stored form or its generation", "Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Let SQLite sync every commit to the drive, and prove it with a Host started from the last synced state for a send, an arrival, a deletion and a delegation."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Compare the asked lookup with the row, check the stored copies after an unclean stop, and review lookup definitions."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-004"]
+action = "Repair the smaller findings with one test each."

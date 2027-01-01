@@ -20,15 +20,15 @@ it("reads Usage and Traces for the exact selected owner and separates cached sco
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  function Reader({ contextId, runId }: { contextId: string | null; runId: string | null }) {
-    useUsageQuery({ contextId, runId });
-    useTracesQuery({ contextId, runId });
+  function Reader({ contextId, inferenceId }: { contextId: string | null; inferenceId: string | null }) {
+    useUsageQuery({ contextId, inferenceId });
+    useTracesQuery({ contextId, inferenceId });
     return null;
   }
-  for (const scope of [{ contextId: null, runId: null }, { contextId: "context-a", runId: null }, { contextId: "context-a", runId: "run-a" }]) {
+  for (const scope of [{ contextId: null, inferenceId: null }, { contextId: "context-a", inferenceId: null }, { contextId: "context-a", inferenceId: "run-a" }]) {
     await act(async () => { root.render(<QueryClientProvider client={client}><Reader {...scope} /></QueryClientProvider>); });
-    expect(reads.usage).toHaveBeenLastCalledWith({ context_id: scope.contextId, run_id: scope.runId }, expect.objectContaining({ signal: expect.any(AbortSignal) }), expect.any(Function));
-    expect(reads.traces).toHaveBeenLastCalledWith({ context_id: scope.contextId, run_id: scope.runId, limit: 20 }, expect.objectContaining({ signal: expect.any(AbortSignal) }), expect.any(Function));
+    expect(reads.usage).toHaveBeenLastCalledWith({ context_id: scope.contextId, inference_id: scope.inferenceId }, expect.objectContaining({ signal: expect.any(AbortSignal) }), expect.any(Function));
+    expect(reads.traces).toHaveBeenLastCalledWith({ context_id: scope.contextId, inference_id: scope.inferenceId, limit: 20 }, expect.objectContaining({ signal: expect.any(AbortSignal) }), expect.any(Function));
   }
   expect(client.getQueryCache().getAll()).toHaveLength(6);
   await act(async () => root.unmount());

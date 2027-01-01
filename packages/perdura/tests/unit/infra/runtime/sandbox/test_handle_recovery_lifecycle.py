@@ -5,23 +5,22 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
+from helpers.handle_classes import hold_handle_class
+from helpers.lived_context import LivedContext, open_lived_context
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
-from helpers.run_canonical_code import CanonicalStateReader
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-)
+from helpers.stored_context import StoredContext
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
+from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle_status import ReferenceState, SessionState
-from perdura.infra.runtime.execution.live_step_execution import LiveAgentStepExecution
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.context.permissions import GoalApprovalGrants
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
+from perdura.kernel.context.work.item_rows import CREATE_WORK
+from perdura.kernel.context.work.models import CreateWorkItem, WorkItemOrigin
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
+    plan_handle_recovery,
 )
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.kernel.execution.namespace_generation import (
@@ -31,7 +30,11 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
     load_namespace,
 )
-from perdura.kernel.execution.namespace_transport import encode_generation
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_generation,
+    encode_namespace_restore,
+)
 from perdura.kernel.execution.namespace_value_graph import load_value_graph
 from perdura.plugins.builtin.browser.browser import PageHandle
 from perdura.plugins.builtin.browser.input_devices import (
@@ -40,9 +43,15 @@ from perdura.plugins.builtin.browser.input_devices import (
 )
 from perdura.plugins.builtin.shell.driver import ShellSessionHandle
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
-from perdura.primitive.identities import MessageId, RunId, StepId, WorkItemId
+from perdura.primitive.identities import (
+    ContextId,
+    MessageId,
+    OccurredAt,
+    RunId,
+    WorkItemId,
+)
 
-_CONTEXT_ID = LONG_CONTEXT_ID
+_CONTEXT_ID = ContextId("handle-recovery")
 _RUN_ID = RunId("run-0")
 _WORK_ITEM_ID = WorkItemId("work-confirmation")
 _SHELL_PATH = "shell_session"
@@ -60,12 +69,9 @@ class _Sandbox:
                 workdir=str(root),
                 context_id=_CONTEXT_ID,
                 run_id=_RUN_ID,
-                runtime_identity=derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1),
+                runtime_identity="handle-recovery",
             ),
         )
-
-    async def start(self) -> None:
-        return None
 
     async def restore_namespace(self, payload: bytes) -> None:
         decoded = load_namespace(payload)
@@ -84,65 +90,43 @@ class _Sandbox:
         )
 
 
-class _UnusedResolver:
-    async def resolve(self, execution, snapshot, deadline):
-        raise AssertionError("restore must not resolve a Step input")
-
-    async def prepare(self, execution: object) -> None:
-        del execution
-
-    async def resolve_recorded_if_present(self, execution):
-        raise AssertionError("restore must not resolve a Step input")
-
-
-class _UnusedPreparation:
-    async def resolve(self, execution):
-        raise AssertionError("restore must not prepare a Step runtime")
-
-
-async def _unused_syscall(request):
-    raise AssertionError("restore must not issue a syscall")
-
-
-def _state() -> ContextState:
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    return state.model_copy(
-        update={
-            "work": WorkState(
-                items=(
-                    WorkItemRecord(
-                        work_item_id=_WORK_ITEM_ID,
-                        context_id=_CONTEXT_ID,
-                        created_by_run_id=_RUN_ID,
-                        created_from_step_id=StepId("run-0:step-0"),
-                        goal="Confirm the saved proposal.",
-                        phase=WorkPhase.ACTIVE,
-                    ),
-                )
-            )
-        }
-    )
-
-
-def _runtime(state: ContextState, sandbox: _Sandbox) -> LiveAgentStepExecution:
-    reader = CanonicalStateReader(state)
-    return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
-        run=state.run(_RUN_ID),
+async def _restore_recorded_generation(
+    reader: StoredContext, sandbox: _Sandbox, payload: bytes
+) -> None:
+    generation = decode_generation(payload)
+    recovery = await plan_handle_recovery(
+        generation.handle_bindings,
         handle_classes=HANDLE_CLASS_REGISTRY,
-        input_resolver=_UnusedResolver(),
-        sandbox=sandbox,
-        syscall_handler=_unused_syscall,
-        step_runtime_preparation=_UnusedPreparation(),
-        context_state=reader,
-        handle_authorities=context_state_durable_control_authorities(
-            reader, _CONTEXT_ID, _RUN_ID, messages=reader
+        authorities=context_state_durable_control_authorities(
+            reader, _CONTEXT_ID, messages=reader
         ),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
-        clock=lambda: 1.0,
-        decision_operation_timeout_seconds=60.0,
-        compute_operation_timeout_seconds=60.0,
+        chain=contribution_owner_chain(context_lineage=(_CONTEXT_ID,)),
+        context_id=_CONTEXT_ID,
     )
+    await sandbox.restore_namespace(
+        encode_namespace_restore(generation, handles=recovery.handles)
+    )
+
+
+async def _context_with_work(database: Path) -> LivedContext:
+    """A Context whose Agent opened one WorkItem while it answered."""
+
+    held = await open_lived_context(database, context_id=_CONTEXT_ID)
+    await held.answers(await held.hears("Do it"))
+    await held.happens(
+        CREATE_WORK,
+        CreateWorkItem(
+            work_item_id=_WORK_ITEM_ID,
+            context_id=_CONTEXT_ID,
+            goal="Confirm the saved proposal.",
+            initial_refs=(),
+            origin=WorkItemOrigin.AGENT,
+            message_id=MessageId("work-created"),
+            occurred_at=OccurredAt(held.time),
+        ),
+    )
+    return held
 
 
 @pytest.fixture(autouse=True)
@@ -154,7 +138,7 @@ def _declared_handle_classes() -> None:
         PageHandle,
         *INPUT_HANDLE_CLASSES,
     ):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, handle_class)
 
 
 @pytest.mark.anyio
@@ -167,14 +151,14 @@ async def test_replacement_restores_work_and_resource_handles_without_dropping_v
             workdir=str(tmp_path / "runtime-a"),
             context_id=_CONTEXT_ID,
             run_id=_RUN_ID,
-            runtime_identity=derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1),
+            runtime_identity="handle-recovery",
         ),
     )
     first[_WORK_PATH] = WorkItemHandle(
         context_id=_CONTEXT_ID,
         work_item_id=_WORK_ITEM_ID,
         goal="Confirm the old snapshot.",
-        phase=WorkPhase.READY.value,
+        phase=WorkPhase.ACTIVE.value,
     )
     first[_SHELL_PATH] = ShellSessionHandle(
         session_id="shell-session-1",
@@ -193,15 +177,12 @@ async def test_replacement_restores_work_and_resource_handles_without_dropping_v
         ),
     )
 
-    state = _state()
+    held = await _context_with_work(tmp_path / "domain.db")
     sandbox = _Sandbox(tmp_path / "runtime-b")
-    runtime = _runtime(state, sandbox)
-    await runtime.restore_namespace(
-        encode_generation(generation),
-        MessageId("terminal"),
-        expected_step_terminal_message_id=MessageId("terminal"),
-        environment_replaced=False,
-    )
+    try:
+        await _restore_recorded_generation(held, sandbox, encode_generation(generation))
+    finally:
+        await held.close()
 
     assert sandbox.restored is not None
     assert sandbox.restored.value_graph is not None

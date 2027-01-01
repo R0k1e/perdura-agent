@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-native-defects-from-test-migration"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member fixes defects of the native path found while migrating tests off Step."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "f2cb74772fb98bd33355bb9ebf528f5c4beb8bac" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A reply to a message of a child Agent that was already reclaimed is refused or routed without quarantining the parent Context."
+acceptance = ["The parent keeps working and the reply has a stated outcome."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Awaiting a WorkItem whose worker was reclaimed returns its recorded outcome, not OperationOutcomeUnknown, when the outcome is known."
+acceptance = ["await of checks while the worker is reclaimed returns the recorded result or a stated cause."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The input of a failed Inference is read by exactly the work the plan's rule names, every time."
+acceptance = ["The same test gives the same result in ten runs."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The current state shown at each wake reflects each Handle's latest state."
+acceptance = ["A timer Handle shows the fire count code reads at that wake."]
+
+[change.contract.autonomy]
+allowed = ["Change native runtime code and its tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Prove each defect with a failing test, then fix it in the owner of the rule."

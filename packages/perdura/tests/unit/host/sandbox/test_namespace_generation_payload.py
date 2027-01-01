@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Protocol, TypeGuard
 
 import pytest
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationPayload,
     NamespaceHandleBinding,

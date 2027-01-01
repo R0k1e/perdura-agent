@@ -14,7 +14,14 @@ from zipfile import ZipFile
 
 import pytest
 from helpers.subprocess_environment import subprocess_environment
-from perdura.abi.plugin.declaration_document import decode_plugin_declaration_document
+from perdura.abi.plugin.declaration_document import (
+    PluginDeclarationDocument,
+    decode_plugin_declaration_document,
+)
+from perdura.app.plugin_host.validation.model import (
+    PluginValidationResult,
+)
+from perdura.infra.plugin import builtin_declaration_documents
 from perdura.infra.plugin.builtin_declaration_documents import (
     write_builtin_declaration_documents,
 )
@@ -26,6 +33,7 @@ from perdura.infra.plugin.declaration_store import (
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
+from perdura.primitive.identities import PluginContentDigest
 
 _WHEEL_FORCE_INCLUDE = "src/perdura/plugins/builtin_declarations"
 _WHEEL_EXCLUDE = "src/perdura/plugins/builtin_declarations/**"
@@ -202,3 +210,37 @@ def test_a_changed_generator_source_regenerates_and_unchanged_sources_reuse(
     assert second != first
     assert (second / "declarations.json").is_file()
     assert not first.exists()
+
+
+def test_documents_written_without_a_declared_package_are_written_again_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source installer writes them before any optional package is there."""
+    (browser,) = (
+        package
+        for package in canonical_builtin_plugin_packages()
+        if package.manifest.name == "tool-browser"
+    )
+    destination = tmp_path / "documents"
+    written: list[str] = []
+
+    def declare(plugin_dir: Path, manifest, *, content_digest: PluginContentDigest):
+        written.append(plugin_dir.name)
+        return PluginValidationResult(
+            declarations=PluginDeclarationDocument(content_digest=content_digest)
+        )
+
+    monkeypatch.setattr(builtin_declaration_documents, "run_sandbox_checks", declare)
+    with monkeypatch.context() as absent:
+        absent.setattr(
+            builtin_declaration_documents,
+            "check_python_dependencies",
+            lambda manifest: ("missing",),
+        )
+        write_builtin_declaration_documents(destination, (browser,), "sources")
+    complete = destination / declaration_key(browser.content_digest, "sources")
+    assert not complete.exists()
+
+    write_builtin_declaration_documents(destination, (browser,), "sources")
+    assert [child.name for child in destination.iterdir()] == [complete.name]
+    assert len(written) == 2

@@ -3,12 +3,15 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from importlib import import_module
 from pathlib import Path
 from threading import Barrier, Event, get_ident
+from typing import ClassVar
 
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.declaration_document import (
     PluginDeclarationDocument,
@@ -52,9 +55,13 @@ from perdura.abi.plugin.sandbox_bindings import (
     ToolClassSpec,
 )
 from perdura.abi.tool.definition import ToolCallKind, ToolReturnKind, tool_contract
+from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.specification import (
+    AsyncResultProtocol,
     HandleAttributeSpec,
     HandleDisclosureTier,
+    HandleLifecycleKind,
     HandleSpec,
     ToolGist,
     ToolTier,
@@ -63,7 +70,7 @@ from perdura.abi.tool.visible_handles import ConfirmationRequestHandle
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.runtime_context import PluginRuntimeContext
-from perdura.app.plugin_host.tool_contract_binder import handle_class_spec
+from perdura.app.plugin_host.tool_admission import handle_class_spec
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.primitive.identities import (
@@ -73,6 +80,7 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
+from pydantic import Field
 from returns.result import Result, Success
 
 
@@ -96,12 +104,18 @@ def test_stored_tool_contract_drives_catalog_docs_and_sandbox_selection() -> Non
     )
     registry = PluginRegistry()
 
-    registry.register_tool_spec(declaration, module="remote", owner="package")
+    registry.register_tool_surface(
+        PluginToolSurfaceDocument(module="remote", tools=(declaration,)),
+        owner="package",
+    )
 
-    assert registry.resolve_callable_owner("remote.ping") == "package"
+    owned = registry.list_plugin_tools_for_owner("package")
+    assert [tool.qualified_name for tool in owned] == ["remote.ping"]
     assert registry.iter_tool_specs()[0].qualified_name == "remote.ping"
     assert registry.build_tool_docs_snapshot().tool_specs == registry.iter_tool_specs()
-    assert registry.build_module_specs()[0].tools == (declaration,)
+    assert registry.sandbox_modules(registry.iter_tool_specs())[0].tools == (
+        declaration,
+    )
     registry.unregister_owner("package")
     assert registry.iter_tool_specs() == ()
 
@@ -236,7 +250,7 @@ async def test_ports_share_their_declared_factory_within_one_runtime_owner(
                 ),
                 port_name=name,
                 context_id=None,
-                run_id=None,
+                inference_id=None,
                 request={},
             )
         )
@@ -259,7 +273,13 @@ async def test_deferred_registrar_preserves_context_and_run_release(
                 calls.append("invoke")
                 return {"status": "done"}
 
-            return (KernelOperationRegistration(name="sample.call", provider=invoke),)
+            return (
+                KernelOperationRegistration(
+                    name="sample.call",
+                    provider=invoke,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
 
         async def open_context(self, context_id: ContextId) -> None:
             calls.append(f"open:{context_id}")
@@ -302,7 +322,9 @@ async def test_deferred_registrar_preserves_context_and_run_release(
                         ),
                         operations=(
                             PluginOperationDocument(
-                                name="sample.call", has_preparation=False
+                                name="sample.call",
+                                has_preparation=False,
+                                ceiling=SyscallCeiling.INLINE,
                             ),
                         ),
                     ),
@@ -588,13 +610,13 @@ def test_handle_attribute_target_and_sandbox_contracts_use_stored_data() -> None
         for spec in (parent, child)
     )
     registry = PluginRegistry()
-    for declaration in declarations:
-        registry.register_handle_spec(
-            declaration, declaring_module="sample", owner="package"
-        )
+    registry.register_tool_surface(
+        PluginToolSurfaceDocument(module="sample", handles=declarations),
+        owner="package",
+    )
     registry.validate_contract_references()
     assert registry.handle_classes.is_attribute_target("Child")
-    assert registry.build_handle_class_module_spec().handles == declarations
+    assert registry.iter_handle_classes() == declarations
     assert {
         spec.handle_type for spec in registry.build_tool_docs_snapshot().handle_specs
     } == {"Parent", "Child"}
@@ -629,9 +651,13 @@ def test_shared_public_abi_handle_aliases_retain_one_package_bound_reference(
         update={"binding": first.binding.model_copy(update={"package": second_package})}
     )
     registry = PluginRegistry()
-    registry.register_handle_spec(first, owner="first")
-    registry.register_handle_spec(second, owner="second")
-    assert registry.build_handle_class_module_spec().handles == (first,)
+    registry.register_tool_surface(
+        PluginToolSurfaceDocument(handles=(first,)), owner="first"
+    )
+    registry.register_tool_surface(
+        PluginToolSurfaceDocument(handles=(second,)), owner="second"
+    )
+    assert registry.iter_handle_classes() == (first,)
     assert registry.list_handle_specs() == (declaration.contract,)
     assert registry.build_tool_docs_snapshot(
         excluded_plugins=frozenset({"first"})
@@ -652,26 +678,61 @@ def test_shared_public_abi_handle_aliases_retain_one_package_bound_reference(
 
     registry.handle_classes.bind_resolver(resolve)
     assert (
-        registry.get_handle_class(declaration.contract.handle_type)
+        registry.handle_classes.resolve(declaration.contract.handle_type)
         is ConfirmationRequestHandle
     )
     assert resolved_packages == ["first"]
 
     registry.unregister_owner("first")
-    assert registry.build_handle_class_module_spec().handles == (second,)
+    assert registry.iter_handle_classes() == (second,)
     assert registry.list_handle_specs() == (declaration.contract,)
     assert registry.build_tool_docs_snapshot().handle_specs == (declaration.contract,)
     assert (
-        registry.get_handle_class(declaration.contract.handle_type)
+        registry.handle_classes.resolve(declaration.contract.handle_type)
         is ConfirmationRequestHandle
     )
     assert resolved_packages == ["first", "second"]
 
     registry.unregister_owner("second")
-    assert registry.build_handle_class_module_spec().handles == ()
+    assert registry.iter_handle_classes() == ()
     assert registry.list_handle_specs() == ()
     with pytest.raises(KeyError, match="not declared"):
-        registry.get_handle_class(declaration.contract.handle_type)
+        registry.handle_classes.resolve(declaration.contract.handle_type)
+
+
+def test_a_handle_whose_result_nothing_reads_is_refused() -> None:
+    class UnreadHandle(BaseHandle):
+        contract: ClassVar[HandleSpec] = HandleSpec(
+            handle_type="UnreadHandle",
+            tier=HandleDisclosureTier.RESIDENT,
+            description="Work whose result has no reader.",
+            native_identity_kind=HandleIdentityKind.RUNTIME_INSTALL,
+            visible_prefix="unread",
+            resource_type="unread",
+            identity_fields=("operation_id",),
+            lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+            protocols=(
+                AsyncResultProtocol(
+                    gist=ToolGist.VALUE, result_authority=MessageAuthority.RUNTIME
+                ),
+            ),
+        )
+        operation_id: str = Field(frozen=True)
+
+    with pytest.raises(TypeError, match="AsyncResultMixin"):
+        handle_class_spec(UnreadHandle)
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    (
+        ("perdura.abi.execution.sandbox", "SuspendSignal"),
+        ("perdura.abi.tool.async_result", "HandleNotReady"),
+    ),
+)
+def test_a_name_that_is_gone_says_what_to_do_instead(module: str, name: str) -> None:
+    with pytest.raises(ImportError, match=f"{name} does not exist any more"):
+        getattr(import_module(module), name)
 
 
 @pytest.mark.parametrize(
@@ -712,7 +773,11 @@ def test_different_plugin_handle_bindings_cannot_claim_the_same_type(
         }
     )
     registry = PluginRegistry()
-    registry.register_handle_spec(first, owner="first")
+    registry.register_tool_surface(
+        PluginToolSurfaceDocument(handles=(first,)), owner="first"
+    )
     with pytest.raises(ValueError, match="conflicting bindings"):
-        registry.register_handle_spec(different, owner="second")
-    assert registry.build_handle_class_module_spec().handles == (first,)
+        registry.register_tool_surface(
+            PluginToolSurfaceDocument(handles=(different,)), owner="second"
+        )
+    assert registry.iter_handle_classes() == (first,)

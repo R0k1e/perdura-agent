@@ -11,13 +11,7 @@
       "description": {
         "en": "Lets Agents open workspaces and manage their runs.",
         "zh-CN": "让 Agent 打开工作区并管理其中的运行。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.tool-context.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

@@ -102,7 +102,7 @@ def test_normalize_coerces_declared_text_and_refuses_the_rest() -> None:
     assert normalized.payload == {"recall_hit_limit": 5, "weight_body": 0.9}
     with pytest.raises(ValueError, match="Unknown plugin config fields"):
         provider.normalize(manifest=manifest, values={"weight_nothing": "1"})
-    with pytest.raises(ValueError, match="expects an integer"):
+    with pytest.raises(ValueError, match="'recall_hit_limit' expects"):
         provider.normalize(manifest=manifest, values={"recall_hit_limit": "many"})
     with pytest.raises(ValueError, match="less than or equal to 1"):
         provider.normalize(manifest=manifest, values={"weight_body": "4"})

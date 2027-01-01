@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "tests-judge-what-they-state"
+
+[change.source]
+kind = "human_direction"
+summary = "Three tests fail on Linux: one reads the state of an upgraded Agent after that Agent has already worked, one waits for a limit that the product no longer gives, and one lets a Host connect to a real chat service."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The coordinating Agent ordered the repair of these tests as part of the release work that the repository owner directs. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each of the three tests decides by what it states, whatever the order in which the Host works."
+acceptance = ["The namespace of a released store is judged as the upgrade leaves it, before an Agent runs, and an Agent that held no name lists none.", "The held call has a limit of its own.", "No expectation is relaxed and no time limit is lengthened."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "No test starts the account of a chat or mail service without a stand-in for it."
+acceptance = ["The tests that open such an account are found by recording each opening while they run."]
+
+[change.contract.autonomy]
+allowed = ["Extend shared test helpers"]
+requires_confirmation = ["A change of product behaviour"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Repair the three tests, then record which tests open an account and give each a stand-in."

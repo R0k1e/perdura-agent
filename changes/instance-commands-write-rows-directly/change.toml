@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "instance-commands-write-rows-directly"
+
+[change.source]
+kind = "human_direction"
+summary = "Pilot member of the architecture consolidation plan approved 2026-12-23/24: Instance Commands write their object rows directly instead of passing through the aggregate, reducer and partition diff path, to measure the cost and risk before the Context store."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized a pilot in which each Instance Command handler writes the rows it changes, its log fact and its receipt in one transaction and then updates the in-process current state, keeping the disk format and every read result."
+
+[change.contract]
+version = 1
+approved_base = "476139f6ff6d8e007ba20c603c783dc01b3239c0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Instance Command commits its changed actor_state_record rows, appended log Messages and command receipt in one SQLite transaction without computing a whole-state partition diff, and after commit replaces only the in-process current-state objects it changed."
+acceptance = ["Existing Instance store, settings, Plugin, gateway, webhook, Context directory and Dashboard read tests pass unchanged in what they assert.", "Idempotent replay, cancellation atomicity, restart and format revision refusal are shown by tests through the store boundary.", "The disk format is unchanged: the same partitions, record keys and payload JSON."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The pilot reports lines removed and added, the pieces shared with the Context path that remain, what was re-proven, read latency of the main Instance readers before and after, and an estimate for the Context store."
+acceptance = ["The member report carries these measurements."]
+
+[change.contract.autonomy]
+allowed = ["Choose the row repository and handler shapes", "Keep shared Context path pieces that the Context store still uses", "Update tests that name removed Instance planning internals"]
+requires_confirmation = ["Any change to the disk format, behaviour or read results", "Stopping the pilot because the approach does not hold"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Replace the Instance commit planning with per-object row writes and write-through current state, prove the store guarantees, measure, and report."

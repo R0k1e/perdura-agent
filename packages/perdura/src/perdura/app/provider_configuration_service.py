@@ -20,7 +20,6 @@ from perdura.app.application_boundary import (
     boundary_result,
 )
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
     ScopedSettingsPatch,
 )
 from perdura.app.provider_configuration import (
@@ -132,19 +131,6 @@ class ProviderSettings(Protocol):
     ) -> None: ...
 
 
-class ProviderConfigurationPort(Protocol):
-    def list_configuration(
-        self,
-        context: BoundaryCallContext,
-    ) -> Result[ProviderListResult, BoundaryError]: ...
-
-    async def set_provider(
-        self,
-        context: MutationCallContext,
-        request: ProviderSetRequest,
-    ) -> Result[ProviderSetResult, BoundaryError]: ...
-
-
 class ModelPriceReader(Protocol):
     """The bundled price table's price for one provider model, or None."""
 
@@ -235,7 +221,12 @@ class ProviderConfigurationService:
             if _enum_value(auth_status) != _LOGGED_IN_STATUS and not has_auth_file:
                 return Failure(
                     _validation_error(
-                        _subscription_login_error(provider_name, capability)
+                        "Whether this machine is signed in to "
+                        f"{provider_name!r} could not be read. Check the "
+                        "sign-in, then retry."
+                        if probe is not None
+                        and auth_status is ProviderLoginStatus.UNKNOWN
+                        else _subscription_login_error(provider_name, capability)
                     )
                 )
             effective_model = await self._with_estimated_price(
@@ -327,31 +318,20 @@ class ProviderConfigurationService:
             else ModelId(current_default_model_id)
         )
         current_models = {
-            model.model_id: ModelEntryPatch(
-                model_id=model.model_id,
-                model_name=model.model_name,
-                protocol=model.protocol,
-                api_base=model.api_base,
-                api_key_ref=model.api_key_ref or None,
-                stream=model.stream,
-                context_window=model.context_window,
-                input_price_per_1m=model.input_price_per_1m,
-                output_price_per_1m=model.output_price_per_1m,
-                args=dict(model.args),
-                reasoning_effort=model.reasoning_effort,
-                supports_image_input=model.supports_image_input,
-                supports_pdf_input=model.supports_pdf_input,
-                supports_audio_input=model.supports_audio_input,
-                supports_video_input=model.supports_video_input,
+            model.model_id: ModelEntryPatch.model_validate(
+                {
+                    **model.model_dump(mode="python"),
+                    "api_key_ref": model.api_key_ref or None,
+                }
             )
             for model in current_settings.models
         }
         current_models[model_id] = effective_model
-        patch = ScopedSettingsPatch(
-            models=ScopedModelsSettingsPatch(
-                default_model_id=default_model_id,
-                models=tuple(current_models.values()),
-            )
+        patch = ScopedSettingsPatch.of(
+            {
+                "default_model_id": default_model_id,
+                "models": tuple(current_models.values()),
+            }
         )
         await self._settings.patch_instance(
             self._runtime,

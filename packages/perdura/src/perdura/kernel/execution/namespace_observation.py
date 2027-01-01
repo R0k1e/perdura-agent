@@ -10,9 +10,9 @@ last of these, so the dependency runs one way and the seam holds.
 
 from __future__ import annotations
 
-from typing import Annotated, Self
+from typing import Annotated
 
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
@@ -41,6 +41,10 @@ class StepNamespaceChangeCounts(BaseModel):
     variables: Annotated[int, Field(ge=0)]
     functions: Annotated[int, Field(ge=0)]
     handles: Annotated[int, Field(ge=0)]
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.variables or self.functions or self.handles)
 
 
 class StepNamespaceHandleState(BaseModel):
@@ -80,27 +84,6 @@ class StepNamespaceHandleObservation(BaseModel):
     lifecycle_kind: HandleLifecycleKind
     state: StepNamespaceHandleState
 
-    @classmethod
-    def from_agent_observation(
-        cls,
-        observation: AgentDataPlaneHandleObservation,
-    ) -> Self:
-        state = observation.state
-        return cls(
-            public_path=observation.public_path,
-            handle_type=observation.handle_type,
-            lifecycle_kind=observation.lifecycle_kind,
-            state=StepNamespaceHandleState(
-                kind=state.kind,
-                identity=state.identity,
-                reference=state.reference,
-                session=state.session,
-                result=state.result,
-                summary=state.summary,
-                details=state.details,
-            ),
-        )
-
     def to_agent_observation(self) -> AgentDataPlaneHandleObservation:
         if not isinstance(self.state.identity, dict) or not isinstance(
             self.state.details, dict
@@ -135,22 +118,6 @@ class StepNamespaceObservation(BaseModel):
     variables: tuple[AgentDataPlaneVariable, ...]
     variable_memory_total_bytes: int = Field(ge=0)
     read_public_paths: tuple[str, ...] = ()
-
-    @classmethod
-    def from_agent_observation(
-        cls,
-        observation: AgentDataPlaneNamespaceObservation,
-    ) -> Self:
-        return cls(
-            functions=observation.functions,
-            handles=tuple(
-                StepNamespaceHandleObservation.from_agent_observation(handle)
-                for handle in observation.handles
-            ),
-            variables=observation.variables,
-            variable_memory_total_bytes=observation.variable_memory_total_bytes,
-            read_public_paths=observation.read_public_paths,
-        )
 
     def to_agent_observation(self) -> AgentDataPlaneNamespaceObservation:
         return AgentDataPlaneNamespaceObservation(

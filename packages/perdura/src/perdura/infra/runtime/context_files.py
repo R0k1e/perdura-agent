@@ -8,6 +8,7 @@ from perdura.app.application_boundary import BoundaryCallContext, MutationCallCo
 from perdura.app.context_actor_access import (
     ContextChangeSubscription,
     ContextLogAdvanceSubscription,
+    ready_context_entry,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
@@ -16,14 +17,15 @@ from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.communication.read_cursor_commands import AdvanceChannelReadCursor
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.lifecycle_commands import ReopenContext, RequestContextClose
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -35,15 +37,14 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.kernel.operation.deadline import LocalDeadline
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
     RunId,
-    StepId,
 )
 
 
@@ -70,7 +71,7 @@ class LocalContextFileRuntime:
         self._deadline = deadline
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._instance.state
 
     async def request_close_reconciliation(self, context_id: ContextId) -> None:
@@ -85,23 +86,31 @@ class LocalContextFileRuntime:
     def hold(self) -> AbstractAsyncContextManager[None]:
         return self._coordinator.hold()
 
-    async def snapshot(
-        self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        return await self._reads.snapshot(call_context, context_id)
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
+        return await self._reads.read(call, context_id, question)
 
-    async def current(
-        self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        return await self._reads.current(call_context, context_id)
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        return await self._reads.stored_title(call, context_id)
 
-    async def read_replay_step(
-        self, call_context: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        return await self._reads.read_replay_step(call_context, context_id, step_id)
+    async def now(
+        self, call_context: BoundaryCallContext, context_id: ContextId
+    ) -> ContextNow:
+        return await self._reads.now(call_context, context_id)
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         await self._configurations.require_context_access_held(context_id)
+
+    async def require_owner(self, context_id: ContextId) -> None:
+        await self._contexts.ensure_context(
+            ready_context_entry(self.state.contexts, context_id)
+        )
 
     async def submit(
         self,
@@ -109,7 +118,7 @@ class LocalContextFileRuntime:
         context_id: ContextId,
         command: Command,
     ) -> AppendReceipt:
-        await self._reads.snapshot(call_context.call, context_id)
+        await self._reads.now(call_context.call, context_id)
         receipt = await self._contexts.read_command_receipt(
             context_id, command.command_id
         )
@@ -134,21 +143,21 @@ class LocalContextFileRuntime:
         context_id: ContextId,
         command_id: CommandId,
     ) -> CommandCommitReceipt | None:
-        await self._reads.snapshot(call_context, context_id)
+        await self._reads.now(call_context, context_id)
         return await self._contexts.read_command_receipt(context_id, command_id)
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.configuration_for(state, run_id)
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.read_configuration(state, run_id)
 
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.read_configuration_held(state, run_id)
 
@@ -167,7 +176,7 @@ class LocalContextFileRuntime:
         return await self._reads.directory(call_context)
 
     def definitions(self, context_id: ContextId) -> EffectiveMessageDefinitionRegistry:
-        return self._contexts.artifacts_for(context_id).message_definitions
+        return self._contexts.message_definitions
 
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription:
         return self._contexts.subscribe(context_id)
@@ -177,22 +186,15 @@ class LocalContextFileRuntime:
     ) -> MessageLogPage:
         return await self._contexts.read_after(context_id, position, limit=limit)
 
-    async def read_run_stream_after(
-        self, context_id: ContextId, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        return await self._contexts.read_run_stream_after(
-            context_id, position, limit=limit
-        )
-
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
         return await self._contexts.get_message(context_id, message_id)
 
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextState
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]:
-        return await self._reads.pending_requests(call, state)
+        return await self._reads.pending_requests(call, context_id)
 
     async def read_by_name(
         self,
@@ -203,21 +205,21 @@ class LocalContextFileRuntime:
         after: LogPosition,
         limit: int,
     ) -> MessageLogPage:
-        await self._reads.snapshot(call, context_id)
+        await self._reads.now(call, context_id)
         return await self._contexts.read_by_name(
             context_id, name, after=after, limit=limit
         )
 
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | InferenceAddress | None = None
     ) -> ResolvedContext:
         return await self._configurations.configuration_for_held(state, run_id)
 
-    async def lineage_for_held(self, state: ContextState) -> ContextLineage:
+    async def lineage_for_held(self, state: ContextNow) -> ContextLineage:
         return await self._configurations.lineage_for_held(state)
 
     def filesystem_roots(
-        self, context_id: ContextId, run_id: RunId | None = None
+        self, context_id: ContextId, run_id: RunId | InferenceAddress | None = None
     ) -> ContextFilesystemRoots:
         return self._contexts.directories.roots(context_id)
 

@@ -14,11 +14,9 @@ from perdura.kernel.execution.step_observation_delta import (
     ObservationSnapshot,
     StepObservationWires,
     decode_observation,
-    observation_wire,
 )
 from perdura.kernel.messaging.json_codec import parse_json_value
 from perdura.kernel.run.messages import StepExitFacts, StepExitRecorded
-from perdura.kernel.run.projections import StepProjection, StepProjectionFacts
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import MessageId
 
@@ -31,35 +29,6 @@ from perdura.primitive.identities import MessageId
 _SNAPSHOT_WIRES: DerivedIndex[StepExecutionRecord, StepObservationWires] = (
     DerivedIndex()
 )
-
-
-def encode_step_observations(
-    execution: StepExecutionRecord,
-    previous: tuple[MessageId, StepExecutionRecord] | None,
-) -> StepExecutionRecord:
-    if previous is None:
-        return execution
-    identity, prior = previous
-    prior_wires = _wires(prior)
-    namespace = observation_wire(
-        _namespace(execution),
-        (identity, _namespace(prior), prior_wires.namespace),
-    )
-    runtime = observation_wire(
-        execution.runtime_context.data,
-        (identity, prior.runtime_context.data, prior_wires.runtime),
-    )
-    if isinstance(namespace, ObservationSnapshot) and isinstance(
-        runtime, ObservationSnapshot
-    ):
-        return execution
-    return execution.model_copy(
-        update={
-            "observation_wires": StepObservationWires(
-                namespace=namespace, runtime=runtime
-            )
-        }
-    )
 
 
 def _namespace(execution: StepExecutionRecord) -> JsonValue:
@@ -157,33 +126,6 @@ class StoredStepExit(StepExitFacts):
         return StepExitRecorded.model_validate(
             {
                 **{name: getattr(self, name) for name in StepExitFacts.model_fields},
-                "execution": None
-                if self.execution is None
-                else self.execution.hydrate(resolve),
-            },
-            context=INTERNAL_REVALIDATION_CONTEXT,
-        )
-
-
-class StoredStepProjection(StepProjectionFacts):
-    execution: StoredStepExecution | None = None
-
-    @classmethod
-    def from_step(cls, step: StepProjection) -> StoredStepProjection:
-        return cls.model_construct(
-            **{name: getattr(step, name) for name in StepProjectionFacts.model_fields},
-            execution=StoredStepExecution.from_execution(step.execution),
-        )
-
-    def hydrate(
-        self, resolve: Callable[[MessageId], StepExecutionRecord]
-    ) -> StepProjection:
-        return StepProjection.model_validate(
-            {
-                **{
-                    name: getattr(self, name)
-                    for name in StepProjectionFacts.model_fields
-                },
                 "execution": None
                 if self.execution is None
                 else self.execution.hydrate(resolve),

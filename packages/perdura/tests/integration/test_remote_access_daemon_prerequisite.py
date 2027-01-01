@@ -20,10 +20,13 @@ from perdura.abi.json import JsonObject
 from perdura.infra.runtime.config import runtime_queries
 from perdura.infra.transport.remote_access import login
 
-_STATUS_STDERR = "failed to connect to local Tailscale service; is Tailscale running?"
+_STATUS_STDERR = (
+    "failed to connect to local Tailscale daemon for /localapi/v0/status; "
+    "is Tailscale running?"
+)
 _SERVE_STDERR = (
-    "Failed to connect to local Tailscale daemon for /localapi/v0/serve-config; "
-    "not running? Error: dial unix /var/run/tailscale/tailscaled.sock: connect: no such file or directory"
+    "getting serve config: Failed to connect to local Tailscale daemon "
+    "for /localapi/v0/serve-config"
 )
 
 
@@ -54,6 +57,10 @@ async def _read_backend_access(
         "PATH",
         os.pathsep.join((str(root / "bin"), os.environ.get("PATH", ""))),
     )
+    return await _access(root)
+
+
+async def _access(root: Path) -> JsonObject:
     app = create_test_http_app(root / "instance")
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -72,6 +79,89 @@ async def _read_backend_access(
     if not isinstance(access, dict):
         raise TypeError(f"backend section access is not an object: {access!r}")
     return access
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "funnel", "expected", "action"),
+    [
+        (
+            '{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}',
+            "error",
+            "funnel-status-unavailable",
+            "disable",
+        ),
+        (
+            '{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}',
+            "broken",
+            "funnel-status-malformed",
+            "disable",
+        ),
+        (
+            '{"BackendState":"Starting"}',
+            "error",
+            "funnel-status-unavailable",
+            "disable",
+        ),
+        ('{"BackendState":"Starting"}', "broken", "funnel-status-malformed", "disable"),
+        ('{"BackendState":"Starting"}', "{}", "daemon-ready", "enable"),
+        (
+            '{"BackendState":"InUseOtherUser"}',
+            "error",
+            "funnel-status-unavailable",
+            "disable",
+        ),
+        ("error", "error", "funnel-status-unavailable", "disable"),
+        ("broken", "error", "funnel-status-malformed", "disable"),
+        (
+            "failed to connect to local Tailscale service; is Tailscale running?",
+            "Failed to connect to local Tailscale daemon for /localapi/v0/serve-config; "
+            "not running? Error: dial unix /var/run/tailscale/tailscaled.sock: connect: no such file or directory",
+            "daemon-not-running",
+            "setup",
+        ),
+        ("stopped", "error", "daemon-not-running", "setup"),
+        ("running", "error", "funnel-status-unavailable", "disable"),
+        ('{"BackendState":"Stopped"}', "error", "daemon-not-running", "setup"),
+    ],
+)
+async def test_access_requires_a_readable_status_before_enabling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    funnel: str,
+    expected: str,
+    action: str,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cli = bin_dir / "tailscale"
+    cli.write_text(
+        """#!/bin/sh
+case "$1" in
+  status) value="$STATUS" ;;
+  funnel) value="$FUNNEL" ;;
+  *) exit 1 ;;
+esac
+case "$value" in
+  *"connect to local Tailscale"*) printf '%s\\n' "$value" >&2; exit 1 ;;
+  stopped) echo "FAILED TO CONNECT TO LOCAL TAILSCALE service" >&2; exit 1 ;;
+  running) echo "Failed to connect to local Tailscale which appears to be running" >&2; exit 1 ;;
+  error) exit 1 ;;
+  *) printf '%s\\n' "$value" ;;
+esac
+"""
+    )
+    cli.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STATUS", status)
+    monkeypatch.setenv("FUNNEL", funnel)
+    access = await _access(tmp_path)
+    assert access["reason"]["kind"] == expected, access
+    assert access["primary_action"] == action, access
+    assert access["remote_url"] is None
+    if action == "disable":
+        assert access["guide"] == []
 
 
 _RUNNING = """echo '{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}'"""
@@ -106,7 +196,18 @@ _BAD = "funnel-status-malformed"
         ),
         pytest.param(_DOWN, "exit 1", "daemon-not-running", "setup", id="no-daemon"),
         pytest.param(
-            _SIGNED_OUT, "exit 1", _UNKNOWN, "disable", id="idle-listener-failure"
+            _SIGNED_OUT,
+            "exit 1",
+            "device-not-signed-in",
+            "login",
+            id="idle-listener-failure",
+        ),
+        pytest.param(
+            _SIGNED_OUT,
+            "echo broken",
+            "device-not-signed-in",
+            "login",
+            id="idle-malformed",
         ),
         pytest.param(
             _RUNNING, _MIXED, "funnel-port-conflict", "disable", id="mixed-conflict"
@@ -203,6 +304,9 @@ fi
                 if reason in (_UNKNOWN, _BAD)
                 else "closed"
             )
+            if status == _SIGNED_OUT:
+                assert access["phase"] == "signed-out"
+                assert access["reason"]["detail"] is None
             assert access["mapping"] == expected_mapping
             if action == "disable":
                 closed = await client.post(
@@ -210,7 +314,12 @@ fi
                     headers={"Idempotency-Key": "close", "X-Request-ID": "close"},
                 )
                 assert closed.raise_for_status().json()["primary_action"] == "disable"
-                assert attempts.read_text().splitlines() == ["off"]
+                if funnel == _MIXED:
+                    # Off would take down the other target as well.
+                    assert not attempts.exists()
+                    assert closed.json()["mapping"] == "open"
+                else:
+                    assert attempts.read_text().splitlines() == ["off"]
             else:
                 assert not attempts.exists()
 
@@ -332,7 +441,4 @@ async def test_unreachable_daemon_projects_no_remote_authority(
     assert access["host_login_name"] is None
 
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.xdist_group("unreachable-daemon-access"),
-]
+pytestmark = pytest.mark.xdist_group("unreachable-daemon-access")

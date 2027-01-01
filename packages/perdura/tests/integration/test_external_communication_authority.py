@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast
 
 import httpx
 import pytest
-from helpers.actor_deadline import actor_test_deadline
-from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
+from helpers.im_delivery import (
+    connected_for_delivery,
+    prepared_im_delivery_binding,
+    require_fixture_im_account,
+)
+from helpers.instance_rows import after_commands, instance_rows, run_command
 from helpers.instance_state import (
     build_empty_instance_settings,
-    build_empty_instance_state,
 )
-from perdura.abi.execution.deadline import LocalDeadline
+from helpers.outbound_sends import (
+    SENDING_CONTEXT,
+    SendingContexts,
+    requested_send,
+    sending_context,
+    sending_contexts,
+    sending_host,
+)
+from helpers.stored_ingress import StoredIngress, open_ingress, routed
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import Message
 from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
@@ -37,7 +52,6 @@ from perdura.abi.plugin.email_credentials import (
 )
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
-    context_endpoint_id,
     im_session_endpoint_id,
 )
 from perdura.abi.plugin.gateway import (
@@ -59,19 +73,17 @@ from perdura.abi.plugin.messaging_identity import (
     email_account_from_profile,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.abi.plugin.security import SecretBindingMetadata, SecretResolverPort
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.abi.plugin.webhook import WebhookIMSource
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
-from perdura.app.delivery_executor import (
-    DeliveryProviderRequest,
-    DurableDeliveryExecutor,
-    ProviderDeliveryPort,
-)
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
-from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.app.plugin_host.secret_resolver import SecretResolver
-from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.app.provider_request import (
+    FailedAttempt,
+    ProviderSendPort,
+    ProviderSendRequest,
+    SendAttempt,
+)
 from perdura.app.webhook_ingress_saga import (
     CommittedWebhookIngressSaga,
 )
@@ -84,7 +96,6 @@ from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -94,53 +105,12 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
     MessageContentKind,
-    PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    CommunicationState,
-    EndpointProjection,
-)
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
-from perdura.kernel.context.scheduling.models import (
-    DeliveryRetryTarget,
-    ScheduleFired,
-    SchedulePurpose,
-    ScheduleRegistered,
-)
-from perdura.kernel.context.scheduling.reducer import (
-    reduce_schedule_fired,
-    reduce_schedule_registered,
-)
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.commands import (
-    FIRE_RETRY,
-    RECORD_OUTCOME,
-    START_ATTEMPT,
-    AcknowledgedDeliveryOutcome,
-    FailedDeliveryOutcome,
-    FireDeliveryRetry,
-    RecordDeliveryOutcome,
-    StartDeliveryAttempt,
-    decide_fire_retry,
-    decide_record_outcome,
-    decide_start_attempt,
-)
-from perdura.kernel.delivery.models import (
-    DeliveryAbandonReason,
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-)
-from perdura.kernel.delivery.reducer import (
-    reduce_delivery_abandoned,
-    reduce_delivery_attempted,
-    reduce_delivery_failed,
-    reduce_delivery_succeeded,
-)
+from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.gateways import InstanceGatewayState
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.webhooks import (
     ReceiveWebhookDelivery,
     RegisterWebhookEndpoint,
@@ -148,19 +118,12 @@ from perdura.kernel.instance.webhooks import (
     WebhookEndpointConfig,
     WebhookEndpointId,
     WebhookSecretRef,
-    decide_receive_webhook_delivery,
-    decide_register_webhook_endpoint,
-    reduce_webhook_message,
 )
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.plugins.builtin.telegram.provider import build_provider_spec
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
-    EndpointId,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -168,6 +131,7 @@ from perdura.primitive.identities import (
     SecretBindingId,
     SecretName,
 )
+from pydantic import BaseModel
 
 _DELIVERY_IDENTITY = IMAccountPermissionIdentity(
     principal="synthetic-sdk-sender", service="https://synthetic-im.example.test"
@@ -182,67 +146,6 @@ async def _unchanged_event(profile: GatewayProfile, event: IMEvent) -> IMEvent:
 _EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
     context_id=ContextId("context"), run_id=RunId("run")
 )
-
-
-@dataclass
-class _IngressRuntime:
-    state: InstanceState
-    contexts: dict[ContextId, ContextState]
-    instance_commands: list[Command] = field(default_factory=list)
-    context_commands: list[tuple[ContextId, Command]] = field(default_factory=list)
-    # Quarantined owners are absent from context_ids(), so ingress never asks
-    # their unavailable runtime for a snapshot.
-    quarantined_contexts: frozenset[ContextId] = field(default_factory=frozenset)
-
-    async def read_instance_command_receipt(self, command_id):
-        """This bound routing fixture has no retained discovery receipts."""
-        return None
-
-    def context_ids(self) -> tuple[ContextId, ...]:
-        return tuple(self.contexts)
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        if context_id in self.quarantined_contexts:
-            raise ContextRuntimeUnavailableError(context_id)
-        return self.contexts[context_id]
-
-    def new_deadline(self) -> LocalDeadline:
-        return actor_test_deadline()
-
-    async def submit(
-        self,
-        context_id: ContextId,
-        command: Command,
-        *,
-        deadline: LocalDeadline,
-    ) -> AppendReceipt:
-        self.context_commands.append((context_id, command))
-        return _append_receipt(f"context-{len(self.context_commands)}")
-
-    async def submit_instance(self, command: Command) -> AppendReceipt:
-        self.instance_commands.append(command)
-        return _append_receipt(f"instance-{len(self.instance_commands)}")
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(2.0)
-
-    def context_resource_service(
-        self, context_id: ContextId
-    ) -> ResourceApplicationService:
-        raise AssertionError(
-            f"text ingress must not register resources; context={context_id}"
-        )
-
-
-def _append_receipt(message_id: str) -> AppendReceipt:
-    return AppendReceipt(
-        first_position=LogPosition(1),
-        last_position=LogPosition(1),
-        message_ids=(MessageId(message_id),),
-    )
 
 
 def _gateway_profile() -> GatewayProfile:
@@ -264,60 +167,55 @@ def _ingress_account():
     ).account
 
 
-def _ingress_context_state(context_id: ContextId) -> ContextState:
-    endpoint_id = im_session_endpoint_id("telegram", "main", "100")
-    return ContextState(
-        record=ContextRecord(
-            context_id=context_id,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Ingress owner",
-            goal="",
-            opened_message_id=MessageId(f"{context_id}-opened"),
-        ),
-        communication=CommunicationState(
-            endpoints=(
-                EndpointProjection(
-                    endpoint=CommunicationEndpoint(
-                        endpoint_id=endpoint_id,
-                        descriptor=ImEndpointDescriptor(
-                            kind=EndpointKind.IM,
-                            platform="telegram",
-                            connection="main",
-                            session="100",
-                            name="Verified conversation",
-                            owner_context_id=context_id,
-                            profile_id=_gateway_profile().profile_id,
-                            profile_owner=_gateway_profile().owner,
-                            setup_account=_ingress_account(),
-                        ),
-                    ),
-                    registered_at=OccurredAt(1.0),
-                ),
-            ),
-            memberships=(
-                ChannelMembership(
-                    channel_id=ChannelId("channel-1"),
-                    endpoint_id=endpoint_id,
-                ),
-            ),
+class _IngressRuntime(StoredIngress):
+    """A Host whose clock is stopped, with Contexts it cannot reach."""
+
+    quarantined_contexts: frozenset[ContextId] = frozenset()
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        if context_id in self.quarantined_contexts:
+            raise ContextRuntimeUnavailableError(context_id)
+        return await super().read(context_id, question)
+
+    def command_time(self) -> OccurredAt:
+        return OccurredAt(2.0)
+
+
+def _conversation(context_id: ContextId) -> tuple[BaseModel, ...]:
+    """The Agent in its Channel with the one verified conversation."""
+
+    endpoint = CommunicationEndpoint(
+        endpoint_id=im_session_endpoint_id("telegram", "main", "100"),
+        descriptor=ImEndpointDescriptor(
+            kind=EndpointKind.IM,
+            platform="telegram",
+            connection="main",
+            session="100",
+            name="Verified conversation",
+            owner_context_id=context_id,
+            profile_id=_gateway_profile().profile_id,
+            profile_owner=_gateway_profile().owner,
+            setup_account=_ingress_account(),
         ),
     )
+    return routed(context_id, ChannelId("channel-1"), endpoint)
 
 
-def _live_or_polling_runtime() -> _IngressRuntime:
-    return _IngressRuntime(
-        state=InstanceState(
-            settings=build_empty_instance_settings(),
-            gateways=InstanceGatewayState(profiles=(_gateway_profile(),)),
-        ),
-        contexts={
-            ContextId("context-1"): _ingress_context_state(ContextId("context-1"))
-        },
+async def _runtime(folder: Path, context_id: str) -> _IngressRuntime:
+    opened = await open_ingress(
+        folder,
+        _gateway_profile(),
+        {ContextId(context_id): _conversation(ContextId(context_id))},
+        runtime=_IngressRuntime,
     )
+    return cast(_IngressRuntime, opened)
 
 
-def _webhook_runtime_and_message() -> tuple[_IngressRuntime, Message]:
+async def _webhook_runtime_and_message(
+    folder: Path,
+) -> tuple[_IngressRuntime, Message]:
     profile = _gateway_profile()
     account = _ingress_account()
     binding = SecretBindingMetadata(
@@ -336,19 +234,19 @@ def _webhook_runtime_and_message() -> tuple[_IngressRuntime, Message]:
         enabled_mechanisms=frozenset({IMIngressMechanism.WEBHOOK}),
         profile_id=_gateway_profile().profile_id,
     )
-    registered_message = decide_register_webhook_endpoint(
+    registered = after_commands(
+        instance_rows(
+            settings=build_empty_instance_settings(),
+            gateways=InstanceGatewayState(profiles=(_gateway_profile(),)),
+        ),
         RegisterWebhookEndpoint(
             config=endpoint,
             message_id=MessageId("registered"),
             occurred_at=OccurredAt(1.0),
         ),
-        build_empty_instance_state().webhooks,
     )
-    registered = reduce_webhook_message(
-        build_empty_instance_state().webhooks,
-        registered_message,
-    )
-    committed = decide_receive_webhook_delivery(
+    _received, (committed,) = run_command(
+        registered,
         ReceiveWebhookDelivery(
             endpoint_id=endpoint.endpoint_id,
             im_source=WebhookIMSource(
@@ -369,23 +267,14 @@ def _webhook_runtime_and_message() -> tuple[_IngressRuntime, Message]:
             message_id=MessageId("delivery"),
             occurred_at=OccurredAt(2.0),
         ),
-        registered,
     )
-    runtime = _IngressRuntime(
-        state=InstanceState(
-            settings=build_empty_instance_settings(),
-            gateways=InstanceGatewayState(profiles=(_gateway_profile(),)),
-            webhooks=registered,
-        ),
-        contexts={
-            ContextId("context-1"): _ingress_context_state(ContextId("context-1"))
-        },
-    )
+    runtime = await _runtime(folder, "context-1")
+    runtime.state = registered
     return runtime, committed
 
 
 def _posted_semantics(command: Command) -> tuple[object, ...]:
-    posted = PostCommunicationMessage.model_validate(command.data)
+    posted = PostCommunicationMessage.model_validate(command.data).message
     return (
         command.name,
         command.command_id,
@@ -399,9 +288,9 @@ def _posted_semantics(command: Command) -> tuple[object, ...]:
 
 
 @pytest.mark.anyio
-async def test_live_polling_and_committed_webhook_route_the_same_ingress_semantics() -> (
-    None
-):
+async def test_live_polling_and_committed_webhook_route_the_same_ingress_semantics(
+    tmp_path: Path,
+) -> None:
     event = IMEvent(
         chat_id="100",
         sender_id="9",
@@ -411,15 +300,15 @@ async def test_live_polling_and_committed_webhook_route_the_same_ingress_semanti
         source_account_identity=_DELIVERY_IDENTITY,
         raw={},
     )
-    live = _live_or_polling_runtime()
-    polling = _live_or_polling_runtime()
-    webhook, committed = _webhook_runtime_and_message()
+    live = await _runtime(tmp_path / "live", "context-1")
+    polling = await _runtime(tmp_path / "polling", "context-1")
+    webhook, committed = await _webhook_runtime_and_message(tmp_path / "webhook")
 
     await CommunicationIngressService(
-        live, goal_grants=GoalApprovalGrants()
+        live, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_gateway_profile(), event)
     await CommunicationIngressService(
-        polling, goal_grants=GoalApprovalGrants()
+        polling, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_gateway_profile(), event)
 
     class _Planner:
@@ -440,24 +329,24 @@ async def test_live_polling_and_committed_webhook_route_the_same_ingress_semanti
             )
 
     await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(webhook, committed)
 
-    assert len(live.context_commands) == 1
-    assert len(polling.context_commands) == 1
-    assert len(webhook.context_commands) == 1
-    assert _posted_semantics(live.context_commands[0][1]) == _posted_semantics(
-        polling.context_commands[0][1]
+    assert len(live.submitted) == 1
+    assert len(polling.submitted) == 1
+    assert len(webhook.submitted) == 1
+    assert _posted_semantics(live.submitted[0][1]) == _posted_semantics(
+        polling.submitted[0][1]
     )
-    assert _posted_semantics(live.context_commands[0][1]) == _posted_semantics(
-        webhook.context_commands[0][1]
+    assert _posted_semantics(live.submitted[0][1]) == _posted_semantics(
+        webhook.submitted[0][1]
     )
 
 
 @pytest.mark.anyio
-async def test_gateway_ingress_routes_to_a_healthy_context_while_an_unrelated_context_is_quarantined() -> (
-    None
-):
+async def test_gateway_ingress_routes_to_a_healthy_context_while_an_unrelated_context_is_quarantined(
+    tmp_path: Path,
+) -> None:
     """One quarantined Context must not break routing for the rest.
 
     A context directory may outlive a resident runtime. The ingress candidate
@@ -474,216 +363,15 @@ async def test_gateway_ingress_routes_to_a_healthy_context_while_an_unrelated_co
         source_account_identity=_DELIVERY_IDENTITY,
         raw={},
     )
-    runtime = _IngressRuntime(
-        state=InstanceState(
-            settings=build_empty_instance_settings(),
-            gateways=InstanceGatewayState(profiles=(_gateway_profile(),)),
-        ),
-        contexts={
-            ContextId("healthy-context"): _ingress_context_state(
-                ContextId("healthy-context")
-            )
-        },
-        quarantined_contexts=frozenset({ContextId("quarantined-context")}),
-    )
+    runtime = await _runtime(tmp_path, "healthy-context")
+    runtime.quarantined_contexts = frozenset({ContextId("quarantined-context")})
 
     await CommunicationIngressService(
-        runtime, goal_grants=GoalApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
     ).ingest_provider_event(_gateway_profile(), event)
 
-    assert len(runtime.context_commands) == 1
-    assert runtime.context_commands[0][0] == ContextId("healthy-context")
-
-
-class _Resources:
-    async def read(self, context_id: ContextId, record: object) -> bytes:
-        del context_id, record
-        raise AssertionError("a delivery without attachments must not read resources")
-
-
-class _SuccessfulProvider(ProviderDeliveryPort):
-    def __init__(self) -> None:
-        self.requests: list[tuple[DeliveryProviderRequest, str]] = []
-
-    @property
-    def supports_idempotency(self) -> bool:
-        return True
-
-    async def send(
-        self,
-        request: DeliveryProviderRequest,
-        *,
-        idempotency_key: str,
-    ) -> AcknowledgedDeliveryOutcome:
-        self.requests.append((request, idempotency_key))
-        return AcknowledgedDeliveryOutcome(receipt={"receipt_id": "provider-1"})
-
-
-class _DeliveryRuntime:
-    def __init__(self) -> None:
-        self.now = OccurredAt(10.0)
-        # product-budget: the delivery policy the stub runtime declares to the product
-        self.policy = DeliveryPolicy(
-            timeout_seconds=1.0,
-            max_attempts=1,
-            backoff_seconds=(),
-        )
-        posted = PostedCommunicationMessage.model_validate(
-            {
-                "message_id": "message-1",
-                "channel_id": "channel-1",
-                "sender_endpoint_id": str(
-                    context_endpoint_id(ContextId("delivery-context"))
-                ),
-                "content": {"kind": "text", "text": "hello"},
-                "attachments": [],
-                "reply_to": None,
-                "occurred_at": 1.0,
-                "origin": None,
-            }
-        )
-        record = DeliveryRecord(
-            delivery_id=DeliveryId("delivery-1"),
-            message_id=posted.message_id,
-            endpoint_id=EndpointId("im:telegram:main:chat-1"),
-            provider_target=ImDeliveryTarget(
-                kind=DeliveryTargetKind.IM,
-                provider="telegram",
-                chat_id="chat-1",
-                profile_id=gateway_profile_id(
-                    IMProfileOwner.instance(), "telegram", "main"
-                ),
-                profile_owner=IMProfileOwner.instance(),
-                binding=prepared_im_delivery_binding(
-                    owner=IMProfileOwner.instance(),
-                    platform="telegram",
-                    name="main",
-                    identity=_DELIVERY_IDENTITY,
-                ),
-            ),
-        )
-        context_id = ContextId("delivery-context")
-        self.state = ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Delivery owner",
-                goal="",
-                opened_message_id=MessageId("delivery-context-opened"),
-            ),
-            communication=CommunicationState(messages=(posted,)),
-            delivery=DeliveryState(deliveries=(record,)),
-        )
-        self.commands: list[Command] = []
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == self.state.record.context_id
-        return self.state
-
-    def command_time(self) -> OccurredAt:
-        return self.now
-
-    def new_deadline(self) -> LocalDeadline:
-        return actor_test_deadline()
-
-    async def submit(
-        self,
-        context_id: ContextId,
-        command: Command,
-        *,
-        deadline: LocalDeadline,
-    ) -> AppendReceipt:
-        assert context_id == self.state.record.context_id
-        self.commands.append(command)
-        delivery = self.state.delivery
-        schedules = self.state.schedules
-        if command.name == START_ATTEMPT:
-            start = StartDeliveryAttempt.model_validate(command.data)
-            delivery = reduce_delivery_attempted(
-                delivery,
-                decide_start_attempt(start, delivery, self.policy),
-            )
-        if command.name == FIRE_RETRY:
-            retry = FireDeliveryRetry.model_validate(command.data)
-            schedules = reduce_schedule_fired(
-                schedules,
-                ScheduleFired(schedule_id=retry.schedule_id, fired_at=retry.fired_at),
-            )
-            delivery = reduce_delivery_attempted(
-                delivery, decide_fire_retry(retry, delivery, self.policy).attempted
-            )
-        if command.name == RECORD_OUTCOME:
-            outcome = RecordDeliveryOutcome.model_validate(command.data)
-            decision = decide_record_outcome(outcome, delivery, self.policy)
-            if decision.succeeded is not None:
-                delivery = reduce_delivery_succeeded(delivery, decision.succeeded)
-            if decision.failed is not None:
-                delivery = reduce_delivery_failed(delivery, decision.failed)
-            if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(delivery, decision.abandoned)
-            if decision.retry_registration is not None:
-                intent = decision.retry_registration
-                assert outcome.retry_schedule_id is not None
-                schedules = reduce_schedule_registered(
-                    schedules,
-                    ScheduleRegistered(
-                        schedule_id=outcome.retry_schedule_id,
-                        purpose=SchedulePurpose.DELIVERY_RETRY,
-                        due_at=OccurredAt(outcome.occurred_at + intent.delay_seconds),
-                        target=DeliveryRetryTarget(
-                            delivery_id=intent.delivery_id,
-                            next_attempt=intent.next_attempt,
-                        ),
-                    ),
-                )
-        self.state = self.state.model_copy(
-            update={"delivery": delivery, "schedules": schedules}
-        )
-        position = LogPosition(len(self.commands))
-        return AppendReceipt(
-            first_position=position,
-            last_position=position,
-            message_ids=(MessageId(f"committed-{position}"),),
-        )
-
-
-async def _no_delivery_preparation(state: ContextState, target: object) -> None:
-    del state, target
-
-
-async def _empty_secret_resolver(
-    state: ContextState, run_id: RunId | None
-) -> SecretResolverPort:
-    del state, run_id
-    return SecretResolver(lambda _name: None)
-
-
-@pytest.mark.anyio
-async def test_durable_executor_calls_provider_once_for_one_attempt() -> None:
-    runtime = _DeliveryRuntime()
-    successful_provider = _SuccessfulProvider()
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda provider: successful_provider,
-        resources=_Resources(),
-        delivery_policies=lambda provider, *, state, target: runtime.policy,
-        prepare_delivery=_no_delivery_preparation,
-        secret_resolvers=_empty_secret_resolver,
-    )
-
-    await executor.catch_up(ContextId("delivery-context"))
-
-    assert len(successful_provider.requests) == 1
-    request, idempotency_key = successful_provider.requests[0]
-    assert request.attempt == 1
-    assert idempotency_key == "delivery-1:1"
-    assert runtime.state.delivery.require(DeliveryId("delivery-1")).phase is (
-        DeliveryPhase.SUCCEEDED
-    )
+    assert len(runtime.submitted) == 1
+    assert runtime.submitted[0][0] == ContextId("healthy-context")
 
 
 @dataclass
@@ -691,13 +379,11 @@ class _FailingIMRuntime:
     calls: list[IMSendRequest] = field(default_factory=list)
     error: Exception = field(default_factory=lambda: TimeoutError("provider timeout"))
 
+    defer_delivery = staticmethod(connected_for_delivery)
+
     @property
     def permission_identity(self) -> IMAccountPermissionIdentity:
         return _DELIVERY_IDENTITY
-
-    def supports_idempotency(self, provider: str) -> bool:
-        del provider
-        return False
 
     async def send_delivery(
         self,
@@ -710,7 +396,7 @@ class _FailingIMRuntime:
         profile_owner: IMProfileOwner,
         interaction: Interaction | None,
         request_message_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> IMSendResult:
         require_fixture_im_account(expected_account, self.permission_identity)
         del (
@@ -725,6 +411,49 @@ class _FailingIMRuntime:
         )
         self.calls.append(request)
         raise self.error
+
+
+# product-budget: the delivery policy whose retry schedule is under test
+_THREE_TRIES = DeliveryPolicy(timeout_seconds=1, max_attempts=3, backoff_seconds=(2, 5))
+
+
+async def _sending(
+    folder: Path, error: Exception
+) -> tuple[SendingContexts, _FailingIMRuntime]:
+    owner = IMProfileOwner.instance()
+    target = ImDeliveryTarget(
+        kind=DeliveryTargetKind.IM,
+        provider="telegram",
+        chat_id="chat-1",
+        profile_id=gateway_profile_id(owner, "telegram", "main"),
+        profile_owner=owner,
+        binding=prepared_im_delivery_binding(
+            owner=owner, platform="telegram", name="main", identity=_DELIVERY_IDENTITY
+        ),
+    )
+    contexts = await sending_contexts(
+        folder,
+        sending_context(
+            requested_send(
+                "1",
+                target=target,
+                endpoint_id=im_session_endpoint_id("telegram", "main", "chat-1"),
+            )
+        ),
+    )
+    return contexts, _FailingIMRuntime(error=error)
+
+
+async def _gateway(
+    contexts: SendingContexts, transport: _FailingIMRuntime
+) -> ProviderSendPort:
+    """The port a Host resolves for the recipient of the one send."""
+
+    return ProductionProviderDeliveryPortResolver(
+        im=transport,
+        email=_UnusedEmailRuntime(),
+        gateway_specs=(build_provider_spec(host_configured_egress),),
+    )((await contexts.send()).delivery.provider_target)
 
 
 _SEND_REQUEST = httpx.Request("POST", "https://provider.example/send")
@@ -777,81 +506,55 @@ _SEND_REQUEST = httpx.Request("POST", "https://provider.example/send")
         ),
     ),
 )
-async def test_durable_provider_failures_follow_finite_schedule(
-    error: Exception, category: DeliveryErrorCategory, delay: float
+async def test_a_send_the_provider_refused_is_tried_on_its_schedule(
+    error: Exception,
+    category: DeliveryErrorCategory,
+    delay: float,
+    tmp_path: Path,
 ) -> None:
-    runtime = _DeliveryRuntime()
-    # product-budget: the delivery policy whose retry schedule is under test
-    runtime.policy = DeliveryPolicy(
-        timeout_seconds=1, max_attempts=3, backoff_seconds=(2, 5)
-    )
-    transport = _FailingIMRuntime(error=error)
-    providers = ProductionProviderDeliveryPortResolver(
-        im=transport,
-        email=_UnusedEmailRuntime(),
-        gateway_specs=(build_provider_spec(host_configured_egress),),
-    )
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=providers,
-        resources=_Resources(),
-        delivery_policies=lambda provider, *, state, target: runtime.policy,
-        prepare_delivery=_no_delivery_preparation,
-        secret_resolvers=_empty_secret_resolver,
-    )
+    contexts, transport = await _sending(tmp_path, error)
+    gateway = await _gateway(contexts, transport)
 
-    await executor.catch_up(runtime.state.record.context_id)
+    due = await sending_host(contexts, gateway, _THREE_TRIES).reconcile(SENDING_CONTEXT)
 
-    record = runtime.state.delivery.require(DeliveryId("delivery-1"))
-    assert record.phase is DeliveryPhase.RETRY_WAIT
-    assert record.last_error is not None
-    assert record.last_error.category is category
-    assert record.last_error.possibly_delivered is False
-    (first_schedule,) = runtime.state.schedules.pending()
-    assert first_schedule.due_at == runtime.now + delay
-    await executor.catch_up(runtime.state.record.context_id)
+    assert due == contexts.now + delay
+    waiting = await contexts.send()
+    assert not waiting.settled
+    assert waiting.error is not None
+    assert waiting.error.category is category
+    assert waiting.error.possibly_delivered is False
+
+    # A new Host reads the schedule from the stored Operation.
+    host = sending_host(contexts, gateway, _THREE_TRIES)
+    assert await host.reconcile(SENDING_CONTEXT) == due
     assert len(transport.calls) == 1
-
-    # Recreate both executor and retained state before firing the persisted retry.
-    runtime.state = ContextState.model_validate_json(runtime.state.model_dump_json())
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=providers,
-        resources=_Resources(),
-        delivery_policies=lambda provider, *, state, target: runtime.policy,
-        prepare_delivery=_no_delivery_preparation,
-        secret_resolvers=_empty_secret_resolver,
-    )
     for attempt in (2, 3):
-        (pending,) = runtime.state.schedules.pending()
-        runtime.now = pending.due_at
-        await executor.catch_up(runtime.state.record.context_id)
+        assert due is not None
+        contexts.now = due
+        due = await host.reconcile(SENDING_CONTEXT)
         assert len(transport.calls) == attempt
-    record = runtime.state.delivery.require(DeliveryId("delivery-1"))
-    assert record.phase is DeliveryPhase.ABANDONED
-    assert record.abandon_reason is DeliveryAbandonReason.EXHAUSTED
-    assert record.completed_attempts == 3
-    assert runtime.state.schedules.pending() == ()
+    assert due is None
+    assert (await contexts.send()).operation.outcome is OperationOutcome.FAILED
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("error", "category", "reason"),
+    ("error", "category", "outcome"),
     (
         (
             httpx.ReadTimeout("response lost"),
             DeliveryErrorCategory.TIMEOUT,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             httpx.WriteError("write interrupted"),
             DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             ProviderDeliveryPartialError(httpx.ConnectError("later chunk refused")),
             DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             ProviderDeliveryPartialError(
@@ -865,7 +568,7 @@ async def test_durable_provider_failures_follow_finite_schedule(
                 )
             ),
             DeliveryErrorCategory.RATE_LIMITED,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             ProviderDeliveryError(
@@ -877,7 +580,7 @@ async def test_durable_provider_failures_follow_finite_schedule(
                 )
             ),
             DeliveryErrorCategory.RATE_LIMITED,
-            DeliveryAbandonReason.OUTCOME_UNKNOWN,
+            OperationOutcome.OUTCOME_UNKNOWN,
         ),
         (
             ProviderDeliveryError(
@@ -888,41 +591,27 @@ async def test_durable_provider_failures_follow_finite_schedule(
                 )
             ),
             DeliveryErrorCategory.AUTHENTICATION,
-            DeliveryAbandonReason.TERMINAL_FAILURE,
+            OperationOutcome.FAILED,
         ),
     ),
 )
-async def test_non_idempotent_delivery_preserves_uncertain_and_terminal_failures(
-    error: Exception, category: DeliveryErrorCategory, reason: DeliveryAbandonReason
+async def test_a_send_that_may_have_arrived_or_never_can_is_made_once(
+    error: Exception,
+    category: DeliveryErrorCategory,
+    outcome: OperationOutcome,
+    tmp_path: Path,
 ) -> None:
-    runtime = _DeliveryRuntime()
-    # product-budget: the delivery policy whose retry schedule is under test
-    runtime.policy = DeliveryPolicy(
-        timeout_seconds=1, max_attempts=3, backoff_seconds=(2, 5)
-    )
-    transport = _FailingIMRuntime(error=error)
-    providers = ProductionProviderDeliveryPortResolver(
-        im=transport,
-        email=_UnusedEmailRuntime(),
-        gateway_specs=(build_provider_spec(host_configured_egress),),
-    )
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=providers,
-        resources=_Resources(),
-        delivery_policies=lambda provider, *, state, target: runtime.policy,
-        prepare_delivery=_no_delivery_preparation,
-        secret_resolvers=_empty_secret_resolver,
-    )
-    await executor.catch_up(runtime.state.record.context_id)
-    await executor.catch_up(runtime.state.record.context_id)
-    record = runtime.state.delivery.require(DeliveryId("delivery-1"))
-    assert record.phase is DeliveryPhase.ABANDONED
-    assert record.abandon_reason is reason
-    assert record.last_error is not None
-    assert record.last_error.category is category
+    contexts, transport = await _sending(tmp_path, error)
+    host = sending_host(contexts, await _gateway(contexts, transport), _THREE_TRIES)
+
+    assert await host.reconcile(SENDING_CONTEXT) is None
+    assert await host.reconcile(SENDING_CONTEXT) is None
+
+    ended = await contexts.send()
+    assert ended.operation.outcome is outcome
+    assert ended.error is not None
+    assert ended.error.category is category
     assert len(transport.calls) == 1
-    assert runtime.state.schedules.pending() == ()
 
 
 class _UnusedEmailRuntime:
@@ -945,9 +634,9 @@ async def test_provider_adapter_reports_failure_without_internal_retry() -> None
         email=_UnusedEmailRuntime(),
         gateway_specs=(build_provider_spec(host_configured_egress),),
     )
-    request = DeliveryProviderRequest(
+    request = ProviderSendRequest(
         context_id=ContextId("delivery-owner"),
-        delivery_id=DeliveryId("delivery-1"),
+        operation_id=OperationId("delivery-1"),
         message_id=MessageId("message-1"),
         attempt=1,
         endpoint_id=im_session_endpoint_id("telegram", "main", "chat-1"),
@@ -976,7 +665,7 @@ async def test_provider_adapter_reports_failure_without_internal_retry() -> None
     )
 
     assert len(runtime.calls) == 1
-    assert isinstance(result, FailedDeliveryOutcome)
+    assert isinstance(result, FailedAttempt)
 
 
 class _EmailConfig:
@@ -1131,6 +820,3 @@ async def test_email_tool_send_cannot_bypass_durable_delivery() -> None:
         )
 
     assert adapter.send_count == 0
-
-
-pytestmark = pytest.mark.contract_family("runtime.messaging")

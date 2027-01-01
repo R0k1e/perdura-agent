@@ -34,9 +34,9 @@ from perdura.abi.plugin.capability import (
     published_requestable_permissions,
 )
 from perdura.abi.plugin.permission import PermissionRequest
-from perdura.abi.tool.async_result import HandleNotReady
 from perdura.abi.tool.documentation_snapshot import (
-    render_next_call_guide,
+    ToolDocsSnapshot,
+    resolve_callable_contract,
     resolve_recorded_call_name,
 )
 from perdura.primitive.identities import OperationId, PluginName, SchemaVersion
@@ -51,10 +51,11 @@ from pydantic import (
 # The one name of the call that asks a person for a permission, in the form
 # every guide names a Handle method: its Handle type, then the method. The
 # docs snapshot resolves it to the method's contract, and the Agent calls it on
-# a Handle of that type it holds. `UserChannelReplyHandle` and
-# `IMSessionHandle` share this contract (`contract_shared_with`).
+# a Handle of that type it holds. `IMSessionHandle` shares this contract
+# (`contract_shared_with`).
 ESCALATION_CONTRACT = "UserChannelHandle.request_approval"
 PERMISSION_DENIAL_CONTRIBUTOR_ID = "permission-denial-next-call"
+_HANDLE_NOT_READY_EXCEPTION = "HandleNotReady"
 
 
 class PluginToolResultPayload(BaseModel):
@@ -99,10 +100,8 @@ class PluginToolResultAgentView(BaseModel):
     gist; the only thing done to it here is that every Handle inside it is
     projected to its state fields (see :func:`_project_returned_value`),
     never its raw identity model.
-    ``operation_id`` is deliberately absent here: the one case an Agent must
-    pass it back -- a permission escalation -- is served by
-    :func:`plugin_tool_result_permission_denial_guides`, which reads it off
-    the persisted ``PluginToolResultPayload`` rather than off this view.
+    ``operation_id`` is deliberately absent here; the persisted
+    ``PluginToolResultPayload`` keeps it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -214,14 +213,7 @@ def _project_handle_node(node: dict[str, JsonValue]) -> JsonValue:
 
 @dataclass(frozen=True)
 class PluginToolResultPermissionDenialGuide:
-    """The one call a refusal that published a permission already determines.
-
-    Registered for every Plugin that emits a tool result, so a Plugin acquires
-    this guide by publishing a refusal at all rather than by declaring one. The
-    permission list is serialized from the ``PermissionRequest`` models the
-    refusal itself published, so what the Agent reads is what
-    ``request_approval`` validates.
-    """
+    """The one call a refusal that published a permission already determines."""
 
     name: PluginName
 
@@ -266,16 +258,29 @@ def build_plugin_tool_result_permission_denial_guide_contribution(
     )
 
 
+def _render_next_call_guide(
+    snapshot: ToolDocsSnapshot | None,
+    target: str,
+    reason: str,
+) -> tuple[str, ...]:
+    if snapshot is None:
+        return ()
+    normalized_reason = " ".join(reason.split())
+    if not normalized_reason:
+        return ()
+    contract = resolve_callable_contract(snapshot, target)
+    if contract is None:
+        return ()
+    introduction = "Call on the Handle" if contract.kind == "handle_method" else "Call"
+    disclosed = contract.name if contract.signature_is_resident else contract.signature
+    return (f"{normalized_reason} {introduction}: {disclosed}",)
+
+
 def plugin_tool_result_permission_denial_guides(
     payload: PluginToolResultPayload,
     context: AgentViewContext,
 ) -> tuple[str, ...]:
-    """The escalation one tool outcome's own published permission determines.
-
-    A refusal carried as ``error`` ended the call, and the permissions it
-    published are the whole of what the call needs. It names no Plugin,
-    because the answer never depended on one.
-    """
+    """The escalation one tool outcome's own published permission determines."""
 
     error = payload.error
     if error is not None and error.code == "object_permission_denied":
@@ -288,8 +293,6 @@ def plugin_tool_result_permission_denial_guides(
     snapshot = context.tool_docs_snapshot
     permissions = published_requestable_permissions(error=payload.error)
     if error is not None and error.code == "object_permission_required":
-        # The refusal's own sentence states that the request is pending and
-        # to call again after the answer; this adds only what it cannot.
         return (
             "An approval answer will wake you; after approval, call again. "
             "While the answer is pending, a repeat of the refused effect is refused "
@@ -304,7 +307,7 @@ def plugin_tool_result_permission_denial_guides(
         calls = "; or ".join(
             request_approval_call((permission,)) for permission in alternatives
         )
-        return render_next_call_guide(
+        return _render_next_call_guide(
             snapshot,
             ESCALATION_CONTRACT,
             (
@@ -317,7 +320,7 @@ def plugin_tool_result_permission_denial_guides(
             ),
         )
     call = request_approval_call(permissions)
-    return render_next_call_guide(
+    return _render_next_call_guide(
         snapshot,
         ESCALATION_CONTRACT,
         (
@@ -333,11 +336,7 @@ def plugin_tool_result_permission_denial_guides(
 
 
 def request_approval_call(permissions: tuple[PermissionRequest, ...]) -> str:
-    """The one ``request_approval`` call that asks for every listed permission.
-
-    The sole construction of that call's text: a tool-result refusal's guide
-    and a shell invocation's boundary failure both state it through here.
-    """
+    """The one ``request_approval`` call that asks for every listed permission."""
 
     literal = [permission.model_dump(mode="json") for permission in permissions]
     return f"{ESCALATION_CONTRACT}(permissions={literal!r})"
@@ -369,23 +368,13 @@ def build_plugin_tool_result_presentation(name: PluginName) -> MessagePresentati
 
 
 def repeats_what_the_code_holds(payload: PluginToolResultPayload) -> bool:
-    """Whether this tool result only repeats what the calling code already holds.
-
-    Two shapes, both read from the recorded payload and neither from a Handle
-    kind or Plugin:
-
-    - a returned value that is one Handle whose declared result state is still
-      ``pending``, with nothing published beside it: the call only
-      acknowledged the submission, and the code holds the Handle;
-    - a ``HandleNotReady`` read: the code holds the exception, and an uncaught
-      one is stated by the Step's own report.
-    """
+    """Whether this tool result only repeats what the calling code already holds."""
 
     if payload.error is not None:
         details = payload.error.details
         return (
             isinstance(details, dict)
-            and details.get("exception_type") == HandleNotReady.__name__
+            and details.get("exception_type") == _HANDLE_NOT_READY_EXCEPTION
         )
     if payload.result is None:
         return False
@@ -401,9 +390,6 @@ def _admits_what_the_code_does_not_hold(
     context: MessageVisibilityContext,
 ) -> bool:
     del context
-    # The Message being admitted was validated at the domain-command boundary
-    # as exactly this payload model; only a payload of another model is read
-    # through validation into it.
     data = message.data
     payload = (
         data
@@ -439,11 +425,6 @@ class _BothAdmit:
         ) and self.plugin_admit.predicate(message, context)
 
 
-# A tool result belongs to the Task whose Step issued the syscall it reports,
-# and the payload deliberately carries no Task: a visible projection that
-# restated the owner would be a second, forgeable copy of what the recorded
-# OperationRecord already holds. It is the Task's own Step reporting what that
-# Step just did, never an arrival from outside it, so it never wakes.
 PLUGIN_TOOL_RESULT_VISIBILITY = MessageVisibility(
     audience=OperationOriginRunAudience(operation_field="operation_id"),
     admit=TOOL_RESULT_ADMIT,
@@ -456,17 +437,7 @@ def build_plugin_tool_result_presentation_registration(
     *,
     admit: MessageVisibilityCondition | None = None,
 ) -> MessagePresentationRegistration:
-    """Build one Plugin's tool-result registration, its audience unchanged.
-
-    Every registration refuses a row that only repeats what the calling code
-    holds (``TOOL_RESULT_ADMIT``). ``admit`` narrows delivery further, for the
-    rare Plugin whose own tool result duplicates a fact another Agent-visible
-    item already carries under specific payload values
-    (MBX-010: a successful
-    ``show``'s own ``observation.show`` or ``plugin.tool-file.shown`` already
-    shows the content). Both conditions must admit; a Plugin cannot opt out of
-    the shared one.
-    """
+    """Build one Plugin's tool-result registration."""
 
     visibility = (
         PLUGIN_TOOL_RESULT_VISIBILITY
@@ -510,5 +481,6 @@ __all__ = [
     "build_plugin_tool_result_presentation_registration",
     "plugin_tool_result_message_name",
     "plugin_tool_result_permission_denial_guides",
+    "repeats_what_the_code_holds",
     "request_approval_call",
 ]

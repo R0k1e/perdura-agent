@@ -1,23 +1,31 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot, builtin_registry
 from helpers.direct_tool_invoker import direct_tool_invoker
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_state
 from helpers.plugin_acquisition_context import (
     CurrentLineage,
     CurrentPermissionOperations,
 )
 from perdura.abi.context import ContextRevision
+from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.current_context import set_sandbox_ctx
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationRecord,
+    RecordedSyscallOutcome,
+    RecordedSyscallOutcomeUnknown,
+    RecordedSyscallSuccess,
     SyscallName,
     SyscallRequest,
 )
@@ -36,6 +44,10 @@ from perdura.abi.plugin.configuration import PluginConfigValueSource
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
+    IMActivationNextAction,
+    IMActivationPhase,
+    IMActivationResult,
+    IMActivationStatus,
     IMCapability,
     IMConfiguredProfileRow,
     IMDirectConversation,
@@ -50,6 +62,10 @@ from perdura.abi.plugin.gateway_profile_generation import (
     GatewayProfileFailureStage,
     GatewayProfileRuntimeFailure,
     RuntimeGenerationId,
+)
+from perdura.abi.plugin.im_activation_error import (
+    im_activation_delivery_error,
+    unconfirmed_greeting_action,
 )
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind, PluginBinding
@@ -73,7 +89,7 @@ from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.app.plugin_host.runtime_config_binding import (
     effective_context_plugin_configuration,
 )
-from perdura.kernel.actor.state import InstanceState
+from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextPluginConfiguration,
@@ -86,12 +102,14 @@ from perdura.kernel.instance.gateways import (
     GatewaySessionId,
     InstanceGatewayState,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.plugin_configuration import (
     ValidatedPluginConfig,
     validate_plugin_config_payload,
 )
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.im.execution_provider import (
     IMExecutionProvider,
 )
@@ -135,7 +153,7 @@ class _Ctx:
                 context_id=self.context_id,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="IM provider boundary",
+                instructions="IM provider boundary",
             )
         )
         self.permission_operations = CurrentPermissionOperations(
@@ -249,7 +267,7 @@ def _provider(*platforms: str) -> IMExecutionProvider:
 
 @dataclass
 class _Runtime:
-    state: InstanceState
+    state: InstanceRows
     submitted: list[Command] = field(default_factory=list)
     timeline: list[str] = field(default_factory=list)
 
@@ -331,17 +349,15 @@ class _RunOperations:
         )
     )
 
+    @property
+    def messaging(self) -> _RunOperations:
+        return self
+
     def im_session_binding(
         self, *, platform: str, name: str, chat_id: str
     ) -> IMSessionBinding:
         del platform, name, chat_id
         return self.session_binding
-
-    # The IM session each of this Task's session Channels was attached for.
-    channel_sessions: dict[str, str] = field(default_factory=dict)
-
-    def im_session_of_channel(self, channel_id: str) -> str | None:
-        return self.channel_sessions.get(channel_id)
 
     def setup_conversations(
         self, account: MessagingAccountPermissionObject
@@ -375,9 +391,10 @@ class _RunOperations:
         return self._delivery(identity) if identity in self.owned else None
 
     async def post_owned_message(
-        self, *, channel_id: str, identity: str, text: str, account
+        self, *, channel_id: str, identity: str, text: str, account, activation_id
     ) -> SentMessageDelivery:
         del channel_id
+        assert activation_id is not None
         self.greeting_texts.append(text)
         if self.fail_post:
             raise RuntimeError("the greeting could not be posted")
@@ -447,13 +464,13 @@ def test_only_im_calls_that_reach_the_provider_keep_a_wall_clock_ceiling() -> No
     ceilings = {
         registration.name: registration.ceiling for registration in _provider().ops()
     }
-    reaching = {IMOperation.ACTIVATE_FOR_CONTEXT.value, IMOperation.DISCONNECT.value}
-    assert {
-        name for name, ceiling in ceilings.items() if ceiling is SyscallCeiling.INLINE
-    } == reaching
-    assert {
-        name for name, ceiling in ceilings.items() if ceiling is SyscallCeiling.LOCAL
-    } == set(ceilings) - reaching
+    assert ceilings == {
+        IMOperation.ACTIVATE_FOR_CONTEXT.value: SyscallCeiling.EXTERNAL,
+        IMOperation.DISCONNECT.value: SyscallCeiling.EXTERNAL,
+        IMOperation.LIST_CONFIGURED.value: SyscallCeiling.LOCAL,
+        IMOperation.LIST_SESSIONS.value: SyscallCeiling.LOCAL,
+        IMOperation.ACTIVATION_CANCEL.value: SyscallCeiling.LOCAL,
+    }
 
 
 def _runtime_with_session() -> _Runtime:
@@ -476,7 +493,7 @@ def _runtime_with_session() -> _Runtime:
         connection_name="main",
     )
     return _Runtime(
-        InstanceState(
+        instance_rows(
             settings=build_empty_instance_state().settings,
             gateways=InstanceGatewayState(profiles=(profile,), sessions=(session,)),
         )
@@ -541,7 +558,7 @@ async def test_builtin_configured_profiles_use_only_adapter_configuration(
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Personal",
-                    goal="",
+                    instructions="",
                     opened_message_id=MessageId("opened"),
                     declarations=ContextDeclarations(
                         plugin_bindings=tuple(
@@ -643,7 +660,7 @@ async def test_im_list_configured_projects_canonical_runtime_failure() -> None:
         error_message="lark_oapi.ws.client code is unavailable",
     )
     runtime = _Runtime(
-        InstanceState(
+        instance_rows(
             settings=build_empty_instance_state().settings,
             gateways=InstanceGatewayState(
                 profiles=(profile,),
@@ -1068,6 +1085,98 @@ async def test_im_activation_attaches_and_posts_one_pending_greeting(
     assert run_operations.calls[0][1]["display_name"] == "Alice Chen"
 
 
+@dataclass
+class _RecordedCtx(_Ctx):
+    """What the dispatcher reads of the execution a recorded call runs in."""
+
+    settings: ExecutionSettings = field(default_factory=ExecutionSettings)
+    context_lineage: tuple[ContextId, ...] = (ContextId("context-1"),)
+    deadline: LocalDeadline = field(
+        default_factory=lambda: LocalDeadline(anyio.current_time() + 300)
+    )
+
+    async def require_permissions(
+        self, requirements, *, reason="", ownership=(), **presentation
+    ):
+        del presentation
+        await super().require_permissions(
+            requirements, reason=reason, ownership=ownership
+        )
+
+
+@dataclass
+class _SlowRunOperations(_RunOperations):
+    """An IM service that answers a greeting after `seconds`, or never."""
+
+    seconds: float = math.inf
+    committed_message_ids: tuple[MessageId, ...] = ()
+
+    def secret_replacements(self, arguments: JsonObject) -> tuple[tuple[str, str], ...]:
+        del arguments
+        return ()
+
+    def handed_out_replacements(self) -> tuple[tuple[str, str], ...]:
+        return ()
+
+    async def post_owned_message(self, **greeting) -> SentMessageDelivery:
+        await anyio.sleep(self.seconds)
+        return await super().post_owned_message(**greeting)
+
+
+async def _activate_through_the_dispatcher(
+    operations: _SlowRunOperations, settings: ExecutionSettings
+) -> RecordedSyscallOutcome:
+    request = _request("im.activate_for_context").model_copy(
+        update={
+            "arguments": {
+                "platform": "telegram",
+                "name": "main",
+                "chat_id": "chat-1",
+                "greeting": "Ready to chat.",
+            }
+        }
+    )
+    dispatcher = VFSDispatcher()
+    for registration in _provider().ops():
+        dispatcher.register_kernel_op(
+            registration, owner=(OwnerScopeKind.CONTEXT, "context-1")
+        )
+    context = _RecordedCtx(
+        request,
+        GatewaySessionUseCases(_runtime_with_session()),
+        _Operations(),
+        run_owned_operations=operations,
+        runtime_configs={"telegram": _admitted_main_profile()},
+        settings=settings,
+    )
+    return await DriverCall(dispatcher, context, operations).run(
+        request, operation_id=OperationId("op-im")
+    )
+
+
+@pytest.mark.anyio
+async def test_an_activation_waits_for_a_service_slower_than_a_second() -> None:
+    operations = _SlowRunOperations(seconds=1.3)
+
+    outcome = await _activate_through_the_dispatcher(operations, ExecutionSettings())
+
+    assert isinstance(outcome, RecordedSyscallSuccess), outcome
+    assert operations.greeting_texts == ["Ready to chat."]
+    assert len(operations.submissions) == 1
+
+
+@pytest.mark.anyio
+async def test_an_activation_the_service_never_answers_has_an_unknown_outcome() -> None:
+    """The greeting may have gone out, so the Agent reads no plain failure."""
+
+    outcome = await _activate_through_the_dispatcher(
+        _SlowRunOperations(), ExecutionSettings(operation_timeout=1.0)
+    )
+
+    assert isinstance(outcome, RecordedSyscallOutcomeUnknown), outcome
+    assert "may or may not have taken effect" in outcome.error.agent_sentence
+
+
 @pytest.mark.anyio
 async def test_im_activation_post_failure_completes_with_its_structured_error() -> None:
     """IM-ACT-002: an attached conversation cannot make a failed send succeed."""
@@ -1086,6 +1195,37 @@ async def test_im_activation_post_failure_completes_with_its_structured_error() 
     assert result["context_addressable"] is False
     assert result["verification_delivered"] is False
     assert result["verification_error_type"] == "RuntimeError"
+
+
+@pytest.mark.parametrize(
+    ("possibly_delivered", "action"),
+    [
+        (False, IMActivationNextAction.RETRY_VERIFICATION),
+        (True, IMActivationNextAction.ASK_PERSON_TO_WRITE),
+    ],
+)
+def test_an_unconfirmed_greeting_names_what_helps(
+    possibly_delivered: bool, action: IMActivationNextAction
+) -> None:
+    """A greeting that may have arrived is not sent again by a new activation."""
+
+    result = IMActivationResult(
+        status=IMActivationStatus.ATTACHED_VERIFICATION_FAILED,
+        platform="telegram",
+        name="main",
+        activation_phase=IMActivationPhase.TASK_ATTACHED,
+        next_action=unconfirmed_greeting_action(possibly_delivered),
+        context_addressable=False,
+        attached_session_id="chat-1",
+        channel_id="channel-1",
+        verification_error_type="timeout",
+        verification_error="the service did not answer",
+        verification_possibly_delivered=possibly_delivered,
+    )
+    error = im_activation_delivery_error(result)
+
+    assert error.details["next_action"] == action.value
+    assert ("Ask the person to write" in error.agent_sentence) is possibly_delivered
 
 
 @pytest.mark.anyio

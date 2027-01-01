@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "programs-and-handed-off-work-always-end"
+
+[change.source]
+kind = "agent_direction"
+summary = "A close that does not finish at its first attempt is either never tried again while nothing else commits, so the workspace stays closing, or tried hundreds of times a second for as long as its cleanup fails, each time with a new diagnostic record."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the stability work this repair belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked for the causes of two unexplained test failures and for a repair where the product is at fault. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "06f183633eed8dbe12880b24861752835f12c813" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A close that failed is finished once its cause is gone, without another change in the Instance."
+acceptance = ["On a real Host where nothing else happens, an archived workspace whose first or last closing step fails several times becomes closed.", "The attempts are apart by the delay the Host uses for everything it tries again.", "The same failure of one close is recorded once."]
+
+[change.contract.autonomy]
+allowed = ["Remove a second way to ask for the same close"]
+requires_confirmation = ["Losing any user-visible feature or anything a released store kept"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Hold a failure at each step of a close on a real Host, then let the residency try an unfinished close again after its delay and remove the request the ending lanes make."

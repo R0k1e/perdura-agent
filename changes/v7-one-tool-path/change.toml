@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-one-tool-path"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member runs every tool call of native code through the one existing executor."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "69f267deeef5bf9b443cfd92a74147e232750edb" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every tool call of native code goes through the existing dispatcher and Operation executor, and the CodeRun-only copies of download, send, card, event and work handling are deleted."
+acceptance = ["The tools native code has today behave as before, and the names in the prompt catalog equal the callable names from one definition.", "Plugin hooks, secret masking, network admission and the source comparison apply to each call."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Work that continues a request keeps the security flags of that request, and a person's message is never delayed by running code with other flags."
+acceptance = ["For each kind of continuing input, code of a read-only request cannot write a file.", "A person's question is answered while read-only background code still runs."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An approval given once is spent only by the call whose card was answered."
+acceptance = ["With two CodeRuns asking for the same target, one approval lets exactly one call proceed."]
+
+[change.contract.autonomy]
+allowed = ["Delete the CodeRun-only tool handling and extend the existing executor, admission and tool surface owners"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-002", "REQ-003"]
+action = "Prove each gap through a real Host that does or does not write a file, then carry the flags at admission."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001"]
+action = "Switch native code to the shared executor with an unchanged set of tools, then delete the copies."

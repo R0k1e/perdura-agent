@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "icon-script-passes-lint"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the static checks pass on both batches. The coordinator scheduled this correction under that approval."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "dde15639127fc6d1c67ad7bfd2924dc7c095db9c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The lint check passes on the whole repository."
+acceptance = ["ruff reports nothing for the desktop icon script, and the reason it may start npm is stated beside its entry."]
+
+[change.contract.autonomy]
+allowed = ["State the reviewed subprocess of the icon script in the lint configuration"]
+requires_confirmation = ["Changing what the icon script does"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add the reviewed entry for the icon script and run the lint check."

@@ -22,20 +22,17 @@ from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
-    ChannelPermissionObject,
-    ExecutionEnvironmentPermissionObject,
-    FilesystemPermissionObject,
-    McpServerPermissionObject,
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,
-    NetworkEndpointPermissionObject,
     ObjectPermissionRule,
+    PermissionDecider,
+    PermissionDeniedError,
     PermissionLevel,
     PermissionObject,
     PermissionRequirement,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
-    PluginBindingPermissionObject,
+    SecretBindingPermissionObject,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permission_match import (
@@ -46,13 +43,6 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import ContextId, MessageId, SecretRevision
 
-_LEAVING_OBJECTS = (
-    FilesystemPermissionObject,
-    NetworkEndpointPermissionObject,
-    PluginBindingPermissionObject,
-    ExecutionEnvironmentPermissionObject,
-)
-
 STALE_SETUP_REFUSAL = (
     "Messaging authentication evidence changed before use. "
     "Approve a fresh provider setup; a permission card cannot repair it."
@@ -62,89 +52,93 @@ STALE_SETUP_REFUSAL = (
 def is_domain_authorization(requirement: PermissionRequirement) -> bool:
     """Whether a card grant is an object rule rather than a sandbox leaving.
 
-    Filesystem, network, Plugin binding, and execution-environment objects
-    are the sandbox leaving families. They keep Always-allow authority even
-    when a card lists them. Every other concrete object is a domain grant.
+    A sandbox leaving keeps Always-allow authority even when a card lists it.
+    Every other concrete object is a domain grant.
     """
 
-    return not isinstance(requirement.object, _LEAVING_OBJECTS)
+    return requirement.object.decided_by is not PermissionDecider.SANDBOX_MODE
 
 
 def authorization_blocks(
     lineage: ContextLineage, requirement: PermissionRequirement
 ) -> tuple[AuthorizationBlock, ...]:
-    """The NONE rules that already refuse this object, with their writer.
+    """The NONE rules that refuse this object, with their writer.
 
-    Only an account, counterpart, or exact channel revocation is refused by a
-    stored NONE today. Other typed objects stay inside the sandbox, so a
-    stored rule does not start refusing them.
+    A rule that names the object refuses it. A rule for all objects refuses
+    what work reaches outside its Context, not what the Context itself runs
+    on, such as its Python environment. A sandbox leaving has no rule, nor has
+    a Context or the Agent's own running work.
     """
 
     target = requirement.object
-    if not isinstance(
-        target,
-        (
-            MessagingAccountPermissionObject,
-            MessagingCounterpartPermissionObject,
-            ChannelPermissionObject,
-            McpServerPermissionObject,
-        ),
-    ):
+    decider = target.decided_by
+    if decider in (PermissionDecider.SANDBOX_MODE, PermissionDecider.NOBODY):
         return ()
     leaf = lineage.nodes[-1]
-    blocks: list[AuthorizationBlock] = []
-    for node in lineage.nodes:
-        for rule in node.declarations.permissions.rules:
-            if not rule_applies_to_context(
-                rule, node.context_id, leaf.context_id, leaf.permission_goal_epoch
-            ):
-                continue
-            if rule.level is not PermissionLevel.NONE or not object_covers(
-                rule.object, target
-            ):
-                continue
-            if isinstance(target, ChannelPermissionObject) and not isinstance(
-                rule.object, ChannelPermissionObject
-            ):
-                continue
-            if isinstance(target, McpServerPermissionObject) and not isinstance(
-                rule.object, McpServerPermissionObject
-            ):
-                continue
-            if isinstance(
-                target,
-                (
-                    MessagingAccountPermissionObject,
-                    MessagingCounterpartPermissionObject,
-                ),
-            ) and not _exact_or_blanket(rule.object, target):
-                continue
-            blocks.append(
-                AuthorizationBlock(
-                    rule_id=rule.id,
-                    writer_context_id=node.context_id,
-                    writer_revision=node.revision,
-                    object=rule.object,
-                    level=rule.level,
-                    lifetime=rule.lifetime,
-                    goal_epoch=rule.goal_epoch,
-                    broader=_rule_is_broader(rule.object, target, node, leaf),
-                    requesting_context_id=leaf.context_id,
-                )
-            )
-    return tuple(blocks)
+    return tuple(
+        AuthorizationBlock(
+            rule_id=rule.id,
+            writer_context_id=node.context_id,
+            writer_revision=node.revision,
+            object=rule.object,
+            level=rule.level,
+            lifetime=rule.lifetime,
+            goal_epoch=rule.goal_epoch,
+            broader=_rule_is_broader(rule.object, target, node, leaf),
+            requesting_context_id=leaf.context_id,
+        )
+        for node in lineage.nodes
+        for rule in node.declarations.permissions.rules
+        if rule.level is PermissionLevel.NONE
+        and rule_applies_to_context(
+            rule, node.context_id, leaf.context_id, leaf.permission_goal_epoch
+        )
+        and object_covers(rule.object, target)
+        and not (
+            decider is PermissionDecider.NAMING_RULE
+            and isinstance(rule.object, AllPermissionObjects)
+        )
+    )
 
 
-def _exact_or_blanket(rule_object: PermissionObject, target: PermissionObject) -> bool:
-    """A channel-style exact NONE, or a blanket, but not an unrelated object.
+def prohibition_sentence(
+    blocks: tuple[AuthorizationBlock, ...], target: PermissionObject
+) -> str:
+    """What a stored NONE refused, one rule that did and who can change it."""
 
-    Messaging uses the same cover test as ``messaging_object_allows``: an
-    all-objects NONE is a blanket denial. Another concrete object is not.
+    block = min(blocks, key=lambda item: item.rule_id)
+    named = target.kind.value.replace("_", " ")
+    if isinstance(target, SecretBindingPermissionObject):
+        named = f"{named} {target.name!r}"
+    scope = (
+        "all objects" if isinstance(block.object, AllPermissionObjects) else "this one"
+    )
+    return (
+        f"A stored permission rule forbids this {named}. Rule {block.rule_id} for "
+        f"{scope} is in the permissions of Context {block.writer_context_id}; "
+        "only a person can change it there."
+    )
+
+
+def require_not_forbidden(
+    lineage: ContextLineage, *targets: PermissionObject, by_name: bool = False
+) -> None:
+    """Refuse a use that no call asks for when a stored NONE forbids it.
+
+    ``by_name`` leaves out a rule for all objects.
     """
 
-    if isinstance(rule_object, AllPermissionObjects):
-        return True
-    return object_covers(rule_object, target)
+    for target in targets:
+        requirement = PermissionRequirement(object=target, level=PermissionLevel.READ)
+        blocks = tuple(
+            block
+            for block in authorization_blocks(lineage, requirement)
+            if not (by_name and isinstance(block.object, AllPermissionObjects))
+        )
+        if blocks:
+            raise PermissionDeniedError(
+                (requirement,), refusal=prohibition_sentence(blocks, target)
+            )
 
 
 def _rule_is_broader(

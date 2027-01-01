@@ -41,8 +41,11 @@ class _ReadyLogin:
     async def refresh(self) -> RemoteLoginState:
         return self.state()
 
-    async def start_login(self) -> RemoteLoginState:
+    async def start_login(self, *, open_on_ready: bool = False) -> RemoteLoginState:
         return self.state()
+
+    async def withdraw_open_wish(self) -> None:
+        return None
 
 
 @dataclass
@@ -291,6 +294,3 @@ async def test_dashboard_names_8443_occupant_and_refuses_takeover() -> None:
         )
         assert refused.unwrap().phase is DashboardRemoteAccessPhase.CONFLICT
         assert refused.unwrap().reason == access.reason
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

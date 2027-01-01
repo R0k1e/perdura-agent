@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "both-batches-in-one-tree"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the consolidation plan. The coordinator scheduled this step under that approval: the work admitted to the main batch comes into the core batch before the switch."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "b3077220f66d1c591f11afe37a3d3dac3a27e76a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The core batch holds what the main batch delivers, and each file both changed keeps the meaning of both changes."
+acceptance = ["Nothing in the product uses a name that either side deleted.", "Types, lint, import contracts and preparation pass on the result.", "A test that either side added or changed is kept unless its subject is gone, and each such removal is named."]
+
+[change.contract.autonomy]
+allowed = ["Resolve conflicts by the meaning of both sides", "Correct callers of names that one side deleted"]
+requires_confirmation = ["Losing any user-visible feature", "Admitting the result into the core batch"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Synchronize the member with the core batch and then with the main batch, resolve the files both sides changed, and check the result for uses of deleted names."

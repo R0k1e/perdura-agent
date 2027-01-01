@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
+from helpers.instance_rows import views
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
@@ -12,7 +14,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
@@ -29,10 +30,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningIntent:
@@ -43,7 +41,7 @@ def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningI
         source_context_id=parent_id,
         operation_id=OperationId(f"create:{context_id}"),
         title="Recoverable Context",
-        goal="Keep committed owner facts through a host restart",
+        instructions="Keep committed owner facts through a host restart",
         initial_declarations=ContextDeclarations(),
         initial_responsible=responsible_descriptor(context_id),
         parent_endpoint=responsible_descriptor(parent_id),
@@ -53,9 +51,7 @@ def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningI
 def _settings_command(
     opened, context_id: ContextId, command_id: str, model_id: str
 ) -> Command:
-    state = opened.contexts.resident_state(context_id)
-    if state is None:
-        raise ContextRuntimeUnavailableError(context_id)
+    state = opened.contexts.now_at_once(context_id)
     command_identity = CommandId(command_id)
     return Command(
         command_id=command_identity,
@@ -86,7 +82,7 @@ async def test_context_provisioning_and_opened_fact_survive_recovery(
             raise ValueError("The actual Instance must have its personal Context")
         intent = _intent(owner, parent)
         ready = await first.provisioning.create(intent)
-        state = await first.contexts.snapshot(owner)
+        state = await view_context(first.contexts, owner)
         instance_state = first.instance.state
 
         assert ready.intent == intent
@@ -95,10 +91,9 @@ async def test_context_provisioning_and_opened_fact_survive_recovery(
         assert await first.provisioning.create(intent) == ready
 
     async with native_external_runs(tmp_path, recover=True) as restarted:
-        assert restarted.instance.state == instance_state
+        assert views(restarted.instance.state) == views(instance_state)
         assert await restarted.provisioning.create(intent) == ready
-        assert await restarted.contexts.snapshot(owner) == state
-        assert (await restarted.contexts.snapshot(owner)).runs == ()
+        assert await view_context(restarted.contexts, owner) == state
 
 
 @pytest.mark.anyio
@@ -121,7 +116,7 @@ async def test_context_settings_retry_and_recovery_keep_one_canonical_receipt(
             )
             == receipt
         )
-        committed = await first.contexts.snapshot(owner)
+        committed = await view_context(first.contexts, owner)
 
     async with native_external_runs(tmp_path, recover=True) as restarted:
         assert (
@@ -130,7 +125,7 @@ async def test_context_settings_retry_and_recovery_keep_one_canonical_receipt(
             )
             == receipt
         )
-        recovered = await restarted.contexts.snapshot(owner)
+        recovered = await view_context(restarted.contexts, owner)
         assert recovered == committed
         assert recovered.record.declarations.settings.default_model_id == (
             "stable-model"
@@ -147,8 +142,7 @@ async def test_context_creation_without_a_model_is_refused_before_owner_creation
             "/api/v1/contexts",
             headers={"Idempotency-Key": "context-without-model"},
             json={
-                "goal": "A Context needs an effective model",
-                "args": {},
+                "instructions": "A Context needs an effective model",
                 "spec": {
                     "mcp_servers": [],
                     "sandbox": "workspace-write",
@@ -161,4 +155,3 @@ async def test_context_creation_without_a_model_is_refused_before_owner_creation
         personal_context_id = before.contexts.personal_context_id
         if personal_context_id is None:
             raise ValueError("The actual Instance must have its personal Context")
-        assert (await opened.contexts.snapshot(personal_context_id)).runs == ()

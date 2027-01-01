@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import Annotated
 
 from perdura.contracts.dashboard.instance_diagnostics import (
     DashboardRuntimeAccountUsageView,
     DashboardRuntimeDiagnosticsView,
 )
 from perdura.contracts.update_surface import ProductSurfaceKind
-from pydantic import BaseModel, ConfigDict, Field
+from perdura.primitive.text_redaction import sanitize_diagnostic_text
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 
 class DashboardRemoteAccessAction(StrEnum):
@@ -58,6 +60,7 @@ class RemoteAccessReasonKind(StrEnum):
     FUNNEL_COMMAND_FAILED = "funnel-command-failed"
     FUNNEL_ORIGIN_NOT_READY = "funnel-origin-not-ready"
     FUNNEL_ORIGIN_TIMEOUT = "funnel-origin-timeout"
+    FUNNEL_CLOSING_UNCONFIRMED = "funnel-closing-unconfirmed"
 
 
 class RemoteAccessReason(BaseModel):
@@ -65,13 +68,13 @@ class RemoteAccessReason(BaseModel):
 
     ``kind`` is the enumerable conclusion every surface renders in its own
     language. ``detail`` is machine-produced evidence, so it is carried and
-    displayed exactly as the external tool emitted it.
+    displayed as the external tool emitted it, but for the credentials in it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: RemoteAccessReasonKind
-    detail: str | None = None
+    detail: Annotated[str, AfterValidator(sanitize_diagnostic_text)] | None = None
 
 
 class RemoteAccessDiagnostic(BaseModel):
@@ -96,6 +99,7 @@ _REMOTE_ACCESS_GUIDES: Mapping[RemoteAccessReasonKind, tuple[str, ...]] = {
     RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED: (),
     RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY: (),
     RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT: (),
+    RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED: (),
 }
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from helpers.result_gist import result_gist
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.handle import BaseHandle
@@ -115,11 +116,13 @@ def test_a_handle_that_keeps_a_protocol_default_states_its_form(
             protocols=(declared,),
         )
 
-    with pytest.raises(ValueError, match=r"get|observe|history"):
+    with pytest.raises(ValueError, match=r"__await__|observe|history"):
         spec(protocol)
 
     declared = spec(protocol.model_copy(update={"gist": ToolGist.DIGEST}))
-    assert {method.gist for method in declared.methods if method.name != "state"} == {
+    reader = declared.result_reader()
+    methods = (*declared.methods, *(() if reader is None else (reader,)))
+    assert {method.gist for method in methods if method.name != "state"} == {
         ToolGist.DIGEST
     }
 
@@ -164,5 +167,5 @@ def test_a_result_handle_whose_get_is_a_digest_supplies_that_digest() -> None:
 
     assert builtin_handle(_Digested) is _Digested
     large = "x" * 500
-    assert _Digested.result_gist(large) == {"chars": 500}
-    assert _Digested.result_gist("abcd") == "abcd", "a small result is its own gist"
+    assert result_gist(_Digested, large) == {"chars": 500}
+    assert result_gist(_Digested, "abcd") == "abcd", "a small result is its own gist"

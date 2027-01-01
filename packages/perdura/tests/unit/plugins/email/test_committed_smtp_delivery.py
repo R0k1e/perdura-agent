@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime
+from functools import partial
 from hashlib import sha256
 from time import time
 from uuid import UUID
@@ -9,18 +10,20 @@ from uuid import UUID
 import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.communication_state import (
-    merge_communication_states,
-    operator_channel_state,
-)
 from helpers.config_service import build_test_config_service
-from helpers.context_definitions import context_message_registry, no_effective_skills
-from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _call, _harness
+from helpers.context_view import ContextView
+from helpers.conversation_rows import (
+    agent_endpoint,
+    channel_rows,
+    endpoint_row,
+)
 from helpers.network_egress import configured_transport_egress
+from helpers.outbound_sends import no_secrets
 from helpers.scripted_mail_servers import ScriptedSMTPServer
+from helpers.waiting_secret_store import store_needs_the_admission
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, DeliveryPolicy
 from perdura.abi.plugin.email import (
     EmailAddress,
@@ -39,7 +42,11 @@ from perdura.abi.plugin.email_credentials import (
     prepare_email_credentials,
     resolve_email_credential,
 )
-from perdura.abi.plugin.endpoint import email_endpoint_id
+from perdura.abi.plugin.endpoint import (
+    context_endpoint_id,
+    dashboard_endpoint_id,
+    email_endpoint_id,
+)
 from perdura.abi.plugin.gateway import (
     IMSetupSessionStartRequest,
     IngressQueueConfig,
@@ -66,20 +73,20 @@ from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.app.context_secret_writes import ContextSecretWriter
 from perdura.app.context_settings_use_cases import (
     ContextSecretDecisionRequest,
     ContextSettingsUseCases,
 )
 from perdura.app.context_transport_preparation import ContextTransportPreparation
-from perdura.app.delivery_executor import DurableDeliveryExecutor
 from perdura.app.email_delivery_use_cases import EmailDeliveryUseCases
 from perdura.app.email_refresh_grants import EmailRefreshGrants
 from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
-from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
+from perdura.app.provider_request import SendAttempt
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
@@ -90,15 +97,18 @@ from perdura.contracts.dashboard.context_plugins import (
     ContextPluginBindingRequest,
     ContextPluginConfigPatchRequest,
 )
+from perdura.infra.runtime.effects.running import EffectRow
 from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailAdapterFactory,
     StandardEmailOperationPort,
 )
+from perdura.infra.runtime.outbound_sends import OutboundSends
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
     RegisterEndpoint,
@@ -106,7 +116,7 @@ from perdura.kernel.communication.endpoint_commands import (
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -116,31 +126,20 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     EmailEndpointDescriptor,
     EndpointKind,
-    MessageContentKind,
-    TextMessageContent,
+    ImEndpointDescriptor,
 )
-from perdura.kernel.communication.queries import context_operator_channel
-from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.authorization import STALE_SETUP_REFUSAL
-from perdura.kernel.context.definitions import context_command_definitions
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.resolution import resolve_context
-from perdura.kernel.delivery.commands import START_ATTEMPT, StartDeliveryAttempt
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED
-from perdura.kernel.delivery.models import DeliveryAbandonReason, DeliveryPhase
-from perdura.kernel.delivery.transform import project_delivery_failure
-from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.delivery.notices import notice_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
     canonical_resource_locator,
 )
-from perdura.kernel.run.models import RunInvocation
 from perdura.plugins.builtin.email.adapter import StandardEmailAdapter
 from perdura.plugins.builtin.email.microsoft_oauth import (
     MicrosoftMailConfig,
@@ -157,11 +156,10 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    OperationId,
     PluginName,
     PluginVersion,
     ResourceId,
-    RunId,
+    RuntimeComponentId,
 )
 from pydantic import SecretStr
 from returns.result import Success
@@ -267,7 +265,9 @@ async def configured_email(
         plugin_registry=registry,
     )
     operator = ContextSettingsUseCases(
-        host, config, settings=SettingsUseCases(backend, config)
+        host,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     message = EmailOutboundMessage(
         subject="Frozen status",
@@ -313,20 +313,7 @@ async def configured_email(
     route = EmailDeliveryRoute(
         owner=account.owner,
         name="main",
-        execution=EmailExecutionOwner(context_id=owner, run_id=RunId("smtp-run")),
-    )
-    lineage = await host.queries.lineage(owner)
-    host.states[owner] = admit_run(
-        host.states[owner],
-        RunInvocation(
-            context_id=owner,
-            run_id=route.execution.run_id,
-            operation_id=OperationId("smtp-admission"),
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(host.states[owner]),
-        system_recovery_ceiling=3,
+        execution=EmailExecutionOwner(context_id=owner, run_id=None),
     )
 
     async def configuration(actual_route):
@@ -338,6 +325,9 @@ async def configured_email(
             configuration=current,
             registry=host.queries.runtime_for(current).registry,
             secret_backend=backend,
+            lineage=partial(
+                host.queries.resident_lineage, actual_route.execution.context_id
+            ),
         )
         return EmailOperationContext(
             config=projected, owner=actual_route.owner, execution=actual_route.execution
@@ -358,16 +348,20 @@ async def configured_email(
     return host, operator, port, authority, route, selection, message
 
 
+def view(host, context_id):
+    """Every row of one Context as it stands."""
+
+    return host.contexts.at(context_id).ask(ContextView.of)
+
+
 class HostDeliveryRuntime:
+    """The rows and Commands of the fixture Host, as the send loop reaches them."""
+
     def __init__(self, host):
         self.host = host
-        self.files = {}
 
-    async def current(self, context_id):
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id):
-        return self.host.states[context_id]
+    async def read(self, context_id, question):
+        return await self.host.contexts.read(context_id, question)
 
     def new_deadline(self):
         return actor_test_deadline()
@@ -379,30 +373,51 @@ class HostDeliveryRuntime:
         async with self.host.coordinator.hold():
             return await self.host.commit(context_id, command)
 
+    async def submit_if_operation_pending(
+        self, context_id, operation_id, command, *, deadline
+    ):
+        if view(self.host, context_id).operation(operation_id).outcome is not None:
+            return None
+        return await self.submit(context_id, command, deadline=deadline)
+
+
+class ResourceBytes:
+    def __init__(self):
+        self.files = {}
+
     async def read(self, context_id, record):
         return self.files[(context_id, record.resource_id)]
 
 
 async def queue_email(host, route, selection, message, policy, *, attachments=()):
-    definitions = context_command_definitions(
-        StepExecutionConfig(runtime_operation_timeout_seconds=5),
-        message_definitions=context_message_registry(),
-        skill_is_effective=no_effective_skills,
-        delivery_policies=lambda provider, *, state, target: policy,
-    )
-    host.definitions = {str(definition.name): definition for definition in definitions}
     owner = route.execution.context_id
-    state = host.states[owner]
-    host.states[owner] = state.model_copy(
-        update={
-            "communication": merge_communication_states(
-                state.communication, operator_channel_state(str(owner))
+    channel = operator_channel_id(owner)
+    person = dashboard_endpoint_id(owner)
+    agent = agent_endpoint(owner)
+
+    def opening(tx):
+        tx.put(endpoint_row(agent))
+        tx.put(
+            endpoint_row(
+                CommunicationEndpoint(
+                    endpoint_id=person,
+                    descriptor=ImEndpointDescriptor(
+                        kind=EndpointKind.IM,
+                        platform="dashboard",
+                        connection="default",
+                        session=str(owner),
+                        name="Person",
+                        owner_context_id=owner,
+                        profile_id=None,
+                        profile_owner=None,
+                    ),
+                )
             )
-        }
-    )
-    channel = context_operator_channel(host.states[owner].communication, owner)
-    if channel is None:
-        raise AssertionError("Email delivery requires the canonical operator Channel")
+        )
+        for row in channel_rows(channel, agent.endpoint_id, person):
+            tx.put(row)
+
+    host.contexts.at(owner).write(opening)
     async with host.coordinator.hold():
         for index, address in enumerate(
             (
@@ -434,7 +449,7 @@ async def queue_email(host, route, selection, message, policy, *, attachments=()
                     command_id=CommandId(f"smtp-member-{index}"),
                     name=ADD_MEMBER,
                     data=AddChannelMember(
-                        channel_id=channel.definition.channel_id,
+                        channel_id=channel,
                         endpoint_id=endpoint,
                         message_id=MessageId(f"smtp-member-{index}"),
                         occurred_at=OccurredAt(3),
@@ -446,19 +461,13 @@ async def queue_email(host, route, selection, message, policy, *, attachments=()
             Command(
                 command_id=CommandId("smtp-queue"),
                 name=POST_MESSAGE,
-                data=PostCommunicationMessage(
-                    channel_id=channel.definition.channel_id,
-                    sender_endpoint_id=host.states[owner]
-                    .run(route.execution.run_id)
-                    .responsible_endpoint_id,
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text=message.text
-                    ),
+                data=new_post(
+                    MessageId("smtp-queued-message"),
+                    channel_id=channel,
+                    sender=context_endpoint_id(owner),
+                    says=message.text,
+                    at=OccurredAt(4),
                     attachments=attachments,
-                    message_id=MessageId("smtp-queued-message"),
-                    occurred_at=OccurredAt(4),
-                    reply_to=None,
-                    origin=None,
                     delivery_targets=(
                         DirectDeliveryTarget(
                             endpoint_id=email_endpoint_id(
@@ -488,11 +497,23 @@ async def queue_email(host, route, selection, message, policy, *, attachments=()
                 ),
             ),
         )
-    return next(
+    (queued,) = (
         item
-        for item in host.states[owner].delivery.deliveries
+        for item in view(host, owner).sends
         if item.message_id == MessageId("smtp-queued-message")
     )
+    return queued
+
+
+def sent_as(host, owner, queued):
+    """The same send, as the Context holds it now."""
+
+    (sent,) = (
+        item
+        for item in view(host, owner).sends
+        if item.operation.operation_id == queued.operation.operation_id
+    )
+    return sent
 
 
 @pytest.mark.anyio
@@ -500,7 +521,9 @@ async def queue_email(host, route, selection, message, policy, *, attachments=()
     "change",
     ["renewed", "sign_in_record_changed", "signed_in_again", "signed_out", "revoked"],
 )
-async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, change):
+async def test_retained_email_authority_follows_the_microsoft_sign_in(
+    tmp_path, monkeypatch, change
+):
     def sign_in_record(generation: int) -> str:
         return MicrosoftSignInRecord(
             account="test-account",
@@ -574,7 +597,7 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
             message,
             DeliveryPolicy(timeout_seconds=5, max_attempts=1, backoff_seconds=()),
         )
-        target = queued.provider_target
+        target = queued.delivery.provider_target
         assert isinstance(target, EmailDeliveryTarget)
         original = await authority.materialize(
             route=route,
@@ -606,10 +629,7 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
             )
 
         class ContextWrites:
-            async def current(self, context_id):
-                return (await self.snapshot(context_id)).current_view()
-
-            async def snapshot(self, context_id):
+            async def now(self, context_id):
                 return host.states[context_id]
 
             async def submit_held(self, context_id, command, *, deadline):
@@ -624,9 +644,16 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
             coordinator=host.coordinator,
             instance=host,
             contexts=context_writes,
-            writer=context_writes,
+            writer=ContextSecretWriter(
+                instance=host,
+                contexts=context_writes,
+                commands=context_writes,
+                settings=settings,
+                component=RuntimeComponentId("email"),
+            ),
             settings=settings,
             backend=backend,
+            configurations=host.queries,
         ).select(
             target.account,
             credentials,
@@ -655,7 +682,9 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
         )
         try:
             if change == "renewed":
+                taken = store_needs_the_admission(monkeypatch, host.coordinator)
                 await source.access(MicrosoftMailResource.OUTLOOK)
+                assert {"get", "set", "delete"} <= set(taken)
                 assert await grant.load() == "fixture-rotated-grant"
                 assert verified_revisions() == verified
                 await authorize_retained()
@@ -702,7 +731,7 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
             await port.aclose()
 
 
-def register_report_attachment(runtime, owner, content):
+def register_report_attachment(host, files, owner, content):
     resource_id = ResourceId("smtp-report")
     digest = ResourceDigest(sha256(content).hexdigest())
     resource = ResourceRecord(
@@ -712,13 +741,8 @@ def register_report_attachment(runtime, owner, content):
         media_type=MediaType("text/plain"),
         locator=canonical_resource_locator(digest),
     )
-    state = runtime.host.states[owner]
-    runtime.host.states[owner] = state.model_copy(
-        update={
-            "resources": state.resources.model_copy(update={"records": (resource,)})
-        }
-    )
-    runtime.files[(owner, resource_id)] = content
+    host.contexts.at(owner).write(lambda tx: tx.put(resource))
+    files.files[(owner, resource_id)] = content
     return ResourceAttachment(resource_id=resource_id, name="report.txt")
 
 
@@ -733,13 +757,14 @@ async def test_committed_smtp_delivery_sends_attachment_and_records_receipt(
         policy = DeliveryPolicy(timeout_seconds=5, max_attempts=1, backoff_seconds=())
         runtime = HostDeliveryRuntime(host)
         original = b"Original frozen report"
+        files = ResourceBytes()
         attachment = register_report_attachment(
-            runtime, route.execution.context_id, original
+            host, files, route.execution.context_id, original
         )
         queued = await queue_email(
             host, route, selection, message, policy, attachments=(attachment,)
         )
-        assert queued.phase is DeliveryPhase.PENDING
+        assert queued.progress == "pending"
         transport = ContextTransportPreparation(
             instance_state=lambda: host.state,
             instance_policies=lambda provider: policy,
@@ -748,21 +773,17 @@ async def test_committed_smtp_delivery_sends_attachment_and_records_receipt(
             coordinator=host.coordinator,
         )
 
-        async def no_secret_content(state, run_id):
-            raise AssertionError("The frozen message body carries no secret references")
-
         providers = ProductionProviderDeliveryPortResolver(
             im=None, email=port, gateway_specs=()
         )
-        executor = DurableDeliveryExecutor(
+        outbound = OutboundSends(
             runtime=runtime,
             providers=providers,
-            resources=runtime,
-            delivery_policies=lambda provider, *, state, target: policy,
-            prepare_delivery=transport.prepare,
-            secret_resolvers=no_secret_content,
+            resources=files,
+            transports=transport,
+            secret_resolvers=no_secrets,
         )
-        active = asyncio.create_task(executor.catch_up(route.execution.context_id))
+        active = asyncio.create_task(outbound.reconcile(route.execution.context_id))
         try:
             await smtp.until(
                 lambda: smtp.data_exchanges_begun == 1, what="SMTP DATA admission"
@@ -790,11 +811,9 @@ async def test_committed_smtp_delivery_sends_attachment_and_records_receipt(
         finally:
             smtp.release_data()
         await active
-        delivered = host.states[route.execution.context_id].delivery.require(
-            queued.delivery_id
-        )
-        assert delivered.phase is DeliveryPhase.SUCCEEDED
-        assert delivered.completed_attempts == 1
+        delivered = sent_as(host, route.execution.context_id, queued)
+        assert delivered.delivered
+        assert delivered.delivery.attempts == 1
         assert delivered.message_id == queued.message_id
         sent = smtp.accepted_messages[0]
         assert sent.recipients == (
@@ -802,7 +821,7 @@ async def test_committed_smtp_delivery_sends_attachment_and_records_receipt(
             "cc@example.test",
             "bcc@example.test",
         )
-        assert delivered.provider_receipt.receipt_id == str(sent.parsed["Message-Id"])
+        assert delivered.receipt.receipt_id == str(sent.parsed["Message-Id"])
         assert sent.subject == message.subject
         assert message.text in sent.raw.decode()
         assert sent.parsed["Bcc"] is None
@@ -811,7 +830,7 @@ async def test_committed_smtp_delivery_sends_attachment_and_records_receipt(
         )
         assert file.get_filename() == "report.txt"
         assert file.get_payload(decode=True) == original
-        await executor.catch_up(route.execution.context_id)
+        await outbound.reconcile(route.execution.context_id)
         assert len(smtp.accepted_messages) == 1
         await smtp.until(
             lambda: smtp.open_connections == 0, what="SMTP connection cleanup"
@@ -858,44 +877,34 @@ async def test_smtp_refusal_controls_delivery_retry_and_agent_notice(
             coordinator=host.coordinator,
         )
 
-        async def no_secret_content(state, run_id):
-            raise AssertionError("This queued body has no secret substitutions")
-
-        executor = DurableDeliveryExecutor(
+        outbound = OutboundSends(
             runtime=runtime,
             providers=ProductionProviderDeliveryPortResolver(
                 im=None, email=port, gateway_specs=()
             ),
-            resources=runtime,
-            delivery_policies=lambda provider, *, state, target: policy,
-            prepare_delivery=transport.prepare,
-            secret_resolvers=no_secret_content,
+            resources=ResourceBytes(),
+            transports=transport,
+            secret_resolvers=no_secrets,
         )
         try:
             queued = await queue_email(host, route, selection, message, policy)
-            await executor.catch_up(owner)
-            delivery = host.states[owner].delivery.require(queued.delivery_id)
-            assert delivery.completed_attempts == 1
-            assert delivery.last_error is not None
-            assert delivery.last_error.category is category
-            assert delivery.last_error.possibly_delivered is False
+            await outbound.reconcile(owner)
+            delivery = sent_as(host, owner, queued)
+            assert delivery.delivery.attempts == 1
+            assert delivery.error is not None
+            assert delivery.error.category is category
+            assert delivery.error.possibly_delivered is False
             assert not smtp.accepted_messages
             if category is DeliveryErrorCategory.TRANSPORT_UNAVAILABLE:
-                assert delivery.phase is DeliveryPhase.RETRY_WAIT
-                assert delivery.abandon_reason is None
+                assert delivery.progress == "retry_wait"
                 return
-            assert delivery.phase is DeliveryPhase.ABANDONED
-            assert delivery.abandon_reason is DeliveryAbandonReason.TERMINAL_FAILURE
-            (abandoned,) = (
-                fact
-                for _, _, fact in host.committed_messages.values()
-                if fact.meta.name == DELIVERY_ABANDONED
-            )
-            notice = project_delivery_failure(abandoned, AgentViewContext())
-            assert reply in notice.data["error_detail"]
-            assert notice.data["outcome_note"] is None
-            await executor.catch_up(owner)
-            assert host.states[owner].delivery.require(queued.delivery_id) == delivery
+            assert delivery.operation.outcome is OperationOutcome.FAILED
+            _, notice = notice_of(delivery, None)
+            assert isinstance(notice, dict)
+            assert reply in str(notice["error_detail"])
+            assert notice["outcome_note"] is None
+            await outbound.reconcile(owner)
+            assert sent_as(host, owner, queued) == delivery
         finally:
             await port.aclose()
 
@@ -1004,15 +1013,16 @@ async def test_committed_smtp_owned_credentials_still_obey_secret_none(tmp_path)
             ),
         )
         assert isinstance(result, Success), result
-        await port.send_delivery(
-            route=route,
-            account=selection.account,
-            credential_selection=selection.secret_selection,
-            message=message,
-            attachments=(),
-        )
-        assert smtp.accepted_connections == 1
-        assert len(smtp.accepted_messages) == 1
+        with pytest.raises(PermissionDeniedError):
+            await port.send_delivery(
+                route=route,
+                account=selection.account,
+                credential_selection=selection.secret_selection,
+                message=message,
+                attachments=(),
+            )
+        assert smtp.accepted_connections == 0
+        assert smtp.accepted_messages == ()
         await port.aclose()
 
 
@@ -1048,7 +1058,7 @@ async def test_committed_smtp_owned_credentials_do_not_authorize_another_recipie
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("blocker", [None, "secret", "recipient"])
-async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_current_none(
+async def test_the_same_queued_smtp_effect_survives_revised_instructions_but_obeys_current_none(
     tmp_path, monkeypatch, blocker
 ):
     with ScriptedSMTPServer() as smtp:
@@ -1073,7 +1083,7 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
         policy = DeliveryPolicy(timeout_seconds=5, max_attempts=1, backoff_seconds=())
         queued = await queue_email(host, route, selection, message, policy)
         before = host.states[owner]
-        assert queued.phase is DeliveryPhase.PENDING
+        assert queued.progress == "pending"
         assert all(
             rule.lifetime is PermissionRuleLifetime.TASK
             for rule in before.record.declarations.permissions.rules
@@ -1088,25 +1098,25 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
                     data=ChangeContextMetadata(
                         context_id=owner,
                         expected_revision=before.record.revision,
-                        goal="The next independent goal",
+                        instructions="The next independent goal",
                         message_id=MessageId("smtp-next-goal"),
                         occurred_at=OccurredAt(8),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=before.run(
-                                route.execution.run_id
-                            ).responsible_endpoint_id,
+                            endpoint_id=context_endpoint_id(owner),
                         ),
                     ),
                 ),
             )
-        expired = host.states[owner]
+        revised = host.states[owner]
         assert (
-            expired.record.permission_goal_epoch
-            == before.record.permission_goal_epoch + 1
+            revised.record.permission_goal_epoch == before.record.permission_goal_epoch
         )
-        assert expired.record.declarations.permissions.rules == ()
-        assert expired.delivery.require(queued.delivery_id) == queued
+        assert (
+            revised.record.declarations.permissions
+            == before.record.declarations.permissions
+        )
+        assert sent_as(host, owner, queued) == queued
         if blocker is not None:
             target = (
                 secret_binding_object(
@@ -1122,10 +1132,10 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
                 )
             )
             result = await operator.patch_permissions(
-                _call("smtp-expired-none"),
+                _call("smtp-revised-none"),
                 owner,
                 ContextPermissionsPatchRequest(
-                    expected_revision=expired.record.revision,
+                    expected_revision=revised.record.revision,
                     permissions=PermissionRulesDraft(
                         rules=(
                             ObjectPermissionRuleDraft(
@@ -1156,35 +1166,31 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
             coordinator=host.coordinator,
         )
 
-        async def no_secret_content(state, run_id):
-            raise AssertionError("This queued body has no secret substitutions")
-
-        executor = DurableDeliveryExecutor(
+        outbound = OutboundSends(
             runtime=runtime,
             providers=ProductionProviderDeliveryPortResolver(
                 im=None, email=port, gateway_specs=()
             ),
-            resources=runtime,
-            delivery_policies=lambda provider, *, state, target: policy,
-            prepare_delivery=transport.prepare,
-            secret_resolvers=no_secret_content,
+            resources=ResourceBytes(),
+            transports=transport,
+            secret_resolvers=no_secrets,
         )
         try:
-            await executor.catch_up(owner)
-            delivered = host.states[owner].delivery.require(queued.delivery_id)
+            await outbound.reconcile(owner)
+            delivered = sent_as(host, owner, queued)
             assert delivered.message_id == queued.message_id
-            assert delivered.provider_target == queued.provider_target
-            assert delivered.completed_attempts == 1
-            if blocker == "recipient":
-                assert delivered.phase is DeliveryPhase.ABANDONED, delivered
-                assert delivered.last_error is not None
-                assert "PermissionDeniedError" in delivered.last_error.detail
+            assert delivered.delivery.provider_target == queued.delivery.provider_target
+            assert delivered.delivery.attempts == 1
+            if blocker is not None:
+                assert delivered.progress == "abandoned", delivered
+                assert delivered.error is not None
+                assert "PermissionDeniedError" in delivered.error.detail
                 assert reads == []
                 assert smtp.accepted_connections == 0
                 assert smtp.data_exchanges_begun == 0
                 assert smtp.accepted_messages == ()
             else:
-                assert delivered.phase is DeliveryPhase.SUCCEEDED, delivered
+                assert delivered.delivered, delivered
                 assert reads
                 assert len(smtp.accepted_messages) == 1
                 assert smtp.accepted_messages[0].recipients == tuple(
@@ -1192,10 +1198,10 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
                     for address in (*message.to, *message.cc, *message.bcc)
                 )
                 assert smtp.accepted_messages[0].subject == message.subject
-                assert delivered.provider_receipt is not None
-            await executor.catch_up(owner)
-            assert host.states[owner].delivery.require(queued.delivery_id) == delivered
-            assert len(smtp.accepted_messages) == (0 if blocker == "recipient" else 1)
+                assert delivered.receipt is not None
+            await outbound.reconcile(owner)
+            assert sent_as(host, owner, queued) == delivered
+            assert len(smtp.accepted_messages) == (0 if blocker is not None else 1)
         finally:
             await port.aclose()
 
@@ -1215,30 +1221,24 @@ async def test_smtp_native_provenance_requires_the_exact_active_record(
         queued = await queue_email(host, route, selection, message, policy)
         owner = route.execution.context_id
         if altered != "pending":
-            async with host.coordinator.hold():
-                await host.commit(
-                    owner,
-                    Command(
-                        command_id=CommandId("smtp-provenance-attempt"),
-                        name=START_ATTEMPT,
-                        data=StartDeliveryAttempt(
-                            delivery_id=queued.delivery_id,
-                            attempt=AttemptOrdinal(1),
-                            message_id=MessageId("smtp-provenance-attempt"),
-                            occurred_at=OccurredAt(8),
-                        ),
-                    ),
-                )
-        reference = NativeDeliveryReference(
+            contexts = HostDeliveryRuntime(host)
+            await EffectRow(
+                contexts,
+                owner,
+                queued.operation.operation_id,
+                request=None,
+                clock=contexts.command_time,
+            ).start(None)
+        reference = SendAttempt(
             context_id=owner,
-            delivery_id=queued.delivery_id,
+            operation_id=queued.operation.operation_id,
             message_id=queued.message_id,
-            attempt=AttemptOrdinal(1),
-            endpoint_id=queued.endpoint_id,
-            provider_target=queued.provider_target,
+            attempt=1,
+            endpoint_id=queued.delivery.endpoint_id,
+            provider_target=queued.delivery.provider_target,
         )
         if altered == "attempt":
-            reference = reference.model_copy(update={"attempt": AttemptOrdinal(2)})
+            reference = reference.model_copy(update={"attempt": 2})
         elif altered == "message":
             reference = reference.model_copy(
                 update={"message_id": MessageId("another-message")}
@@ -1250,7 +1250,7 @@ async def test_smtp_native_provenance_requires_the_exact_active_record(
         elif altered == "target":
             reference = reference.model_copy(
                 update={
-                    "provider_target": queued.provider_target.model_copy(
+                    "provider_target": queued.delivery.provider_target.model_copy(
                         update={"subject": "Replaced subject"}
                     )
                 }
@@ -1259,7 +1259,7 @@ async def test_smtp_native_provenance_requires_the_exact_active_record(
             message = message.model_copy(
                 update={"cc": (EmailAddress(address="another@example.test"),)}
             )
-        before = host.states[owner].delivery
+        before = view(host, owner).operations
         reads = []
         actual_resolve = authority.backend.resolve
 
@@ -1278,7 +1278,7 @@ async def test_smtp_native_provenance_requires_the_exact_active_record(
                     message=message,
                     attachments=(),
                 )
-            assert host.states[owner].delivery == before
+            assert view(host, owner).operations == before
             assert reads == []
             assert smtp.accepted_connections == 0
             assert smtp.data_exchanges_begun == 0

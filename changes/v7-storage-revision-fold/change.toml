@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-storage-revision-fold"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member folds the unreleased storage revisions 6, 7 and 8 into one upgrade from the released revision 5."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "7d53fcb5cdb0ed1fe01c3a4759b38612374551ce" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A store of the released Perdura 0.1.4 (revision 5) upgrades in one step to revision 6 that carries pending event firings, the work terminal index and Inference admission; no unreleased revision number remains."
+acceptance = ["The upgrade tests open recorded 0.1.4 stores and reach revision 6; a rehearsal on a fresh copy of a production store succeeds."]
+
+[change.contract.autonomy]
+allowed = ["Change storage upgrade code, format revision, docs and tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Merge the three upgrade steps into one revision 5 to 6 step and renumber everything after it."

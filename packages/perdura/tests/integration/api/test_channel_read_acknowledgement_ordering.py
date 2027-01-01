@@ -18,10 +18,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("public.api"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 _OPEN_RUN = execute_python_turn(
     "Open a Context for channel acknowledgement ordering.",
@@ -36,7 +33,7 @@ async def test_stale_http_channel_read_acknowledgement_does_not_regress_cursor(
     lane_inference.load((_OPEN_RUN,))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Open the native Context operator channel.",
+            instructions="Open the native Context operator channel.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("channel-read-race-run"),

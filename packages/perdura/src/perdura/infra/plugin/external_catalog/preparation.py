@@ -13,6 +13,7 @@ from perdura.abi.execution.context import (
     StepKernelCtx,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.host_egress import http_destination
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.ownership import (
@@ -21,7 +22,6 @@ from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemRefusalAliases,
     NetworkNamespace,
     PermissionLevel,
@@ -43,7 +43,7 @@ class AcquisitionOwner(BaseModel):
 
     instance_id: InstanceId
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     operation_id: OperationId
 
     @classmethod

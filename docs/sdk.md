@@ -7,8 +7,8 @@ Start the Host with `perdura start --no-open`; its default port is 8420.
 ## Minimal example
 
 After connecting the model `primary` in setup, save this script as
-`first_task.py`. It creates a Context (the unit that owns a task), waits for it
-to stop and prints the answer or the recorded failure:
+`first_task.py`. It creates a workspace Context from its instructions and
+watches its scheduling state until its work stops:
 
 ```python
 import argparse
@@ -30,8 +30,7 @@ async def main() -> None:
     async with Client.connect(options.url, token=api_token) as client:
         creation = await client.contexts.create(
             ContextCreateRequest(
-                goal="Compute 2+2 and return the answer",
-                args={},
+                instructions="Compute 2+2 and post the answer in the Channel.",
                 spec=ContextCreateSpec(
                     model_id="primary",
                     mcp_servers=(),
@@ -45,21 +44,19 @@ async def main() -> None:
             print("Creation failed:", creation.failure())
             raise SystemExit(1)
         created = creation.unwrap()
-        completion = await client.contexts.completion(
-            ContextId(created.context_id), wait_for_result=True
-        )
-        if isinstance(completion, Failure):
-            print("Completion request failed:", completion.failure())
-            raise SystemExit(1)
-        report = completion.unwrap()
-        print(report.model_dump_json(indent=2))
-        if report.status == "returned":
-            print("Answer:", report.output)
-        elif report.error is not None or report.execution_error is not None:
-            print("Task failed:", report.error or report.execution_error)
-            raise SystemExit(1)
-        else:
-            print("Goal is pending; inspect execution_status and interaction before continuing.")
+        started = False
+        while True:
+            observed = await client.contexts.state(ContextId(created.context_id))
+            if isinstance(observed, Failure):
+                print("State request failed:", observed.failure())
+                raise SystemExit(1)
+            state = observed.unwrap()
+            if state.status == "working":
+                started = True
+            elif started or state.status != "idle":
+                break
+            await asyncio.sleep(1)
+        print("Context", created.context_id, "is", state.status)
 
 
 if __name__ == "__main__":
@@ -69,10 +66,11 @@ if __name__ == "__main__":
 With the Host running, execute it from the source checkout:
 
 ```bash
-uv run --no-sync python first_task.py --api-token-file "$(perdura api-token path | jq -r '.path')"
+uv run --no-sync python first_task.py --api-token-file "$(perdura api-token path | jq -r .path)"
 ```
 
-The completion report shows execution failures such as `authentication_failed` in `execution_error` even while the goal is `pending`; a transport failure arrives as the SDK's `Failure`.
+A transport failure arrives as the SDK's `Failure`. Read what the workspace
+wrote through its Channel (see [Messaging](#messaging)) and its files.
 
 ## Authentication
 
@@ -80,22 +78,34 @@ Every `/api/v1` request on loopback needs `Authorization: Bearer <token>`; the
 SDK attaches the token you pass to every request. Public `/api/v1` is not
 available through Tailscale Funnel.
 
-- `perdura api-token path` prints JSON with the path of the owner-only token
-  file for the selected instance; the command above reads its `path` field.
+- `perdura api-token path` prints a JSON object with the `path` of the owner-only token file for
+  the selected instance.
   The remote CLI accepts `--api-token-file`.
 - Remote clients must get the token through a channel you control. Never put a
   token in a URL, log, trace or export.
 - `perdura api-token rotate` replaces the token while the Host runs and
-  invalidates the old one. SDK callers can use
+  invalidates the old one. It prints the same JSON object. SDK callers can use
   `await client.rotate_api_token(idempotency_key=...)`; it returns no
   credential, so read the new one from the token file and reconnect.
 
 ## Create a task
 
-`client.contexts.create(request, idempotency_key=...)` returns the Context and
-Channel identity and a message cursor. Repeating a call with the same
-idempotency key and input creates nothing new. The Context owns the goal and its
-arguments; you may revise the goal text later.
+`client.contexts.create(request, idempotency_key=...)` creates a workspace
+under Personal and returns the Context and Channel identity and a message
+cursor. Repeating a call with the same idempotency key and input creates
+nothing new. The request carries the workspace's `instructions`: who it is and
+what it answers for. Creation gives it no work item; it starts its first Run
+on its instructions. You may revise the instructions later.
+
+`client.contexts.delegate(context_id, WorkItemDelegateRequest(task=...),
+idempotency_key=...)` gives the workspace a task and returns its
+`work_item_id`. `returns` is an optional JSON Schema the result must match,
+`inputs` an optional JSON object handed over with the task, and `done_when`
+the conditions it is finished by. Repeating a call with the same idempotency
+key returns the same WorkItem. `client.contexts.work_item(context_id,
+work_item_id, wait=True)` waits for the task to end, up to the server's
+deadline, and reads `phase`, `outcome` (`completed`, `failed` or `abandoned`),
+`result`, `note` and `files`.
 
 To give a task existing files, set `ContextCreateSpec(folder=...)` (or
 `"folder"` in the `perdura session` `session.start` spec) to a folder on the
@@ -104,71 +114,65 @@ Host. The workspace uses it as its working directory and keeps its memory in
 validation error for a missing path, a system directory, the instance
 directory or any other folder a Dashboard workspace refuses.
 
-`ContextCreateSpec(layer=...)` chooses where the task runs:
+`client.contexts.list()` shows each Context's `layer` and parent. A Context that
+cannot open is not among the `items` of this list or of
+`client.workspaces.list()`: `unavailable` names it with its `cause`, and the
+answer carries that field only then.
 
-| `layer` | What happens | CLI |
-| --- | --- | --- |
-| `workspace` (default) | A workspace under Personal runs the task. | `perdura run` |
-| `child` | The task gets an empty workspace of its own, and the returned Context is the worker beneath it. `folder` applies to that workspace. | `perdura run --worker` |
-| `personal` | Nothing is created; the goal goes to the existing Personal as a message, as in the Dashboard. The request takes only the required `model_id`: no `args`, MCP servers or other declarations. | `perdura run --in personal` |
+## Observe work
 
-`client.contexts.list()` shows each Context's `layer` and parent.
+A task's outcome is on its WorkItem. A Context records none of its own:
+`client.contexts.state` reads its
+scheduling `status`: `working` while an Inference is active, `paused`, `failed`
+when its latest Inference failed and needs attention, and `idle` otherwise.
+A Context whose latest execution is a retained Run also reads `waiting` while
+that Run waits for input or an event. Replies, files and
+results arrive through its Channel and files.
 
-## Read results
+`client.contexts.completion(context_id, wait=True)` answers when the Context
+has stopped, or with a timeout problem at the Host's wait limit, after which it
+can be asked again. `stop` says how it stopped, and is `null` while something
+still runs or can still wake the Agent: running code or commands, a timer,
+delegated work, a delivery on its way, input not yet read, or a question to a
+person. Only a timer that ends by itself counts: one set for an instant or with
+`max_fires`. `until_question=True` also ends the wait at an open question. A timer
+without an end and a file or webhook watch do not hold a Context; `remaining`
+lists the `kind` and `name` of each one left.
 
-A goal's output is a non-null JSON value that the Agent must return explicitly;
-a bare `return` or `return None` is rejected and the goal stays `pending`.
-Chat replies never count as the return. A
-new actionable message reopens a completed, returned or failed goal to
-`pending`; it does not change the creation arguments. A new function call
-creates a new Context.
-
-`contexts.result` returns the goal projection (`ContextGoalResult`);
-`contexts.completion` returns a fuller report with statistics, files and usage.
-Both accept `wait_for_result=True` and return at the same stop: an outcome, a
-close, a pause, a failed execution nothing will replace, or an unattended wait
-nothing will answer. A timeout only ends that wait; observe again to keep
-waiting.
-
-`ContextGoalResult.status` is one of:
-
-| Status | Meaning |
-| --- | --- |
-| `pending` | No outcome yet. The work may be running, waiting, paused or failed in a way a retry can fix; check `execution_status` and `execution_error`. |
-| `completed` | The goal was completed without a return value. |
-| `returned` | The goal returned `output`. |
-| `failed` | The goal failed; `error` says why. `run_failure` means the Agent reported the goal unusable; `infra_failure` a runtime, provider or sandbox fault; `limit_killed` a declared limit. A retry or a new actionable message reopens it to `pending`. |
-| `closed` | The Context was closed before its goal had an outcome, because a person archived it or an Agent above closed it. Only ever read, never recorded. |
-
-Personal's goal never settles. A task sent to Personal reads `pending`, with
-the end of the turn in `execution_status`; a failed turn leaves it `pending`
-too and sets `error` to that turn's failure, the same as `execution_error` in
-the completion report.
-
-Missing usage counts are `null`, never zero, and time spent waiting for a person is not compute time. For benchmark scoring, use the goal result and the Context's aggregate usage rather than a single execution or a reply's text.
+Missing usage counts are `null`, never zero, and time spent waiting for a person is not compute time.
 
 ## `perdura run`
 
-`perdura run "<goal>"`, local or with `--connect`, creates a Context and waits
-until it stops. If the Host's per-request wait limit passes first, it prints
-`{"context_id": ..., "status": "working", "waiting": true}` to standard error
-and keeps waiting. The exit status comes from the goal status:
+`perdura run "<task>"`, local or with `--connect`, creates a workspace for the
+task, waits until the workspace has stopped as defined above, and prints one
+JSON result on standard output: `context_id`, `outcome`, `answer` (the text of
+the Agent's last message in the run's conversation, or `null`), `error`,
+`question` and `remaining`. Each entry of `remaining` is a trigger that can still
+start the Agent, with `kind`, `name` and `stops_with_run`: true for a local run,
+whose Host closes with it, and false with `--connect`. Waiting notices and refusals go to standard error.
 
-| Exit | Meaning |
+| Exit status | `outcome` |
 | --- | --- |
-| 0 | The goal returned or completed. |
-| 1 | The goal failed or closed, or is `pending` with an `execution_error`. |
-| 2 | The Context could not be created or observed. |
-| 3 | Parked: the goal is unsettled and its execution is waiting for input or an event, such as an unanswered request, a pause, or Personal after any turn. |
+| 0 | `completed` |
+| 1 | `failed`, `closed` |
+| 2 | no result: the Context could not be created or read |
+| 3 | `awaiting_answer` (only with `--non-interactive`), `paused`, `cancelled`, `interrupted` |
+
+Without `--non-interactive` an open question is waited for until a person
+answers it. A command that never ends keeps the run waiting. Ctrl-C or SIGTERM
+ends the run and prints the result with the answer so far: a local run cancels
+its work and reports `cancelled`; with `--connect` the work goes on and the
+outcome is `interrupted`. `--in personal` sends
+the task to Personal as a message and waits for Personal to stop, without
+creating a workspace; Personal's timers and delegated work do not hold it.
 
 ## Messaging
 
 Send text and files through the Channel returned at creation:
 `client.channels.send_message(context_id, channel_id, MessageRequest(...),
 idempotency_key=...)`. Watch the reply thread or the Channel stream for the reply
-to your MessageId. A message never supplies a second goal, and replies have no
-return schema. An Agent without a pending return shape can reply and then end
-its work with a bare `return`, which completes the goal without a value.
+to your MessageId. Replies have no return schema; an Agent ends a turn with a
+bare `return`, which records no value on the Context.
 
 ## Pause, resume, cancel and rename
 
@@ -176,7 +180,7 @@ its work with a bare `return`, which completes the goal without a value.
 `cancel` take `PublicContextControlRequest(expected_revision=...)` with the
 revision you last observed. A stale revision is refused rather than applied over
 a later control. To rename, send `ContextMetadataPatchRequest` through
-`client.contexts.patch_metadata` with `title` (or `goal`).
+`client.contexts.patch_metadata` with `title` (or `instructions`).
 
 ## Unattended runs
 

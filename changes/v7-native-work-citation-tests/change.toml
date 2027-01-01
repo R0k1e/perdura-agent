@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-work-citation-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "The owner directed the approved v7 migration to continue in parallel. M4b4 concerns native Work citations, Message receipts and explicit workspace observations where historical Steps held mailbox and opening-brief evidence."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized the four-file M4b4 cohort on the current trial to exercise native identity and observation contracts, preserving retained Step evidence."
+
+[change.contract]
+version = 1
+approved_base = "e20bd5147e860b2881917f0595822724406d60b0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native runtime tests exercise explicit Work citations, canonical Message receipts, and workspace observations from distinct Contexts."
+acceptance = ["Assert actual committed opening and operator Message identities, ordered Work refs across CodeRuns, exactly one sent communication message and the retained Handle.", "Verify workspace inventory before the first memory write and shared workspace reads by a distinct child Context using actual native CodeRun observations.", "Keep historical Step mailbox coordinate and opening-brief assertions valid on the legacy runtime. Native tests use no opening-brief or Step mailbox dependency."]
+
+[change.contract.autonomy]
+allowed = ["Add or adapt the four approved runtime contract tests and fixture scripts; preserve existing public behavior and verify targeted nodes."]
+requires_confirmation = ["Changing public Work, Message, observation or Context authority to make tests pass; moving unrelated tests or retiring historical evidence."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Exercise actual native Host and provider scripts, inspect canonical Context and Message state, and run focused tests alongside retained historical evidence."

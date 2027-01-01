@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { authenticateDashboard } from "./dashboardAuthentication.mjs";
 
 // Drives the docked Agent chat through the rendered Dashboard and reports what
-// a person sees at each step. The caller asserts on the reported observation.
+// a person sees at each stage. The caller asserts on the reported observation.
 //   first-use <baseUrl> <locale>
 //   column <baseUrl> <locale> <workspace A> <workspace B> <app title>
 const [mode, baseUrl, locale = "en-US", ...rest] = process.argv.slice(2);

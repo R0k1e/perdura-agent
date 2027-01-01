@@ -32,10 +32,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.usefixtures("dashboard_release_input"),
-    pytest.mark.contract_family("cli.public"),
-]
+pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 _HOST_READY_LINE = "[api] resident ApplicationServices ready"
 _SHUTDOWN_COMPLETE = "[api] shutdown complete"

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import partial
 from typing import Protocol
 
+from loguru import logger
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
@@ -15,6 +17,11 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.im_presence import IMConnectionPresence
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
+from perdura.abi.plugin.permission import (
+    PermissionDeniedError,
+    WebhookEndpointPermissionObject,
+)
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import CREDENTIAL_MASK, redact_exact_json
 from perdura.abi.plugin.webhook import WebhookIMSource
 from perdura.app.application_boundary import (
@@ -33,6 +40,7 @@ from perdura.app.secret_materialization import select_secret_materialization
 from perdura.app.secret_operations import (
     SecretOperationPort,
 )
+from perdura.app.secret_reads import with_secrets
 from perdura.app.webhook_use_cases import (
     AuthorizedWebhookIngress,
     WebhookRuntime,
@@ -52,6 +60,8 @@ from perdura.infra.transport.gateway.webhook.validation import (
     normalize_auth,
     validate_auth,
 )
+from perdura.kernel.context.authorization import require_not_forbidden
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.webhooks import (
     WebhookAuthKind,
     WebhookEndpointConfig,
@@ -427,6 +437,22 @@ class ConfiguredWebhookIngressAuthenticator:
         self,
         endpoint: WebhookEndpointConfig,
     ) -> Result[dict[str, object], BoundaryError]:
+        try:
+            self._require_allowed(endpoint)
+        except PermissionDeniedError as error:
+            # The person's rule is stated to the Host's log, not to the sender.
+            logger.warning(
+                "[webhook] delivery refused endpoint_id={!r} reason={!r}",
+                endpoint.endpoint_id,
+                error.refusal,
+            )
+            return Failure(
+                ForbiddenBoundaryError(
+                    problem=BoundaryProblem(
+                        message="This webhook endpoint accepts no deliveries."
+                    )
+                )
+            )
         auth: dict[str, object] = {"type": endpoint.auth_kind.value}
         if endpoint.auth_kind is not WebhookAuthKind.NONE:
             credential_ref = endpoint.credential_ref
@@ -452,6 +478,26 @@ class ConfiguredWebhookIngressAuthenticator:
             auth["client_state"] = secret
         return Success(auth)
 
+    def _require_allowed(self, endpoint: WebhookEndpointConfig) -> None:
+        """Refuse a delivery that a rule of the owning Context forbids."""
+
+        if endpoint.owner_context_id is None:
+            return
+        binding = endpoint.credential_binding
+        require_not_forbidden(
+            self.context_configurations.resident_lineage(endpoint.owner_context_id),
+            WebhookEndpointPermissionObject(
+                instance_id=LOCAL_INSTANCE_ID,
+                owner=IMProfileOwner.context(endpoint.owner_context_id),
+                endpoint_identity=str(endpoint.endpoint_id),
+            ),
+            *(
+                ()
+                if binding is None
+                else (secret_binding_object(LOCAL_INSTANCE_ID, binding),)
+            ),
+        )
+
     async def _resolve_credential(
         self, endpoint: WebhookEndpointConfig, name: str
     ) -> str | None:
@@ -472,7 +518,9 @@ class ConfiguredWebhookIngressAuthenticator:
             )
         except PermissionError:
             return None
-        return self.secret_backend.resolve(selected.address, selected.revision)
+        return await with_secrets(
+            partial(self.secret_backend.resolve, selected.address, selected.revision)
+        )
 
 
 def _boundary_error(error: WebhookIngressError) -> BoundaryError:

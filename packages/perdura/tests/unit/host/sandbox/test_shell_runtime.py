@@ -29,7 +29,7 @@ from perdura.abi.plugin.shell_denial import (
     ShellBoundaryDenialDetails,
     shell_boundary_denial,
 )
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.abi.tool.results import ShellResult, ShellStream
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
@@ -106,7 +106,7 @@ async def test_open_shell_does_not_resolve_or_mount_task_python_runtime(
                 workdir=tmp_path / "workspace",
                 shared_dir=None,
                 context_id=ContextId("shell-context"),
-                owner=StepShellLaunchOwner(RunId("shell-run")),
+                owner=AgentShellLaunchOwner(RunId("shell-run")),
                 process_boundary=ResolvedProcessBoundary(
                     kind=ProcessBoundaryKind.MANAGED_PROCESS,
                     guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),

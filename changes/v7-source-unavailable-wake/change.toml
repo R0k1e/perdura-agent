@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-source-unavailable-wake"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member stops a failed IM account restore from waking a Context with an unrequested model turn in the plugin configuration editor tests."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "73e76b197ed8bd0007180d71fa4c10ab5cfd3cbd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An event.source_unavailable raised by a background account restore wakes a Context only as the plan's wake rules state, and the plugin configuration editor tests end within their script every time."
+acceptance = ["test_plugin_config_local_payload_round_trip.py passes ten times in a row on a loaded machine."]
+
+[change.contract.autonomy]
+allowed = ["Change the wake rule of source events, the account restore path and the tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Decide from the plan whether this wake is intended, then fix the product rule or the test so the result no longer depends on timing."

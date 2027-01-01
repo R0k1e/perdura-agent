@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-stop-and-read-budgets"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member brings Host stop and the largest state read inside their budgets."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "69f267deeef5bf9b443cfd92a74147e232750edb" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A stopping Host does not wait for an environment build or for running code to end by itself."
+acceptance = ["A Host stopped during its first environment build ends without waiting for the build, and the next start builds the environment again.", "A Host stopped while native code runs ends within its stop budget without an error, and the code is settled as interrupted."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The largest state read of a large Instance takes less than 500 ms through a bounded read."
+acceptance = ["The slowest partition read is measured before and after on the same copied Instance."]
+
+[change.contract.autonomy]
+allowed = ["Trigger the existing cancellation of shared builds from Host stop and bound the slow read in its owner"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove each gap with a test or a measurement first, then fix it in the module that owns it."

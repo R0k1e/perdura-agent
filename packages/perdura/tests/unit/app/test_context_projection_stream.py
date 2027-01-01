@@ -4,10 +4,10 @@ import asyncio
 
 import anyio
 import pytest
-from helpers.context_stream_reads import ContextStreamReads
 from helpers.held_loop_clock import held_loop_clock
 from helpers.long_context_history import LONG_CONTEXT_ID
 from helpers.long_context_reads import call_context
+from helpers.row_stream_reads import ContextStreamReads
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.notice.message_name import MessageName
 from perdura.app.channel_use_cases import ChannelUseCases
@@ -335,7 +335,7 @@ async def test_a_global_change_names_the_families_its_messages_can_change() -> N
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             event = await anext(stream)
         assert event.context_id == ContextId("context-a")
-        assert DashboardQueryFamily.STEPS in event.families
+        assert DashboardQueryFamily.CODE_RUNS in event.families
         assert DashboardQueryFamily.PROGRESS in event.families
         assert DashboardQueryFamily.FILES not in event.families
         assert DashboardQueryFamily.CONVERSATION not in event.families

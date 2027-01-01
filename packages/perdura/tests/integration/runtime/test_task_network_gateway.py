@@ -38,6 +38,7 @@ from cryptography.hazmat.primitives import serialization
 from helpers.instance_cache import instance_cache_for_tests
 from helpers.native_shell_launch import native_shell_launch
 from helpers.network_object_admission import endpoint_authority
+from helpers.own_address import own_address
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import create_tls_material
@@ -74,7 +75,7 @@ from perdura.abi.plugin.permission_refusal import (
     PermissionRefusal,
     UnavailablePermissionRefusal,
 )
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_runtime_cache_key,
@@ -146,22 +147,6 @@ _OPERATION_ID = "handle:shell:job-1:invocation-1"
 _ORIGIN_GREETING = b"origin-greeting\n"
 
 
-def _host_address() -> str:
-    """The Host address a Task must leave its own namespace to reach.
-
-    Loopback would not do: the redirect deliberately excludes it, so a Task
-    reaching ``127.0.0.1`` stays inside its own namespace and never meets the
-    gateway at all — which is the property another test proves.
-    """
-
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect(("192.0.2.1", 9))
-        return str(probe.getsockname()[0])
-    finally:
-        probe.close()
-
-
 class _Origin:
     """A real TCP origin, and the record of who actually reached it."""
 
@@ -170,7 +155,7 @@ class _Origin:
         self.received = bytearray()
         self._http = http
         self._server: asyncio.AbstractServer | None = None
-        self.host = _host_address()
+        self.host = own_address()
         self.port = 0
 
     async def start(self, *, context: ssl.SSLContext | None = None) -> None:
@@ -225,7 +210,7 @@ class _Origin:
 
 class _UdpOrigin(asyncio.DatagramProtocol):
     def __init__(self) -> None:
-        self.host = _host_address()
+        self.host = own_address()
         self.port = 0
         self.received: list[bytes] = []
         self._transport: asyncio.DatagramTransport | None = None
@@ -293,7 +278,7 @@ def _boundary() -> ResolvedProcessBoundary:
             ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
             ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
             ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-            ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+            ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
             ProcessBoundaryGuarantee.FILESYSTEM_ISOLATION,
             ProcessBoundaryGuarantee.PRIVATE_TMP,
             ProcessBoundaryGuarantee.USER_NAMESPACE,
@@ -365,7 +350,7 @@ async def _shell_session(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=_CONTEXT_ID,
-                owner=StepShellLaunchOwner(_RUN_ID),
+                owner=AgentShellLaunchOwner(_RUN_ID),
                 process_boundary=_boundary(),
                 sandbox_profile=plan.profile,
                 filesystem_plan=plan,
@@ -597,7 +582,7 @@ class TestTransparentTaskGateway:
         workdir.mkdir(parents=True, exist_ok=True)
         # The private CA is a Task input, so it lives where the Task can read
         # it; the sandbox's own /tmp is a private tmpfs by construction.
-        material = create_tls_material(workdir / "tls", _host_address())
+        material = create_tls_material(workdir / "tls", own_address())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(
             certfile=str(material.server_cert_path),
@@ -1543,7 +1528,7 @@ def _host_can_connect(port: int) -> tuple[bool, bool]:
 
     return (
         _connects(("127.0.0.1", port)),
-        _connects((_host_address(), port)),
+        _connects((own_address(), port)),
     )
 
 
@@ -1627,12 +1612,10 @@ listener.bind(("127.0.0.1", 0))
 listener.listen(4)
 port = listener.getsockname()[1]
 
-
 def _serve():
     connection, _address = listener.accept()
     connection.sendall(b"task-local-service")
     connection.close()
-
 
 threading.Thread(target=_serve, daemon=True).start()
 
@@ -1666,12 +1649,10 @@ listener.bind(("127.0.0.1", 0))
 listener.listen(1)
 port = listener.getsockname()[1]
 
-
 def _serve():
     connection, _address = listener.accept()
     connection.sendall(b"task-local-service")
     connection.close()
-
 
 threading.Thread(target=_serve, daemon=True).start()
 with socket.create_connection(("127.0.0.1", port), timeout=10.0) as client:
@@ -1700,7 +1681,6 @@ import sys
 host, port = sys.argv[1], int(sys.argv[2])
 results = {}
 
-
 def _tcp(label, target):
     try:
         with socket.create_connection(target, timeout=10.0) as stream:
@@ -1708,7 +1688,6 @@ def _tcp(label, target):
         results[label] = "gateway"
     except OSError as error:
         results[label] = f"error:{type(error).__name__}"
-
 
 query = (
     b"\\x51\\x11\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00"
@@ -1730,7 +1709,6 @@ for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_prox
     os.environ.pop(name, None)
 _tcp("remove_proxy_environment", (host, port))
 
-
 def _udp(label, target):
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     probe.settimeout(3.0)
@@ -1742,7 +1720,6 @@ def _udp(label, target):
         results[label] = "denied"
     finally:
         probe.close()
-
 
 _udp("direct_dns_udp", ("198.51.100.9", 53))
 _udp("direct_external_udp", (host, port))
@@ -1785,7 +1762,6 @@ host, permitted, refused = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 endpoint = os.environ["ALL_PROXY"].rsplit("/", 1)[-1]
 proxy_host, proxy_port = endpoint.rsplit(":", 1)
 
-
 def _connect(port):
     stream = socket.create_connection((proxy_host, int(proxy_port)), timeout=15.0)
     stream.sendall(b"\\x05\\x01\\x00")
@@ -1801,7 +1777,6 @@ def _connect(port):
     payload = stream.recv(64)
     stream.close()
     return payload
-
 
 granted = _connect(permitted)
 sys.stdout.write("granted " + repr(granted) + " ")
@@ -1911,12 +1886,10 @@ listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", port))
 listener.listen(4)
 
-
 def _serve():
     connection, _address = listener.accept()
     connection.sendall(b"task-local-service")
     connection.close()
-
 
 threading.Thread(target=_serve, daemon=True).start()
 with socket.create_connection(("127.0.0.1", port), timeout=10.0) as stream:
@@ -1936,5 +1909,3 @@ with socket.create_connection((proxy_host, int(proxy_port)), timeout=10.0) as st
     reply = stream.recv(256)
 sys.stdout.write("established" if b"200" in reply else "refused")
 """
-
-pytestmark = pytest.mark.contract_family("runtime.work")

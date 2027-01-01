@@ -15,7 +15,6 @@ import sys
 from pathlib import Path
 
 import anyio
-import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 
@@ -100,6 +99,8 @@ def test_capture_policy_is_persisted_before_resident_start(tmp_path: Path) -> No
             "set",
             "--no-trace-enabled",
             "--retention-max-traces",
+            "1",
+            "--retention-max-diagnostics",
             "800",
             "--no-evaluation-preset",
             instance_root=instance_root,
@@ -112,7 +113,8 @@ def test_capture_policy_is_persisted_before_resident_start(tmp_path: Path) -> No
     settings = json.loads(read[1])
     assert settings == json.loads(written[1])
     assert settings["trace_enabled"] is False
-    assert settings["retention_max_traces"] == 800
+    assert settings["retention_max_traces"] == 1
+    assert settings["retention_max_diagnostics"] == 800
     assert settings["evaluation_preset"] is False
     assert tuple(instance_root.glob("traces.db*")) == ()
 
@@ -225,6 +227,3 @@ def test_a_bound_is_enforced_once(tmp_path: Path) -> None:
     assert exit_code != 0
     assert stdout.strip() == ""
     assert "observation_window_ceiling" in stderr
-
-
-pytestmark = pytest.mark.contract_family("cli.public")

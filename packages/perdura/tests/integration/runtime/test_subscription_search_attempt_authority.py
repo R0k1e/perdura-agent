@@ -24,7 +24,8 @@ from helpers.builtin_plugins import (
     builtin_plugin_module,
     builtin_plugin_package_snapshot,
 )
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.context_view import view_context
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -40,9 +41,14 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
     read_written_json_object,
 )
-from perdura.abi.execution.search_admission import ModelSearchAdmission
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.search_admission import (
+    WEB_SEARCH_START,
+    ModelSearchAdmission,
+)
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.declaration_document import PluginProviderMetadata
+from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
     PermissionRuleLifetime,
@@ -50,25 +56,22 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableReason,
     ServicePermissionObject,
 )
+from perdura.abi.plugin.provider_search import PreparedProviderSearchPort
 from perdura.abi.plugin.security import secret_mask
-from perdura.abi.plugin.selected_model import selected_model_service_object
+from perdura.abi.plugin.selected_model import (
+    SelectedProviderModelMetadata,
+    selected_model_service_object,
+)
 from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
+from perdura.infra.runtime.execution.search_selection import SearchSelection
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.execution.models import StepTerminalKind
-from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.openai_codex_provider.credentials import CodexCredentials
 from perdura.primitive.identities import ContextId, ModelId
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk._generated.models import PermissionLevel
 from returns.result import Success
@@ -78,15 +81,13 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.web")
-
 _MODEL_ID = "subscription-search-fixture"
 _QUERY = "read the selected source"
 
 
 class _BetweenAttempts(StrEnum):
     ROTATE = "rotate"
-    LEGACY_RULE = "legacy-rule"
+    FORBIDDING_RULE = "forbidding-rule"
     REDEFINE = "redefine"
 
 
@@ -153,14 +154,13 @@ def _programs() -> tuple[ExecutePythonTurn, ...]:
     return grounded_programs(
         execute_python_turn(
             "Start one native selected-model search.",
-            f"search = await web.search({_QUERY!r}, num_results=1, timeout=60)\n"
-            "await scenario_work.wait(search)\nawait suspend()",
+            f"search = web.search({_QUERY!r}, num_results=1, timeout=60)",
         ),
         execute_python_turn(
             "Record the canonical result classification.",
             "from perdura.abi.execution.syscall import OperationFailure\n"
             "try:\n"
-            "    answer = await search.get()\n"
+            "    answer = await search\n"
             "    report = {'ok': True, 'answer': answer}\n"
             "except OperationFailure as failure:\n"
             "    report = {'ok': False, 'code': str(failure.error.code)}\n"
@@ -184,26 +184,25 @@ async def _wait_for_first_attempt(
 
     async def observe_failure() -> None:
         while True:
-            snapshot = runtime.resident_state(context_id)
-            terminal_runs = tuple(
-                run.phase.value
-                for run in snapshot.runs
-                if run.phase in SETTLED_RUN_PHASES
+            snapshot = await view_context(runtime, context_id)
+            failed = tuple(
+                fact.inference_id
+                for fact in snapshot.inference_facts
+                if fact.phase is RunPhase.FAILED
             )
-            failed_steps = tuple(
-                (step.step_id, step.terminal.kind.value)
-                for step in snapshot.steps
-                if step.terminal is not None
-                and step.terminal.kind is not StepTerminalKind.COMPLETED
+            failed_code = tuple(
+                (item.claim.code_run_id, item.detail)
+                for item in snapshot.code_run_ends
+                if item.outcome is not CodeRunOutcome.SUCCEEDED
             )
-            if terminal_runs or failed_steps:
+            if failed or failed_code:
                 codes = tuple(
                     str(record.error.code)
-                    for record in snapshot.operations.operations
+                    for record in snapshot.operations
                     if record.error is not None
                 )
                 faults.append(
-                    f"Native source settled before search HTTP: runs={terminal_runs!r} steps={failed_steps!r} codes={codes!r}"
+                    f"Native source settled before search HTTP: inferences={failed!r} code={failed_code!r} codes={codes!r}"
                 )
                 finished.set()
                 return
@@ -280,6 +279,19 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
         return resolve(auth_file)
 
     monkeypatch.setattr(module, "resolve_codex_credentials", resolve_selected)
+    admissions: list[ModelSearchAdmission] = []
+    prepare = SearchSelection.prepare_provider_search
+
+    async def prepare_and_note(
+        self: SearchSelection,
+        selected: SelectedProviderModelMetadata,
+        host_egress: HostConfiguredEgressFactory,
+    ) -> PreparedProviderSearchPort:
+        port = await prepare(self, selected, host_egress)
+        admissions.append(port.host_admission)
+        return port
+
+    monkeypatch.setattr(SearchSelection, "prepare_provider_search", prepare_and_note)
     first_attempt = anyio.Event()
     release_first = anyio.Event()
     carried: list[tuple[str, str]] = []
@@ -370,7 +382,7 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 await configure_search(app, provider=None, api_key=None)
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Verify selected subscription attempt authority",
+                        instructions="Verify selected subscription attempt authority",
                         spec=ContextCreateSpec(
                             model_id=_MODEL_ID,
                             mcp_servers=[],
@@ -383,17 +395,15 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 started = created.unwrap()
                 context_id = ContextId(started.context_id)
                 await _wait_for_first_attempt(state, context_id, first_attempt)
-                snapshot = await state.services.runtime.snapshot(context_id)
+                snapshot = await view_context(state.services.runtime, context_id)
                 handles = tuple(
                     record
-                    for record in snapshot.operations.operations
-                    if isinstance(record, NativeOperationRecord)
-                    and isinstance(record.host_admission, ModelSearchAdmission)
+                    for record in snapshot.operations
+                    if record.request.name == WEB_SEARCH_START
                 )
                 assert len(handles) == 1
                 admitted = handles[0]
-                admission = admitted.host_admission
-                assert isinstance(admission, ModelSearchAdmission)
+                (admission,) = admissions
                 assert admission.definition_message_id == selected.definition_message_id
                 assert admission.service == selected_model_service_object(
                     LOCAL_INSTANCE_ID, selected
@@ -416,7 +426,7 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 assert len(credential_reads) == len(carried) == 1
                 assert carried[0] == first.fingerprint()
                 second.write(auth_file)
-                if between is _BetweenAttempts.LEGACY_RULE:
+                if between is _BetweenAttempts.FORBIDDING_RULE:
                     await patch_context_permission_rules(
                         operator,
                         str(context_id),
@@ -463,15 +473,22 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                         client, SdkContextId(started.context_id)
                     )
                 assert isinstance(completion, Success), completion
-                assert completion.unwrap().status is ContextGoalStatus.RETURNED, (
+                if between is _BetweenAttempts.FORBIDDING_RULE:
+                    # The search and the model are one service, so the work ends.
+                    assert completion.unwrap().status is RunOutcomeStatus.FAILED
+                    error = completion.unwrap().error
+                    assert error is not None and "stored permission rule" in error
+                    assert len(credential_reads) == len(carried) == 1
+                    return
+                assert completion.unwrap().status is RunOutcomeStatus.RETURNED, (
                     completion.unwrap().error
                 )
-                settled = await state.services.runtime.snapshot(context_id)
-                record = settled.operations.require(admitted.operation_id)
+                settled = await view_context(state.services.runtime, context_id)
+                record = settled.operation(admitted.operation_id)
                 report = await read_written_json_object(
                     root, context_id, context="subscription attempt authority"
                 )
-                if between in {_BetweenAttempts.ROTATE, _BetweenAttempts.LEGACY_RULE}:
+                if between is _BetweenAttempts.ROTATE:
                     assert record.outcome is OperationOutcome.SUCCEEDED
                     assert len(credential_reads) == len(carried) == 2
                     assert carried[1] == second.fingerprint()
@@ -491,12 +508,11 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                             record.error.details["unavailable_reason"]
                             == PermissionUnavailableReason.SOURCE_NOT_LIVE.value
                         )
-                assert (
-                    settled.operations.require(
-                        admitted.operation_id
-                    ).host_source_operation_id
-                    == admitted.host_source_operation_id
-                )
+                assert [
+                    item.operation_id
+                    for item in settled.operations
+                    if "search" in str(item.request.name)
+                ] == [admitted.operation_id]
         # Verify the selected model IDs really name durable native settings Messages.
         with sqlite3.connect(
             f"file:{instance_message_log_path(root)}?mode=ro", uri=True

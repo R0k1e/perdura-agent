@@ -1,10 +1,8 @@
 """Current prompt capture decoding and nullable query projections."""
 
 import pytest
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-    TimezonePolicy,
-)
+from perdura.abi.notice.agent_context import TimezonePolicy
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     AgentPromptSnapshot,

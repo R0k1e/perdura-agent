@@ -5,26 +5,24 @@ import { queryKeys } from "./keys";
 
 const contextReads = {
   detail: queryKeys.contextDetail("c", "x"),
-  goalResult: queryKeys.contextGoalResult("c", "x"),
   state: queryKeys.contextState("c", "x"),
   lifecycle: queryKeys.contextLifecycle("c", "x"),
   memory: queryKeys.contextMemory("c", "x"),
   events: queryKeys.contextEvents("c", "x"),
   progress: queryKeys.contextProgress("c", "x"),
-  summary: queryKeys.contextSummary("c", "x"),
   files: queryKeys.contextFileTree("c", "x", null, "workspace", ""),
   results: queryKeys.contextResults("c", "x"),
-  workspaceResults: queryKeys.workspaceResults("c", "x"),
   resource: queryKeys.contextResource("c", "x", "r"),
   result: queryKeys.contextResult("c", "x", "s"),
-  history: queryKeys.contextHistory("c", "x"),
   applications: queryKeys.contextApplications("c", "x", null),
-  conversation: queryKeys.contextConversation("c", "x", null),
-  runs: queryKeys.contextRuns("c", "x"),
-  run: queryKeys.contextRun("c", "x", "run"),
-  step: queryKeys.contextStep("c", "x", "run", "step"),
+  inferences: queryKeys.contextInferences("c", "x"),
+  inference: queryKeys.contextInference("c", "x", "inference"),
+  codeRun: queryKeys.contextCodeRun("c", "x", "code_run"),
+  codeRuns: queryKeys.contextCodeRuns("c", "x"),
+  namespace: queryKeys.contextNamespace("c", "x"),
   channels: queryKeys.contextChannels("c", "x"),
   channelMessages: queryKeys.channelMessages("c", "x", "ch"),
+  channelActivity: queryKeys.channelActivity("c", "x", "ch"),
   plugins: queryKeys.contextPlugins("c", "x", null),
   pluginConfiguration: queryKeys.contextPluginConfiguration("c", "x", null, "p"),
   activity: queryKeys.contextActivity("c", "x", "all", "all"),
@@ -56,6 +54,9 @@ describe("the event family table", () => {
     expect(readIsChangedBy(contextReads.files, "c", files)).toBe(true);
     expect(readIsChangedBy(contextReads.progress, "c", files)).toBe(false);
     expect(readIsChangedBy(contextReads.directory, "c", files)).toBe(false);
+    expect(readIsChangedBy(contextReads.channelActivity, "c", readsOfFamilies(["code_runs"]))).toBe(true);
+    expect(readIsChangedBy(contextReads.channelActivity, "c", readsOfFamilies(["conversation"]))).toBe(true);
+    expect(readIsChangedBy(contextReads.channelActivity, "c", files)).toBe(false);
   });
 
   it("treats a family the table lacks, or none, as every read", () => {

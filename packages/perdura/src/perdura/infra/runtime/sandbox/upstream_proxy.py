@@ -6,7 +6,7 @@ import base64
 import ipaddress
 import socket
 import ssl
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 
 import anyio
@@ -19,6 +19,8 @@ from perdura.abi.execution.network import (
     NetworkStreamPolicy,
     TaskEgressUpstreamProxy,
 )
+from perdura.abi.plugin.host_egress import NetworkEgressDenied
+from perdura.infra.runtime.sandbox.loopback_egress import pinned_attempts
 
 
 def _connect_target(address: str, port: int) -> str:
@@ -155,22 +157,20 @@ class _HttpcoreResponseStream(httpx.AsyncByteStream):
         await self._connection.aclose()
 
 
-class HTTPProxyTransport(httpx.AsyncBaseTransport):
-    """HTTP transport that tunnels to admitted targets and preserves origin SNI."""
+class StreamHttpTransport(httpx.AsyncBaseTransport):
+    """HTTP/1.1 transport over a caller-opened byte stream, preserving origin SNI."""
 
     def __init__(
         self,
         *,
         original: httpx.URL,
-        addresses: tuple[str, ...],
-        proxy: TaskEgressUpstreamProxy,
+        open_stream: Callable[[], Awaitable[ByteStream]],
         trust: ssl.SSLContext,
         policy: NetworkStreamPolicy,
         timeouts: NetworkHttpTimeoutCaps,
     ) -> None:
         self._original = original
-        self._addresses = addresses
-        self._proxy = proxy
+        self._open_stream = open_stream
         self._trust = trust
         self._policy = policy
         self._timeouts = timeouts
@@ -179,11 +179,11 @@ class HTTPProxyTransport(httpx.AsyncBaseTransport):
         try:
             with _stated_as_httpx(request):
                 network_stream = await self._open_tunnel()
-        except TimeoutError:
+        except (TimeoutError, NetworkEgressDenied):
             raise
         except OSError as error:
-            # A proxy that refused or dropped the tunnel never reached the
-            # endpoint: the connection failure an httpx caller answers.
+            # A proxy or stream opener that refused or dropped the tunnel never
+            # reached the endpoint: the connection failure an httpx caller answers.
             raise httpx.ConnectError(str(error), request=request) from error
         core_url = httpcore.URL(
             scheme=self._original.raw_scheme,
@@ -219,15 +219,9 @@ class HTTPProxyTransport(httpx.AsyncBaseTransport):
 
     async def _open_tunnel(self) -> httpcore.AsyncNetworkStream:
         with anyio.fail_after(self._timeouts.connect):
-            socket_stream = await connect_tcp_via_proxy(
-                self._addresses,
-                self._original.port
-                or (443 if self._original.scheme == "https" else 80),
-                proxy=self._proxy,
-                policy=self._policy,
-            )
+            byte_stream = await self._open_stream()
             network_stream: httpcore.AsyncNetworkStream = _HttpcoreNetworkStream(
-                socket_stream,
+                byte_stream,
                 policy=self._policy,
             )
             try:
@@ -239,7 +233,7 @@ class HTTPProxyTransport(httpx.AsyncBaseTransport):
                     )
             except BaseException:
                 with anyio.CancelScope(shield=True):
-                    await socket_stream.aclose()
+                    await byte_stream.aclose()
                 raise
         return network_stream
 
@@ -497,7 +491,7 @@ async def connect_tcp_via_proxy(
             f"upstream_proxy.py: no admitted final target is available; port={port}"
         )
     last_error: OSError | None = None
-    for address, another_remains in _pinned_attempts(addresses):
+    for address, another_remains in pinned_attempts(addresses):
         stream: SocketStream | None = None
         try:
             stream = await _connect_proxy(proxy, policy=policy)
@@ -525,8 +519,3 @@ async def connect_tcp_via_proxy(
     raise last_error or OSError(
         "upstream_proxy.py: no admitted final target accepted the proxy tunnel"
     )
-
-
-def _pinned_attempts(addresses: tuple[str, ...]) -> Iterator[tuple[str, bool]]:
-    for index, address in enumerate(addresses):
-        yield address, index + 1 < len(addresses)

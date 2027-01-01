@@ -78,6 +78,23 @@ reference and never the value; a delivery payload is masked for the exact
 credential before it is committed.
 
 MCP OAuth access and refresh tokens use the same owner-scoped secret backend.
+The access token is a secret of the Personal Context, so an Agent resolves it by
+the ordinary lineage rule: every workspace inherits it with the Instance's MCP
+configuration, and one that disables its name does not have it. The refresh
+token and the newest access token stay Instance secrets, which only the Host
+uses. A renewal therefore changes no Context and ends no session: the secret an
+Agent inherits says that it may use the sign-in, and the transport asks the Host
+for the newest token of that sign-in before it sends one.
+
+The Host renews a sign-in on its own: shortly before the lifetime that the
+authorization server stated ends, and when the MCP server answers 401. One
+refresh runs at a time for each server; callers that hold the same old token
+share its result. A request that got a 401 did nothing, so the transport sends
+it once more with the new token, after proving the Context's permission again.
+Only a Context that still inherits the secret receives the newest token. A refused
+refresh token ends the grant, and the error names the sign-in in Dashboard
+Plugins; an authorization server that does not answer leaves the grant as it is.
+
 The grant record and MCP configuration retain only generated
 `OpaqueSecretRef` names; token plaintext is never a Plugin config value,
 MessageLog field, Dashboard response, prompt input, URL, or query parameter.
@@ -101,7 +118,9 @@ no credential to lose, so its own answer decides. Stdio does not enter this
 OAuth gate. The header is produced only by the builtin
 `tool-mcp` credential resolver from the opaque reference: package OAuth values
 are stored as token plaintext in the secret backend and are materialized once
-as `Bearer <token>` at the HTTP header boundary. Discovery candidates contain
+as `Bearer <token>` at the HTTP header boundary. A configured server's
+`Authorization` reference resolves the same way when the stored value names no
+scheme. Discovery candidates contain
 neither vendor credentials nor vendor config secrets. OAuth does not resolve
 or store a second copy of the secret.
 
@@ -141,13 +160,14 @@ processes; readers see either complete published version.
 - [`perdura.bootstrap.application_host`](../../packages/perdura/src/perdura/bootstrap/application_host.py)
   selects and injects the configured backend.
 - [`perdura.infra.persistence.security.secrets.operation_backend`](../../packages/perdura/src/perdura/infra/persistence/security/secrets/operation_backend.py)
-  owns revision-addressed prepare, commit receipt, abort, and cleanup. Startup
-  captures the pending-operation identities before execution opens, then reads
-  structural Actor `CommandCommitReceipt` evidence one owner at a time. Later
-  Context residency advances reconcile only those startup identities, preserving
-  writes prepared by the live Host. `recover` finalizes the
-  commands it is told committed, aborts the ones it is told did not, and acts
-  on no other operation.
+  stores each value under an immutable revision and holds no record of which
+  revision is in force; committed Instance and Context state is the only one.
+  The revision is an HMAC of the command, binding and value, keyed by a random
+  secret of the same store, so repeating a command repeats its revision and
+  another value under that command is refused by its commit receipt.
+- [`perdura.infra.runtime.unreferenced_secrets`](../../packages/perdura/src/perdura/infra/runtime/unreferenced_secrets.py)
+  deletes the values no committed state names: each one a write leaves while the
+  Host runs, and at every Host start what an earlier process left.
 - [`perdura.infra.persistence.security.mcp_oauth_state`](../../packages/perdura/src/perdura/infra/persistence/security/mcp_oauth_state.py)
   owns the owner-local MCP OAuth attempt and grant document behind the
   `McpOAuthStatePort` application port; it stores only `OpaqueSecretRef` names.
@@ -157,9 +177,20 @@ processes; readers see either complete published version.
 Providers, gateways, shell capabilities, model inference, Web, and Plugin
 operations receive only the secret material their typed capability requires;
 each accepts both plaintext and opaque arguments where the operation is secret-
-capable. Diagnostics compose exact Instance API token, local-backend and
-environment replacements before heuristic redaction, including unlabelled
-occurrences in retained logs. Diagnostic exports do not include the API token
+capable. Diagnostics compose exact Instance API token, local-backend, keyring
+and environment replacements before heuristic redaction, including unlabelled
+occurrences in retained logs. When the token or a stored secret is there and
+cannot be read, no archive is written and the person is told why; a failure
+text of the Dashboard is withheld with that reason. If both backend files are
+missing, the shared check looks for past bindings in the Instance and each
+retained Context, including bindings set with a Plugin configuration. A binding
+still counts after its removal. Disabling an unbound name does not establish
+that a value was stored. A page does not wait
+for a person: `InstanceTextMask` reads what must be masked beside the pages, once
+for all rows of a page. The pages give that read one second; then they withhold
+the text until the stored secrets can be read, and no later page waits for the
+same read. The first page asked after it ended shows the text.
+Diagnostic exports do not include the API token
 file. The token never belongs in URLs, logs, traces, exports, or Git. Secret
 resolution does not become a general configuration fallback.
 
@@ -170,12 +201,11 @@ later permission or metadata revision; a reused view cannot reuse an older
 execution's secret authority. A name absent at admission may additionally resolve through
 `SameRunSecretWrites`: the canonical latest successful own-execution
 `agents.store_secret` Operation must name the current Context and return the
-matching opaque reference. The shared stable command derivation must select a
-FINALIZED backend receipt with the same Context, name and revision, and the
-current own-Context declaration must still bind that revision. Missing,
+matching opaque reference. The current own-Context declaration must still bind
+the lifetime that the shared stable command derivation gives that write. Missing,
 disabled, removed or replaced bindings refuse resolution. The proof reads the
-existing resident canonical state and backend receipt; it holds no grant map
-and survives recovery only when those authorities survive. It neither changes
+existing resident canonical state; it holds no grant map
+and survives recovery only when that state survives. It neither changes
 consumer permissions nor refreshes admitted MCP or IM configuration.
 
 A secret reference may appear in any argument of a call the Host carries out.
@@ -208,8 +238,8 @@ and `browser.fill.value`. A sink that is not on the table still rejects a
 reference. Persisted fills resolve the exact secret revisions selected by the
 owning Context's effective configuration. The only binding owners are Instance
 and Context. An execution-local resolver can also observe a newly committed
-secret write from that same execution after checking its successful Operation,
-finalized secret receipt and current Context declaration; it does not confer
+secret write from that same execution after checking its successful Operation
+and current Context declaration; it does not confer
 another owner's secret authority.
 
 `web.request` also substitutes in `params`, `json`, `data`, `cookies`,
@@ -231,7 +261,7 @@ after their specifications are approved and delivered.
 
 - `packages/perdura/tests/unit/app/`
 - `packages/perdura/tests/unit/infra/runtime/sandbox/test_shell_secret_injection.py`
-- `packages/perdura/tests/unit/infra/runtime/execution/test_mcp_secret_recording.py`
+- `packages/perdura/tests/unit/infra/runtime/effects/test_context_effects.py`
 - `packages/perdura/tests/integration/api/test_http_sdk_settings_secrets_setup.py`
 
 ## TLS trust follows the execution configuration
@@ -272,9 +302,56 @@ with the execution's own trust.
 Secret recovery is rotation or re-entry through the owning setup/configuration
 surface. A missing or unreadable credential produces a typed boundary failure;
 the Runtime does not guess another owner or log plaintext for diagnosis. A
-crash before Actor commitment aborts prepared revisions and retains the last
-committed revision; a crash after a structural command receipt finalizes the
-new revision and removes superseded material.
+crash before the commit leaves the last committed revision in force and at most
+an unreferenced value; a crash after the commit leaves the new revision in force
+and at most the superseded value. The next Host start deletes either one.
+Rotation and Instance removal delete the superseded value right after their
+commit, and so does the Host when it disables a value it obtained itself, such as
+the sign-in of an email grant that ended: that value is of no more use to anyone.
+A Context binding that a person or an Agent disables or removes keeps its value
+until the next Host start, because an execution admitted earlier resolves its
+exact revision.
+A keychain may answer only after a person did, so no secret write waits for the
+store under the admission of the Instance.
+[`perdura.app.secret_writes`](../../packages/perdura/src/perdura/app/secret_writes.py)
+is the one way a command binds new values: it checks under the admission, gives
+it back while the values are stored, and runs every check again under the
+admission that commits.
+Writes, deletions and reads of the store all run in a thread of their own, never
+in one the Host shares, so a locked store keeps neither the stop of the Host nor
+the end of its process waiting.
+
+A read may wait for a person as well, so no read of the store runs on the event
+loop of the Host.
+[`perdura.app.secret_reads`](../../packages/perdura/src/perdura/app/secret_reads.py)
+is the one way to a value. The store asks it for every read. On the event loop a
+read happens only inside an attempt of `read_secrets`: the attempt ends where it
+needs a value, gives back its hold, a thread of its own asks the store, and the
+attempt runs again from its first check. An attempt therefore asks before its
+first effect. A read on the event loop outside an attempt is refused before it
+reaches the store. Only the use that needs the value waits; a use that is
+cancelled leaves the answer to nobody, and a process ends without waiting for
+it. A value stays with the use that read it and ends with that use.
+
+A Plugin reads secrets with a call that answers at once. Before the Host calls a
+package that took `secrets` or a Context secret resolver, it reads what that
+package may ask for and keeps it for this call and the work this call starts. A
+package that took neither waits for nothing. Other code of a package, such as a
+task it started by itself, may read with the same call. The released port then
+lets a thread ask the store and holds the event loop until it answers, for three
+seconds at most; after that the read fails and says to use a worker thread,
+which can wait for a person.
+
+What only states whether a secret is there, such as the settings page and the
+quick health check, reads committed bindings and asks the store nothing.
+
+A write uses each value until it ends. A write that ends without having seen
+committed state name its value, because it was refused, failed or cancelled,
+gives the value to the Host, also when the store answers only after the caller
+left. The Host then reads committed state and deletes the value if nothing names
+it and no other write uses it. A crash leaves this to the next Host start, and
+the keyring backend lists a name before it stores the value, so the start finds
+every value.
 
 ## External prerequisites
 

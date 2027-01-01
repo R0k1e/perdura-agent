@@ -3,9 +3,8 @@
 from pathlib import Path
 
 import pytest
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.context_sandbox_profile import code_authority, compiled_for_code
 from helpers.host_environment import real_host_execution_snapshot
-from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import (
@@ -16,14 +15,11 @@ from perdura.abi.execution.sandbox import (
     sandbox_profile_allows,
     sandbox_profile_excludes_path,
 )
-from perdura.abi.plugin.capability import AccessScope
+from perdura.abi.execution.workdir import runtime_environment_root
+from perdura.abi.plugin.access_level import AccessScope, FilesystemObjectExtent
 from perdura.abi.plugin.module_reference import PluginModulePackage
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
+from perdura.abi.plugin.permission import PermissionLevel
 from perdura.abi.tool.availability import AgentRole
-from perdura.infra.persistence.context.layout import (
-    runtime_environment_root,
-    step_output_root,
-)
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,
@@ -33,24 +29,16 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HostFilesystemResources,
     UnpublishedHostStorageError,
 )
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.kernel.execution.models import AttemptOrdinal
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.execution.termination import core_dump_path
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    OperationId,
     PluginContentDigest,
     PluginName,
     RunId,
@@ -75,40 +63,17 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
     scratch.mkdir()
     monkeypatch.setattr(access_profile, "SANDBOX_TEMPORARY_DIRECTORY", str(scratch))
     context_id, run_id = ContextId("context"), RunId("run")
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Context",
-                goal="",
-            )
-        )
+    record = ContextRecord(
+        context_id=context_id,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Context",
+        instructions="",
     )
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=context_id, run_id=run_id, operation_id=OperationId("admit")
-        ),
-        ContextLineage(nodes=(state.record,), sandbox=sandbox),
-        configuration=resolve_context(
-            ContextLineage(nodes=(state.record,), sandbox=sandbox)
-        ),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-    activation = RunActivation(
-        file_policy=CurrentFilePolicy(
-            instance_id=InstanceId("run-sandbox-profile"),
-            context_id=state.record.context_id,
-            goal_epoch=state.record.permission_goal_epoch,
-            lineage=ContextLineage(nodes=(state.record,), sandbox=sandbox),
-        ),
-        goal_signature=state.record.goal_signature,
-        run=state.run(run_id),
-        attempt=AttemptOrdinal(1),
-        settings=ExecutionSettings(sandbox=sandbox),
+    authority = code_authority(
+        record,
+        InstanceId("run-sandbox-profile"),
+        lineage=ContextLineage(nodes=(record,), sandbox=sandbox),
     )
     roots = ContextFilesystemRoots(
         workspace_namespace=FilesystemNamespace.TASK,
@@ -148,8 +113,9 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
         sealed_runtime_roots=lambda root: (),
         plugin_packages=lambda activation: (package,),
     )
-    compiled = resolver(
-        activation=activation,
+    compiled = compiled_for_code(
+        resolver,
+        authority,
         projection=projection,
         runtime_root=tmp_path / "runtime",
         environment_root=tmp_path / "runtime",
@@ -158,13 +124,19 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
         isolation_released=isolation_released,
     )
     profile = compiled.profile
-    publication = resolver.publication_profile(
-        activation=activation,
+    publication = resolver.compile_for_owner(
+        policy=authority.policy,
+        configuration=authority.configuration,
         projection=projection,
         runtime_root=tmp_path / "runtime",
         environment_root=tmp_path / "runtime",
         media_inputs_root=tmp_path / "runtime" / "artifacts" / "media-inputs",
-    )
+        constructor_private_tmp=False,
+        runtime_ipc_root=None,
+        isolation_released=False,
+        publication_only=True,
+        constructs_process_home=True,
+    ).profile
     # Publication prepares a source, never bypasses its read authorization.
     # The source profile is distinct even in full-access: hard Host storage
     # and future sibling stores do not become publishable through this service.
@@ -175,7 +147,7 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
     token.write_text("synthetic operator token")
     resources = HostFilesystemResources(
         None,
-        instance_id=activation.file_policy.instance_id,
+        instance_id=authority.policy.instance_id,
         storage_profile=publication,
     )
     try:
@@ -199,20 +171,10 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
             resources.prepare_host_target(str(token))
     finally:
         resources.close()
-    for next_run_id, next_attempt in ((run_id, 2), (RunId("next-run"), 1)):
-        next_invocation = activation.run.invocation.model_copy(
-            update={"run_id": next_run_id}
-        )
-        next_activation = activation.model_copy(
-            update={
-                "run": activation.run.model_copy(
-                    update={"invocation": next_invocation}
-                ),
-                "attempt": AttemptOrdinal(next_attempt),
-            }
-        )
-        next_profile = resolver(
-            activation=next_activation,
+    for next_run_id in (run_id, RunId("next-run")):
+        next_profile = compiled_for_code(
+            resolver,
+            authority,
             projection=projection.model_copy(update={"run_id": next_run_id}),
             runtime_root=tmp_path / "runtime",
             environment_root=tmp_path / "runtime",
@@ -252,7 +214,7 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
     )
 
 
-def test_step_output_spool_is_writable_inside_protected_run_runtime(
+def test_media_inputs_are_writable_inside_protected_run_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Keep the runtime scratch exception separate from confinement targets.
@@ -260,39 +222,14 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
     scratch.mkdir()
     monkeypatch.setattr(access_profile, "SANDBOX_TEMPORARY_DIRECTORY", str(scratch))
     context_id, run_id = ContextId("context"), RunId("run")
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Context",
-                goal="",
-            )
-        )
+    record = ContextRecord(
+        context_id=context_id,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Context",
+        instructions="",
     )
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=context_id, run_id=run_id, operation_id=OperationId("admit")
-        ),
-        ContextLineage(nodes=(state.record,)),
-        configuration=resolve_context(ContextLineage(nodes=(state.record,))),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-    activation = RunActivation(
-        file_policy=CurrentFilePolicy(
-            instance_id=InstanceId("run-sandbox-profile"),
-            context_id=state.record.context_id,
-            goal_epoch=state.record.permission_goal_epoch,
-            lineage=ContextLineage(nodes=(state.record,)),
-        ),
-        goal_signature=state.record.goal_signature,
-        run=state.run(run_id),
-        attempt=AttemptOrdinal(1),
-        settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
-    )
+    authority = code_authority(record, InstanceId("run-sandbox-profile"))
     roots = ContextFilesystemRoots(
         workspace_namespace=FilesystemNamespace.TASK,
         workspace_owner_context_id=context_id,
@@ -331,18 +268,16 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
         plugin_packages=lambda activation: (),
     )
 
-    profile = resolver(
-        activation=activation,
+    profile = compiled_for_code(
+        resolver,
+        authority,
         projection=projection,
         runtime_root=runtime_root,
         environment_root=runtime_root,
         media_inputs_root=runtime_root / "artifacts" / "media-inputs",
         constructor_private_tmp=False,
     ).profile
-    spool_root = step_output_root(runtime_root / "artifacts")
-    spool_file = spool_root / "step.txt"
-    identity = derive_run_runtime_identity(context_id, run_id, activation.attempt)
-    dump = core_dump_path(runtime_root / "artifacts", identity)
+    dump = core_dump_path(runtime_root / "artifacts", "own-residency")
     for path in (dump, dump.with_suffix(".json.tmp")):
         assert not sandbox_profile_allows(
             profile,
@@ -385,13 +320,6 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
         op="write",
         selectors={"path": str(foreign_environment / "lib" / "package.py")},
     )
-    assert str(spool_root.resolve()) in profile.runtime_rw_paths
-    assert sandbox_profile_allows(
-        profile,
-        scope=AccessScope.FILE,
-        op="write",
-        selectors={"path": str(spool_file.resolve())},
-    )
     media_file = runtime_root / "artifacts" / "media-inputs" / "digest" / "input"
     assert sandbox_profile_allows(
         profile,
@@ -424,45 +352,20 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
     )
 
 
-@pytest.mark.parametrize("staging_name", ("step-output", "media-inputs", "environment"))
+@pytest.mark.parametrize("staging_name", ("media-inputs", "environment"))
 @pytest.mark.parametrize("target_kind", ("boot", "sibling_run", "shared_native"))
 def test_runtime_staging_symlink_cannot_export_a_protected_write_grant(
     tmp_path: Path, staging_name: str, target_kind: str
 ) -> None:
     context_id, run_id = ContextId("context"), RunId("run")
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Context",
-                goal="",
-            )
-        )
+    record = ContextRecord(
+        context_id=context_id,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Context",
+        instructions="",
     )
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=context_id, run_id=run_id, operation_id=OperationId("admit")
-        ),
-        ContextLineage(nodes=(state.record,)),
-        configuration=resolve_context(ContextLineage(nodes=(state.record,))),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
-    activation = RunActivation(
-        file_policy=CurrentFilePolicy(
-            instance_id=InstanceId("run-sandbox-profile"),
-            context_id=state.record.context_id,
-            goal_epoch=state.record.permission_goal_epoch,
-            lineage=ContextLineage(nodes=(state.record,)),
-        ),
-        goal_signature=state.record.goal_signature,
-        run=state.run(run_id),
-        attempt=AttemptOrdinal(1),
-        settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
-    )
+    authority = code_authority(record, InstanceId("run-sandbox-profile"))
     roots = ContextFilesystemRoots(
         workspace_namespace=FilesystemNamespace.TASK,
         workspace_owner_context_id=context_id,
@@ -515,8 +418,9 @@ def test_runtime_staging_symlink_cannot_export_a_protected_write_grant(
         else "artifact root cannot be a symbolic link"
     )
     with pytest.raises(ValueError, match=refusal):
-        resolver(
-            activation=activation,
+        compiled_for_code(
+            resolver,
+            authority,
             projection=projection,
             runtime_root=runtime_root,
             environment_root=runtime_root,

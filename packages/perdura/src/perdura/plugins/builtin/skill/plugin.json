@@ -10,13 +10,7 @@
       "description": {
         "en": "Lets Agents find and turn on Skills for their work.",
         "zh-CN": "让 Agent 查找并启用工作所需的技能。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.skill.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

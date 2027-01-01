@@ -6,7 +6,7 @@ export const SEEN_DWELL_MS = 1000;
 // A Message is in view when this share of it is, or when it covers this share of
 // the viewport: a Message taller than the viewport can never be shown whole.
 const VISIBLE_SHARE = 0.6;
-const THRESHOLDS = Array.from({ length: 11 }, (_, step) => step / 10);
+const THRESHOLDS = Array.from({ length: 11 }, (_, codeRun) => codeRun / 10);
 const MESSAGE_ROW = "[data-chat-message-id]";
 
 function inView(entry: IntersectionObserverEntry): boolean {

@@ -1,8 +1,7 @@
-"""Per-task link-map: the visible tool subset for one runtime shell.
+"""The names of the Tools one Agent sees, as a package of v0.1.4 states them.
 
-Link visibility is no longer an authorization surface. It is a runtime
-projection of the registered tool catalog after startup/runtime feature
-selection, and is not a second source of truth for file/process permissions.
+No Host interface takes or gives one; which Tools an Agent sees is decided by
+their declared availability.
 """
 
 from __future__ import annotations
@@ -11,10 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 
 class LinkMap(BaseModel):
-    """Per-task projection of the visible tool subset.
-
-    Never persisted; recomputed from the runtime tool registry.
-    """
+    """Modules, top-level Tools and `module.tool` names that are visible."""
 
     model_config = ConfigDict(frozen=True)
 

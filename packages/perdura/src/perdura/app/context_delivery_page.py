@@ -11,7 +11,7 @@ import heapq
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, unique
 from itertools import chain, islice
@@ -20,13 +20,13 @@ from perdura.contracts.dashboard.deliveries import (
     DashboardDeliveryPage,
     DashboardDeliveryView,
 )
-from perdura.kernel.communication.attention_queries import (
+from perdura.kernel.communication.channel_rows import message_row
+from perdura.kernel.communication.deliveries import (
     DeliveredMessage,
     DeliveredMessages,
 )
-from perdura.kernel.communication.read_index import communication_index
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -41,7 +41,7 @@ class _Phase(StrEnum):
 class DeliverySource:
     """One readable Context and what it has delivered."""
 
-    state: ContextState
+    context_id: ContextId
     deliveries: DeliveredMessages
 
 
@@ -129,7 +129,7 @@ def _stream(
 ) -> Iterator[tuple[_Phase, ContextId, DeliveredMessage]]:
     streams: list[Iterator[tuple[_Phase, ContextId, DeliveredMessage]]] = []
     for source in sources:
-        context_id = source.state.record.context_id
+        context_id = source.context_id
         entries = (
             source.deliveries.unread
             if phase is _Phase.UNREAD
@@ -149,16 +149,55 @@ def _stream(
     )
 
 
+type _Entry = tuple[_Phase, ContextId, DeliveredMessage]
+
+
+@dataclass(frozen=True)
+class DeliveryPage:
+    """The deliveries one page shows, before their Messages are read."""
+
+    entries: tuple[_Entry, ...]
+    more: bool
+    unread_count: int
+    period_count: int
+    # Whether a Context holds older deliveries than its bounded read examined.
+    truncated: bool
+
+    def view(
+        self,
+        excerpts: Mapping[tuple[ContextId, MessageId], str],
+        *,
+        unreadable: bool,
+        observed_at: OccurredAt,
+    ) -> DashboardDeliveryPage:
+        return DashboardDeliveryPage(
+            observed_at=observed_at,
+            items=tuple(
+                DashboardDeliveryView(
+                    context_id=context_id,
+                    channel_id=entry.channel_id,
+                    message_id=entry.message_id,
+                    occurred_at=entry.occurred_at,
+                    excerpt=excerpts[context_id, entry.message_id],
+                    unread=phase is _Phase.UNREAD,
+                )
+                for phase, context_id, entry in self.entries
+            ),
+            unread_count=self.unread_count,
+            period_count=self.period_count,
+            incomplete=unreadable or self.truncated,
+            next_cursor=_encode(*self.entries[-1]) if self.more else None,
+        )
+
+
 def delivery_page(
     sources: Sequence[DeliverySource],
     *,
-    unreadable: int,
-    observed_at: OccurredAt,
     since: float | None,
     until: float | None,
     limit: int,
     cursor: str | None,
-) -> DashboardDeliveryPage:
+) -> DeliveryPage:
     """The next `limit` deliveries after `cursor`: unread first, then the period's."""
 
     position = None if cursor is None else _decode(cursor)
@@ -174,21 +213,25 @@ def delivery_page(
         since,
         until,
     )
-    taken = list(islice(chain(unread_stream, read_stream), limit + 1))
-    page, more = taken[:limit], len(taken) > limit
-    by_context = {source.state.record.context_id: source for source in sources}
-    items = tuple(
-        _view(by_context[context_id], phase, entry) for phase, context_id, entry in page
-    )
-    return DashboardDeliveryPage(
-        observed_at=observed_at,
-        items=items,
+    taken = tuple(islice(chain(unread_stream, read_stream), limit + 1))
+    return DeliveryPage(
+        entries=taken[:limit],
+        more=len(taken) > limit,
         unread_count=sum(len(source.deliveries.unread) for source in sources),
         period_count=sum(_count(source.deliveries, since, until) for source in sources),
-        incomplete=unreadable > 0
-        or any(_truncated(source.deliveries, since) for source in sources),
-        next_cursor=_encode(page[-1][0], page[-1][1], page[-1][2]) if more else None,
+        truncated=any(_truncated(source.deliveries, since) for source in sources),
     )
+
+
+def delivery_excerpts(
+    rows: RowReader, *, identities: tuple[MessageId, ...]
+) -> dict[MessageId, str]:
+    """The words by which a page names each of these Messages."""
+
+    return {
+        identity: message_preview_text(message_row(rows, identity))
+        for identity in identities
+    }
 
 
 def _count(
@@ -217,20 +260,3 @@ def _truncated(deliveries: DeliveredMessages, since: float | None) -> bool:
         default=None,
     )
     return since is None or oldest is None or since < oldest
-
-
-def _view(
-    source: DeliverySource, phase: _Phase, entry: DeliveredMessage
-) -> DashboardDeliveryView:
-    communication = source.state.communication
-    message = communication_index(communication).message(entry.message_id)
-    if message is None:
-        raise ValueError("A delivery names a Message its Context does not hold")
-    return DashboardDeliveryView(
-        context_id=source.state.record.context_id,
-        channel_id=entry.channel_id,
-        message_id=MessageId(entry.message_id),
-        occurred_at=entry.occurred_at,
-        excerpt=message_preview_text(message),
-        unread=phase is _Phase.UNREAD,
-    )

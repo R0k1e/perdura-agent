@@ -8,7 +8,7 @@ import pytest
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.json_narrowing import as_dict, as_list
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 def _field(document: object, key: str) -> dict[str, object]:

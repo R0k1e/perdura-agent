@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "memory-index-walks-every-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of 2026-12-25: one form for bringing the memory index level with its files."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized replacing the memory store's second directory cache with one walk per read."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The memory store reads its files in one way, on load, on read and after a write."
+acceptance = ["Every external change reaches the next read.", "A read of an unchanged store lists no directory on disk and parses no document.", "One unreadable file is named with its reason and denies nothing else."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The plugin reads each configured value by the format its manifest declares."
+acceptance = ["Text that states a number is accepted.", "Any other value is refused with the field name."]
+
+[change.contract.autonomy]
+allowed = ["Choose the shape of the index in memory"]
+requires_confirmation = ["Removing a setting from the plugin", "Reading document bytes again when nothing changed"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Keep one fingerprint per file, walk the captured directory table on each read and delete the directory trust."

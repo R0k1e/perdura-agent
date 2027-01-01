@@ -1,15 +1,16 @@
 """Recorded namespace and prompt fixtures independent of an actor hierarchy."""
 
 from perdura.abi.notice.agent_context import (
+    AgentDataPlaneSection,
+    AgentDataPlaneSectionKind,
+    SectionPlacement,
+    TimezonePolicy,
+)
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
-    AgentDataPlaneSection,
-    AgentDataPlaneSectionKind,
     AgentDataPlaneVariable,
-    AgentPromptWindowPolicy,
-    SectionPlacement,
-    TimezonePolicy,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
@@ -31,6 +32,8 @@ from perdura.kernel.execution.agent_prompt_segments import (
 )
 from perdura.kernel.execution.code_history import CodeHistoryState
 from perdura.primitive.identities import MessageId, StepId, StepSeq
+
+from helpers.window_policies import window_policy
 
 
 def resident_variable(
@@ -154,7 +157,7 @@ def namespace_snapshot(
         timezone_policy=TimezonePolicy(),
         namespace_observation=observation,
         current_visible_messages=(),
-        window_policy=AgentPromptWindowPolicy.for_recorded_window(
+        window_policy=window_policy(
             RetainedTurnWindow.unbounded(), replay_retained_calls=True
         ),
         current_step_index=StepSeq(step_index),

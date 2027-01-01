@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-subscription-state"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue the approved v7 Runtime convergence plan: a subscription Handle reads the owning Context's current snapshot, including the status and firing count after later CodeRuns."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized the continued native Runtime refactor and correction of product gaps revealed by the migrated tests."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A retained subscription Handle and one resolved by its id both read the owning Context's current committed state, including cancelled or exhausted subscriptions."
+acceptance = ["A real Host's native code registers and cancels subscriptions, reads the retained and resolved Handles before and after each timer firing, and observes the committed counts, source and status. Reads use the existing indexed snapshot lookup and reject subscriptions outside the owning Context. The legacy Step path retains its existing semantics."]
+
+[change.contract.autonomy]
+allowed = ["Correct native subscription object resolution and use its current snapshot when reading subscription state."]
+requires_confirmation = ["Changing a v7 architectural decision or introducing a new authoritative cache."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce stale and unresolved native subscription Handles through the real Host, repair their shared snapshot projection and validate active and terminal cases."

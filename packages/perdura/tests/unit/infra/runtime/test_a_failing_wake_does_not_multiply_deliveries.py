@@ -1,29 +1,47 @@
-"""A wake that fails before reading leaves its input for the next wake once.
+"""An input a failed Inference left passes to the next one, once.
 
-Each case drives one Context through a real ContextActor on SQLite: events
-wake executions that fail before their first Step, and the Messages nobody
-read wait. However many executions fail, each unread Message keeps the
-delivery it arrived with and one delivery carried into the latest execution,
-the next wake reads each of them once, and an execution that does read
-receives every one of them.
+Each case drives one Context on a real store: timer events wake native
+Inferences that fail before they read, and the Messages nobody read wait.
+However many Inferences fail, each unread Message stays one input: the next
+Inference takes every input one that failed left, so none is lost, and none is
+copied.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from helpers.aging_context import (
-    AgingContext,
-    open_aging_context,
-    recover_aging_context,
+from helpers.context_store import CONTEXT
+from helpers.event_rows import waiting_timers
+from helpers.lived_context import LivedContext, open_lived_context
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.plugin.events import (
+    FIRE_EVENT_TIMER,
+    REGISTER_EVENT_SUBSCRIPTION,
+    EventSubscription,
+    EventSubscriptionOrigin,
+    FireEventTimer,
+    RegisterEventSubscription,
+    SubscriptionId,
+    TimerAtSource,
 )
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.execution_input import pending_context_deliveries
-from perdura.primitive.identities import MessageId, RunId
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.context.code_run_state import InferencePhase
+from perdura.kernel.context.rows import INFERENCE, INPUT
+from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.run.failure import RunFailure
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
+
+_FAILED = RunFailure(
+    category=ErrorCategory.SANDBOX_FAILED,
+    developer=DeveloperDiagnostic(summary="wake failed"),
+    agent_sentence="This Agent did not complete.",
+    exit_code=1,
+)
 
 
 def _event(label: str) -> MessageId:
@@ -34,69 +52,110 @@ def _left(failures: int) -> list[MessageId]:
     return [_event(f"failing-{index}") for index in range(failures)]
 
 
-async def _fail_repeatedly(context: AgingContext, failures: int) -> list[RunId]:
-    await context.read_wake("settled")
-    return [await context.failing_wake(f"failing-{index}") for index in range(failures)]
+async def _fire(context: LivedContext, label: str) -> MessageId:
+    """A one-shot timer is registered and fires."""
+
+    at = context.time + 1
+    await context.happens(
+        REGISTER_EVENT_SUBSCRIPTION,
+        RegisterEventSubscription(
+            subscription=EventSubscription(
+                filesystem_source=None,
+                origin=EventSubscriptionOrigin.AGENT,
+                subscription_id=SubscriptionId(f"{label}-timer"),
+                owner_context_id=CONTEXT,
+                source=TimerAtSource(fire_at=at + 1),
+            ),
+            event_message_id=MessageId(f"{label}-registered"),
+            occurred_at=OccurredAt(at),
+        ),
+    )
+    (pending,) = await context.read(waiting_timers)
+    await context.happens(
+        FIRE_EVENT_TIMER,
+        FireEventTimer(
+            schedule_id=pending.schedule_id,
+            fired_at=OccurredAt(context.time + 2),
+            event_message_id=_event(label),
+        ),
+    )
+    context.time += 2
+    return _event(label)
+
+
+async def _read_wake(context: LivedContext, label: str) -> OperationId:
+    """An event wakes an Inference, which reads it and replies."""
+
+    inference = await context.goes_on(await _fire(context, label))
+    await context.concludes(inference, "Read.")
+    return inference.origin.operation_id
+
+
+async def _fail_repeatedly(context: LivedContext, failures: int) -> list[OperationId]:
+    await _read_wake(context, "settled")
+    failed = []
+    for index in range(failures):
+        inference = await context.goes_on(await _fire(context, f"failing-{index}"))
+        await context.fails(inference, _FAILED)
+        failed.append(inference.origin.operation_id)
+    return failed
+
+
+@pytest.fixture
+async def context(tmp_path: Path) -> AsyncIterator[LivedContext]:
+    lived = await open_lived_context(tmp_path / "context.db", layer=AgentRole.WORKSPACE)
+    try:
+        yield lived
+    finally:
+        await lived.close()
 
 
 @pytest.mark.parametrize("failures", [2, 8])
-async def test_repeated_failing_wakes_keep_two_deliveries_per_unread_message(
-    tmp_path: Path, failures: int
+async def test_repeated_failing_wakes_keep_one_input_per_unread_message(
+    context: LivedContext, tmp_path: Path, failures: int
 ) -> None:
-    async with open_aging_context(tmp_path) as context:
-        failed = await _fail_repeatedly(context, failures)
-        state = context.state
-        assert all(state.run(run_id).phase is RunPhase.FAILED for run_id in failed)
-
-        deliveries = {
-            message_id: state.inbox.deliveries_of_message(message_id)
-            for message_id in _left(failures)
-        }
-        assert [len(given) for given in deliveries.values()] == [2] * failures
-        assert {given[-1].run_id for given in deliveries.values()} == {failed[-1]}
-        assert {item.phase for given in deliveries.values() for item in given} == {
-            RunInboxDeliveryPhase.PENDING
-        }
-        assert [item.message_id for item in pending_context_deliveries(state)] == _left(
-            failures
+    failed = await _fail_repeatedly(context, failures)
+    for inference_id in failed:
+        admission = await context.read(
+            lambda rows, key=inference_id: rows.get(INFERENCE, key)
         )
+        assert admission.lifecycle.phase is InferencePhase.FAILED
 
-        recovered = await recover_aging_context(tmp_path, context.definitions)
-        assert recovered.inbox.deliveries == state.inbox.deliveries
+    left = _left(failures)
+    inputs = await context.read(lambda rows: rows.all(INPUT))
+    held = [entry for entry in inputs if entry.message_id in left]
+    # Each unread Message is one input, handed on to the latest Inference.
+    assert [entry.message_id for entry in held] == left
+    assert [
+        None if entry.claimed_by is None else entry.claimed_by.consumer_id
+        for entry in held
+    ] == [str(failed[-1])] * failures
+    latest = await context.read(lambda rows: rows.get(INFERENCE, failed[-1]))
+    assert list(latest.additional_input_ids) == left[:-1]
 
-
-async def test_more_failed_wakes_add_deliveries_per_message_not_per_run(
-    tmp_path: Path,
-) -> None:
-    observed = {}
-    for failures in (3, 9):
-        root = tmp_path / str(failures)
-        root.mkdir()
-        async with open_aging_context(root) as context:
-            await _fail_repeatedly(context, failures)
-            state = context.state
-            observed[failures] = (len(state.inbox.frames), len(state.inbox.deliveries))
-
-    (frames_before, deliveries_before), (frames_after, deliveries_after) = (
-        observed[3],
-        observed[9],
-    )
-    assert deliveries_after - deliveries_before <= 2 * (frames_after - frames_before)
+    reopened = await context.reopened(tmp_path / "context.db")
+    try:
+        assert await reopened.read(lambda rows: rows.all(INPUT)) == inputs
+    finally:
+        await reopened.close()
 
 
-async def test_the_execution_that_reads_receives_every_input_the_failures_left(
-    tmp_path: Path,
+async def test_a_later_wake_reads_the_inputs_failed_inferences_left(
+    context: LivedContext,
 ) -> None:
     failures = 4
-    async with open_aging_context(tmp_path) as context:
-        await _fail_repeatedly(context, failures)
-        reader = await context.read_wake("reader")
-        state = context.state
+    await _fail_repeatedly(context, failures)
+    reader = await _read_wake(context, "reader")
 
-        (step,) = state.steps_of(reader)
-        left = _left(failures)
-        assert [
-            message_id for message_id in step.inbox_message_ids if message_id in left
-        ] == left
-        assert all(state.inbox.has_consumed(message_id) for message_id in left)
-        assert pending_context_deliveries(state) == ()
+    admission = await context.read(lambda rows: rows.get(INFERENCE, reader))
+    left = _left(failures)
+    assert admission.lifecycle.phase is InferencePhase.SUCCEEDED
+    # The wake reads every input the failed Inferences left, each once.
+    assert list(admission.additional_input_ids) == left
+    inputs = await context.read(lambda rows: rows.all(INPUT))
+    assert [
+        entry.claimed_by.consumer_id
+        for entry in inputs
+        if entry.message_id in left and entry.claimed_by is not None
+    ] == [str(reader)] * failures
+    assert all(entry.claimed_by is not None for entry in inputs)

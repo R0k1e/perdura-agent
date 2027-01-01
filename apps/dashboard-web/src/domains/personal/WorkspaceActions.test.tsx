@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readWorkDirectoryPreferences } from "@/app/workDirectoryPreferences";
 import { WorkspaceActions } from "./WorkspaceActions";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
+import { PersonalSidebar } from "./PersonalSidebar";
 import { WorkspaceShellStoreProvider } from "@/app/workspaceShellStore";
 import { DialogLayer } from "@/shell/DialogLayer";
 import { useWorkspaceStore } from "@/app/workspaceStore";
@@ -24,7 +25,42 @@ vi.mock("@/app/useConnectionApi", async () => {
 const openPersonalPage = vi.hoisted(() => vi.fn());
 vi.mock("@/app/useWorkspaceNavigation", () => ({ useWorkspaceNavigation: () => ({ openPersonalPage }) }));
 afterEach(() => { vi.unstubAllGlobals(); openPersonalPage.mockClear(); useWorkspaceStore.setState({ selectedContextTarget: null, activeCenterKind: "home" }); });
-const target = { connectionId: "remote", contextId: "owner", runId: null };
+const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
+
+it("offers the same named actions from a sidebar row by right click and keyboard", async () => {
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async () => Response.json(detail("owner", 4)))));
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const client = new QueryClient();
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const entry = { ...detail("owner", 4), title: "Research", layer: "workspace", lifecycle: "open", availability: "available", waits_only_for_reply: false } as const;
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider>
+      <PersonalSidebar brand="Perdura" brandAction={null} active="home" activeTarget={null}
+        labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]}
+        entries={[entry]} connectionId="remote" onNavigate={vi.fn()} onOpenWork={vi.fn()} footer={null} />
+    </NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    const row = container.querySelector<HTMLButtonElement>('button[aria-label^="Research"]')!;
+    const key = (value: string, shiftKey = false) => act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: value, shiftKey, bubbles: true }));
+    });
+    const checkMenu = async () => {
+      const menu = document.querySelector('[role="menu"][aria-label="Work actions"]')!;
+      const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      expect(items.map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Pin", "Archive"]);
+      await observe(() => expect(items[1].disabled).toBe(false));
+      expect(document.activeElement).toBe(items[0]);
+      await key("Escape");
+      expect(document.activeElement).toBe(row);
+    };
+    await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
+    await checkMenu();
+    await key("F10", true);
+    await checkMenu();
+  } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
+});
 
 it("moves keyboard focus through workspace menu actions and returns Escape to its opener", async () => {
   class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
@@ -77,6 +113,21 @@ it("keeps an unavailable menu focusable until its actions become enabled", async
   } finally { await view.close(); }
 });
 
+it("asks for a workspace only once its menu is opened", async () => {
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  const read = vi.fn(async () => Response.json(detail("owner", 4)));
+  vi.stubGlobal("fetch", createDashboardTestFetch(read));
+  const view = await mount(undefined, "Research notes", true);
+  try {
+    await view.render("second");
+    expect(read).not.toHaveBeenCalled();
+    await view.click("Work actions");
+    await observe(() => expect(document.querySelector<HTMLButtonElement>('[aria-label="Archive"]')?.disabled).toBe(false));
+    expect(read).toHaveBeenCalledOnce();
+  } finally { await view.close(); }
+});
+
 it("dismisses management menus on outside press and Escape while keeping archive review alive", async () => {
   class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
@@ -106,14 +157,14 @@ it("dismisses management menus on outside press and Escape while keeping archive
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally { await view.close(); }
 });
-const detail = (contextId: string, revision: number, lifecycle = "open") => ({ context_id: contextId, layer: "workspace", parent_context_id: null, title: contextId, goal: "Keep the material", lifecycle, revision, cursor: String(revision), observed_at: 1, application_count: 0, responsible: null });
+const detail = (contextId: string, revision: number, lifecycle = "open") => ({ context_id: contextId, layer: "workspace", parent_context_id: null, title: contextId, instructions: "Keep the material", lifecycle, revision, cursor: String(revision), observed_at: 1, application_count: 0, responsible: null });
 async function observe(check: () => void) { await act(async () => { await vi.waitFor(check, untilObserved); }); }
 async function mount(onAction?: () => void, workspaceTitle: string | null = "Research notes", menu = false) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
-  const render = async (contextId = "owner", lifecycle = "open", present = true) => { await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider>{present ? menu ? <WorkspaceActionMenu target={{ ...target, contextId }} title={workspaceTitle} lifecycle={lifecycle} /> : <WorkspaceActions target={{ ...target, contextId }} title={workspaceTitle} lifecycle={lifecycle} onAction={onAction} /> : <p>Another page</p>}<DialogLayer /></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>)); };
+  const render = async (contextId = "owner", lifecycle = "open", present = true) => { await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider>{present ? menu ? <WorkspaceActionMenu target={{ ...target, contextId }} title={workspaceTitle} lifecycle={lifecycle} /> : <WorkspaceActions renderActions={(actions) => actions} target={{ ...target, contextId }} title={workspaceTitle} lifecycle={lifecycle} onAction={onAction} /> : <p>Another page</p>}<DialogLayer /></NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>)); };
   const click = async (label: string) => { await act(async () => { const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.getAttribute("aria-label") === label || node.textContent === label); if (button === undefined) throw new Error(`Missing action ${label}`); button.click(); }); };
   await render();
   return { container, render, click, close: async () => { await act(async () => root.unmount()); container.remove(); client.clear(); } };
@@ -214,11 +265,11 @@ it("keeps the receipt mounted when canonical directory refetch removes the delet
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     if (init?.method === "POST") { deleted = true; return Response.json({ workspace_id: "owner", deleted_context_ids: ["owner"], phase: "deleted", backup_location: "/private/exact-selected-attempt" }); }
-    if (path === "/ui-api/v1/workspaces") { directoryReads++; return Response.json({ observed_at: 1, items: deleted ? [] : [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", title: null, goal: null, lifecycle: null, revision: null, availability: "unavailable", unavailable_reason: "writer quarantined" }] }); }
+    if (path === "/ui-api/v1/workspaces") { directoryReads++; return Response.json({ observed_at: 1, items: deleted ? [] : [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", title: null, instructions: null, lifecycle: null, revision: null, availability: "unavailable", unavailable_reason: "writer quarantined" }] }); }
     return Response.json({ detail: { code: "unavailable", detail: { context_id: "owner" }, message: "Context owner unavailable", request_id: "directory-delete" } }, { status: 503 });
   })));
   const api = createApiClient("https://workspace.example");
-  function Directory() { const query = useContextDirectoryQuery(api, "remote"); return <>{query.data?.items.map(item => <section data-owner={item.context_id} key={item.context_id}><WorkspaceActions target={{ ...target, contextId: item.context_id }} title={item.title} lifecycle={item.lifecycle ?? "unavailable"} /></section>)}</>; }
+  function Directory() { const query = useContextDirectoryQuery(api, "remote"); return <>{query.data?.items.map(item => <section data-owner={item.context_id} key={item.context_id}><WorkspaceActions renderActions={(actions) => actions} target={{ ...target, contextId: item.context_id }} title={item.title} lifecycle={item.lifecycle ?? "unavailable"} /></section>)}</>; }
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container); const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const click = async (text: string) => { await act(async () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === text)?.click()); };

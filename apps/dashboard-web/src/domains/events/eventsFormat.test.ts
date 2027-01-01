@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
 import { t } from "@/infra/i18n/t";
-import type { OperationOutcome, DashboardContextEventOutput } from "@/generated/ui/schemas";
+import { formatAbsoluteInstant } from "@/primitives/timeFormat";
+import type { OperationOutcome, ContextEventOutput } from "@/generated/ui/schemas";
 import {
   OutcomeClass,
   actionBody,
-  describeAction,
-  describeRule,
   describeSource,
   formatInterval,
-  formatTimestamp,
   outcomeClassOf,
+  sourceKindLabel,
+  sourceKindOf,
   sourceRecordFields,
   subscriptionStatusLabel,
   triggerExecutionSummary,
@@ -20,10 +20,9 @@ import {
 } from "./eventsFormat";
 import type { EventActivity } from "./eventsFormat";
 
-type EventOverrides = Partial<DashboardContextEventOutput> & {
+type EventOverrides = Partial<ContextEventOutput> & {
   context_id?: string;
   sourceKind?: "timer" | "webhook" | "file";
-  actionKind?: "msg" | "code";
   // "after" is not a wire schedule value: a one-shot relative timer is
   // `every` with `max_fires: 1`.
   schedule?: "at" | "every" | "cron" | null;
@@ -46,25 +45,22 @@ it("uses stop wording while explaining that cancellation is permanent", () => {
   } finally { setLocale(previous); }
 });
 
-function event(overrides: EventOverrides): DashboardContextEventOutput {
+function event(overrides: EventOverrides): ContextEventOutput {
   const sourceKind = overrides.sourceKind ?? overrides.source?.kind ?? "timer";
-  const actionKind = overrides.actionKind ?? overrides.action?.kind ?? "msg";
   const schedule = overrides.schedule ?? "at";
   const source = overrides.source ?? (sourceKind === "timer"
     ? schedule === "every" ? { kind: "timer", schedule: "every", seconds: overrides.interval_s ?? 60, max_fires: overrides.max_fires ?? 3 } : schedule === "cron" ? { kind: "timer", schedule: "cron", cron_expr: overrides.cron_expr ?? "0 * * * *", max_fires: overrides.max_fires ?? 3 } : { kind: "timer", schedule: "at", fire_at: overrides.fire_at ?? 0 }
     : sourceKind === "webhook"
       ? { kind: "webhook", endpoint_id: "hook", condition: null, ingress_url: "https://perdura.local:8443/ingress/v1/webhooks/hook" }
       : { kind: "file", root: "run_workdir", paths: ["**/*"], changes: ["modified"], recursive: true });
-  const action = overrides.action ?? (actionKind === "msg"
-    ? { kind: "msg", text: "wake" }
-    : { kind: "code", name: "code", program: "return None", arguments_ref: { python_value_id: "0".repeat(64) } });
-  const { context_id: _taskId, sourceKind: _sourceKind, actionKind: _actionKind, schedule: _schedule, fire_at: _fireAt, interval_s: _interval, max_fires: _maxFires, cron_expr: _cron, fired_at: _firedAt, ...rest } = overrides;
+  const { context_id: _taskId, sourceKind: _sourceKind, schedule: _schedule, fire_at: _fireAt, interval_s: _interval, max_fires: _maxFires, cron_expr: _cron, fired_at: _firedAt, ...rest } = overrides;
   return {
     event_id: "e1",
     origin: "agent",
     owner_context_id: _taskId ?? "context-a",
     source,
-    action,
+    action: null,
+    notify: "on_failure",
     status: "active",
     fire_count: 0,
     source_runtime: "ready",
@@ -73,13 +69,6 @@ function event(overrides: EventOverrides): DashboardContextEventOutput {
     last_fired_at: _firedAt ?? null,
     ...rest,
   };
-}
-
-function detailValue(
-  side: { detail: readonly { label: string; value: string }[] },
-  label: string,
-): string | undefined {
-  return side.detail.find((field) => field.label === label)?.value;
 }
 
 describe("formatInterval", () => {
@@ -113,7 +102,7 @@ describe("trigger presentation", () => {
   it("states an elapsed interval and a cron zone, and repeats a next fire only when the schedule does not name it", () => {
     const elapsedLine = triggerScheduleLine(event({ schedule: "every", interval_s: 86400, max_fires: 4, fire_at: 1_900_000_000 }));
     expect(elapsedLine).toContain(formatInterval(86400));
-    expect(elapsedLine).toContain(t("events.overview.nextFireAt", { at: formatTimestamp(1_900_000_000) }));
+    expect(elapsedLine).toContain(t("events.overview.nextFireAt", { at: formatAbsoluteInstant(1_900_000_000) }));
     expect(elapsedLine).not.toMatch(/day/i);
     expect(triggerScheduleFacts(event({ schedule: "every", interval_s: 86400, max_fires: 4, fire_at: 1_900_000_000 })).next).not.toBeNull();
     const cron = triggerScheduleLine(event({
@@ -123,11 +112,11 @@ describe("trigger presentation", () => {
     }));
     expect(cron).toContain(t("events.source.cronScheduled"));
     expect(cron).toContain("Asia/Shanghai");
-    expect(cron).toContain(t("events.overview.nextFireAt", { at: formatTimestamp(1_900_000_000) }));
+    expect(cron).toContain(t("events.overview.nextFireAt", { at: formatAbsoluteInstant(1_900_000_000) }));
     expect(cron).not.toContain("0 8 * * *");
     const once = triggerScheduleLine(event({ schedule: "at", fire_at: 1_800_000_000 }));
-    expect(once).toContain(formatTimestamp(1_800_000_000));
-    expect(once).not.toContain(t("events.overview.nextFireAt", { at: formatTimestamp(1_800_000_000) }));
+    expect(once).toContain(formatAbsoluteInstant(1_800_000_000));
+    expect(once).not.toContain(t("events.overview.nextFireAt", { at: formatAbsoluteInstant(1_800_000_000) }));
     expect(triggerScheduleFacts(event({ schedule: "at", fire_at: 1_800_000_000 })).next).toBeNull();
   });
 
@@ -161,42 +150,18 @@ describe("trigger presentation", () => {
     expect(triggerExecutionSummary(event({ source_runtime: "starting", status: "active" }), { source: false })).not.toContain(t("personal.sourceRuntime.starting"));
   });
 
-  it("keeps one original action body and the code action's arguments", () => {
-    const full = `Review the report\n${"x".repeat(200)}`;
-    const presented = actionBody({ kind: "msg", text: full });
-    expect(presented.collapses).toBe(true);
-    expect(presented.code).toBe(false);
-    expect(presented.text).toBe(full);
-    expect(presented.facts).toEqual([]);
-    expect(actionBody({ kind: "msg", text: "Review the report" }).collapses).toBe(false);
-    const program = `import os\n${"print(path)\n".repeat(8)}`;
-    const code = actionBody({
-      kind: "code",
-      name: "analyse",
-      program,
-      arguments_ref: { python_value_id: "0".repeat(64) },
-      arguments_excerpt: "{\"limit\": 3}",
-    });
+  it("states a wake action plainly and keeps a function's whole source with its name and notify setting", () => {
+    const wake = actionBody({ action: null, notify: "on_failure" });
+    expect(wake.code).toBe(false);
+    expect(wake.collapses).toBe(false);
+    expect(wake.text).toBe(t("events.action.wakeHeadline"));
+    expect(wake.facts).toEqual([]);
+    const source = `async def analyse(event):\n${"    print(event)\n".repeat(8)}`;
+    const code = actionBody({ action: { name: "analyse", code: source }, notify: "always" });
     expect(code.code).toBe(true);
-    expect(code.text).toBe(program);
-    expect(code.facts.map((field) => field.value)).toEqual(["analyse", "{\"limit\": 3}"]);
-  });
-});
-
-// `formatTimestamp` is a re-export of `primitives/timeFormat`'s
-// `formatAbsoluteInstant` — see `primitives/timeFormat.test.ts` for the
-// property-style coverage of the guard, the year rule, and the preferred
-// zone. These two cases pin the specific bugs this file used to carry on its
-// own: a guard that checked only `null`, and no year at all.
-describe("formatTimestamp", () => {
-  it("guards zero and negative instants the same as null, not just null", () => {
-    expect(formatTimestamp(0)).toBe(formatTimestamp(null));
-    expect(formatTimestamp(-1)).toBe(formatTimestamp(null));
-  });
-
-  it("shows a year once the instant falls outside the current year", () => {
-    const lastYear = Math.floor(Date.UTC(new Date().getUTCFullYear() - 1, 0, 5) / 1000);
-    expect(formatTimestamp(lastYear)).toMatch(/\d{4}/);
+    expect(code.collapses).toBe(true);
+    expect(code.text).toBe(source);
+    expect(code.facts.map((field) => field.value)).toEqual(["analyse", t("events.notify.always")]);
   });
 });
 
@@ -221,13 +186,13 @@ describe("describeSource", () => {
 
   // The instant is the whole content of a one-shot timer. The surface used to
   // hold it and print a fixed sentence instead. Rendered through the shared
-  // `formatTimestamp` authority rather than a second ad hoc `toLocaleString`
+  // `formatAbsoluteInstant` authority rather than a second ad hoc `toLocaleString`
   // call, so this assertion cannot drift from what the surface itself shows
   // (including the year, once `fire_at` falls outside the current year).
   it("states the instant a one-shot timer fires at", () => {
     const source = describeSource(event({ schedule: "at", fire_at: 1_800_000_000 }));
 
-    expect(source.headline).toContain(formatTimestamp(1_800_000_000));
+    expect(source.headline).toContain(formatAbsoluteInstant(1_800_000_000));
     expect(source.headline).not.toContain("undefined");
     expect(source.headline).not.toContain("NaN");
   });
@@ -308,82 +273,18 @@ describe("describeSource", () => {
     expect(new Set(kinds).size).toBe(3);
     expect(kinds.every((kind) => kind.length > 0)).toBe(true);
   });
-});
 
-describe("describeAction", () => {
-  // "Deliver a mailbox message to Ops" is true of every message rule ever
-  // written. What the message says is what distinguishes this one.
-  it("leads a message action with the text it delivers", () => {
-    const action = describeAction(
-      event({ action: { kind: "msg", text: "deploy finished, verify staging" } }),
-    );
+  // A message source has no schedule; it is told apart from a timer and keeps
+  // only the fields it matches on.
+  it("names a message source and keeps the fields it matches in detail", () => {
+    const rule = event({ source: { kind: "message", channel: "operator", sender: null, reply_to: "approval-card" } });
+    const source = describeSource(rule);
 
-    expect(action.headline).toContain("deploy finished, verify staging");
-    expect(detailValue(action, action.detail[0]?.label ?? "")).toContain(
-      "deploy finished, verify staging",
-    );
-  });
-
-  // A body far longer than a row shows a readable prefix, and the expansion
-  // holds every character of it.
-  it("truncates a long message text visibly and keeps it whole in detail", () => {
-    const body = "x".repeat(4096);
-    const action = describeAction(event({ action: { kind: "msg", text: body } }));
-
-    expect(action.headline.length).toBeLessThan(200);
-    expect(action.headline).toContain("…");
-    expect(action.detail.some((field) => field.value === body)).toBe(true);
-  });
-
-
-
-  // A program's first line is what a reader recognises it by; the rest belongs
-  // in the expansion, unaltered.
-  it("leads a code action with its program's opening line and keeps the whole program", () => {
-    const program = "import os\nfor path in os.listdir('.'):\n    print(path)";
-    const action = describeAction(
-      event({
-        action: {
-          kind: "code",
-          name: "analyse",
-          program,
-          arguments_ref: { python_value_id: "0".repeat(64) },
-        },
-      }),
-    );
-
-    expect(action.headline).toContain("import os");
-    expect(action.headline).not.toContain("print(path)");
-    expect(action.detail.some((field) => field.value === program)).toBe(true);
-  });
-
-  it("names the kind of every action it describes", () => {
-    const kinds = (["msg", "code"] as const).map(
-      (actionKind) => describeAction(event({ actionKind })).kind,
-    );
-
-    expect(new Set(kinds).size).toBe(2);
-    expect(kinds.every((kind) => kind.length > 0)).toBe(true);
-  });
-});
-
-describe("describeRule", () => {
-  it("joins readable source and action summaries for a timeline bar", () => {
-    const rule = describeRule(
-      event({
-        schedule: "cron",
-        cron_expr: "0 20 * * *",
-        fire_at: 1_786_363_200,
-        action: {
-          kind: "msg",
-          text: "每日发送 hi",
-        },
-      }),
-    );
-
-    expect(rule).toContain("Scheduled");
-    expect(rule).toContain("每日发送 hi");
-    expect(rule).not.toBe("0 20 * * *");
+    expect(sourceKindOf(rule.source)).toBe("message");
+    expect(source.kind).toBe(sourceKindLabel("message"));
+    expect(source.kind).not.toBe(sourceKindLabel("timer"));
+    expect(source.detail.map((field) => field.value)).toEqual(["operator", "approval-card"]);
+    expect(triggerTitle(rule)).toBe(sourceKindLabel("message"));
   });
 });
 
@@ -407,23 +308,6 @@ describe("detail is not a second statement of the headline", () => {
   });
 
 
-  it("keeps a field the row could only abridge", () => {
-    const program = "import os\nfor path in os.listdir('.'):\n    print(path)";
-    const action = describeAction(
-      event({
-        action: {
-          kind: "code",
-          name: "analyse",
-          program,
-          arguments_ref: { python_value_id: "0".repeat(64) },
-        },
-      }),
-    );
-
-    expect(action.headline).not.toBe(program);
-    expect(action.detail.map((field) => field.value)).toContain(program);
-  });
-
   it("keeps a field the row only embedded in a sentence", () => {
     const source = describeSource(event({ schedule: "cron", cron_expr: "0 9 * * 1-5" }));
 
@@ -439,15 +323,11 @@ describe("detail is not a second statement of the headline", () => {
       event({ schedule: "at", fire_at: 1_800_000_000 }),
       event({ sourceKind: "webhook", schedule: null }),
       event({ sourceKind: "file", schedule: null }),
-      event({ actionKind: "msg" }),
-      event({ actionKind: "msg" }),
-      event({ actionKind: "code" }),
     ];
 
     for (const rule of rules) {
-      for (const side of [describeSource(rule), describeAction(rule)]) {
-        expect(side.detail.map((field) => field.value)).not.toContain(side.headline);
-      }
+      const side = describeSource(rule);
+      expect(side.detail.map((field) => field.value)).not.toContain(side.headline);
     }
   });
 });
@@ -465,7 +345,7 @@ describe("outcomeClassOf", () => {
         fire_ordinal: 1,
         fired_at: 1_786_000_000,
       },
-      execution: { kind: "msg", owner_context_id: "context-1" },
+      execution: { kind: "wake", owner_context_id: "context-1" },
       outcome,
     };
   }
@@ -506,5 +386,10 @@ describe("outcomeClassOf", () => {
     };
 
     expect(outcomeClassOf(rejection)).toBe(OutcomeClass.REJECTED);
+  });
+
+  it("states of a damaged record neither an ending nor a wait", () => {
+    const damaged: EventActivity = { activity_id: "act-2", event_id: "e1", kind: "unreadable", unreadable: { kind: "event_occurrence", key: "act-2" } };
+    expect(outcomeClassOf(damaged)).toBe(OutcomeClass.UNREADABLE);
   });
 });

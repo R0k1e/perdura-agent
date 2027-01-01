@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 import pytest
+from helpers.tool_surfaces import register_tool_classes
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.notice.message import MessageAuthority
@@ -85,9 +86,7 @@ class _DottedTopLevelHandle(BaseHandle):
 )
 def test_a_handle_may_state_its_module_exactly(case_value_1: str) -> None:
     registry = PluginRegistry()
-    registry.register_tool_module(
-        case_value_1, tools=(), handles=(_ModuleRootedHandle,)
-    )
+    register_tool_classes(registry, case_value_1, handles=(_ModuleRootedHandle,))
     registry.validate_contract_references()
 
 
@@ -95,7 +94,7 @@ def test_a_handle_that_states_a_noun_instead_of_its_module_is_refused() -> None:
     registry = PluginRegistry()
 
     with pytest.raises(ValueError) as refusal:
-        registry.register_tool_module("shell", tools=(), handles=(_NounHandle,))
+        register_tool_classes(registry, "shell", handles=(_NounHandle,))
         registry.validate_contract_references()
 
     message = str(refusal.value)
@@ -108,9 +107,7 @@ def test_a_handle_under_a_sibling_module_is_refused() -> None:
     registry = PluginRegistry()
 
     with pytest.raises(ValueError) as refusal:
-        registry.register_tool_module(
-            "shelling", tools=(), handles=(_ModuleRootedHandle,)
-        )
+        register_tool_classes(registry, "shelling", handles=(_ModuleRootedHandle,))
         registry.validate_contract_references()
 
     assert "shelling" in str(refusal.value)
@@ -121,10 +118,8 @@ def test_a_handle_declared_by_several_modules_lives_in_one_of_them() -> None:
 
     registry = PluginRegistry()
 
-    registry.register_tool_module("shell", tools=(), handles=(_ModuleRootedHandle,))
-    registry.register_tool_module(
-        "shell.remote", tools=(), handles=(_ModuleRootedHandle,)
-    )
+    register_tool_classes(registry, "shell", handles=(_ModuleRootedHandle,))
+    register_tool_classes(registry, "shell.remote", handles=(_ModuleRootedHandle,))
     registry.validate_contract_references()
 
 
@@ -132,7 +127,7 @@ def test_a_top_level_handle_states_one_root_segment() -> None:
     registry = PluginRegistry()
 
     with pytest.raises(ValueError) as refusal:
-        registry.register_top_level_tools(tools=(), handles=(_DottedTopLevelHandle,))
+        register_tool_classes(registry, "", handles=(_DottedTopLevelHandle,))
         registry.validate_contract_references()
 
     assert "one root segment" in str(refusal.value)
@@ -168,5 +163,5 @@ def test_a_module_rooted_prefix_is_accepted_for_any_module(
         },
     )
 
-    registry.register_tool_module(module, tools=(), handles=(generated,))
+    register_tool_classes(registry, module, handles=(generated,))
     registry.validate_contract_references()

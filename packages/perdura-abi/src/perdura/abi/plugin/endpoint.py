@@ -83,13 +83,7 @@ def imported_speaker_endpoint_id(
 
 
 def is_dashboard_endpoint_id(endpoint_id: str) -> bool:
-    """Whether an identity names a Dashboard Endpoint, without knowing its Task.
-
-    The inverse of ``dashboard_endpoint_id`` and stated beside it, so recognising
-    one and constructing one cannot drift apart. Membership answers "who is in
-    this Channel" as identities; this is what turns one of those back into
-    "and that one is the human reader".
-    """
+    """Whether an identity names a Dashboard Endpoint, without knowing its Task."""
 
     parsed = parse_endpoint_id(endpoint_id)
     if parsed is None:

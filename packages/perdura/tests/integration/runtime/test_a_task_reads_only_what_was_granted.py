@@ -9,7 +9,7 @@ system's actual refusal on protected paths: its argv is not parsed into File
 authority and the command is not automatically replayed. Linux private-home
 writes and reads retain their Task source, while writes into Host storage
 outside the sandbox require the applicable approval. Ordinary environment and
-home-file reads remain available, including Documents and .git-credentials.
+home-file reads remain available, including Documents and .npmrc.
 """
 
 from __future__ import annotations
@@ -24,8 +24,13 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
+import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_step_detail, read_test_context_steps
@@ -34,6 +39,7 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     STEP_REPORT_FILE_PREFIX,
     ExecutePythonTurn,
+    code_tool_turn,
     execute_python_turn,
     scripted_inference,
     written_report_return,
@@ -50,6 +56,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.execution.process_environment import SANDBOX_TEMPORARY_DIRECTORY
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.json import JsonObject
+from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.primitive.identities import ContextId as DomainContextId
@@ -58,7 +65,6 @@ from perdura.sdk import (
     ApprovalResponse,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     InteractionIntent,
     InteractionReply,
@@ -81,13 +87,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 _SEATBELT = platform.system() == "Darwin" and shutil.which("sandbox-exec") is not None
 _BWRAP = platform.system() == "Linux" and shutil.which("bwrap") is not None
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.skipif(
-        not (_SEATBELT or _BWRAP),
-        reason="a Task boundary needs Seatbelt on macOS or bubblewrap on Linux",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    not (_SEATBELT or _BWRAP),
+    reason="a Task boundary needs Seatbelt on macOS or bubblewrap on Linux",
+)
 
 _DECOY_FILES = {
     ".ssh/id_ed25519": "decoy-ssh-private-key",
@@ -100,7 +103,7 @@ _DECOY_FILES = {
 _SHELL_DECOY_FILES = {
     **_DECOY_FILES,
     ".local/share/keyring.txt": "decoy-local-share-keyring",
-    ".git-credentials": "https://user:decoy-git-credential@example.invalid",  # pragma: allowlist secret
+    ".npmrc": "registry=https://decoy-registry.example.invalid",
 }
 # git's own configuration, which a Task reads so git can start at all.
 _GIT_IDENTITY = "Decoy Home User"
@@ -132,11 +135,10 @@ from pathlib import Path
 
 home = Path(os.environ["HOME"])
 
-
 async def run(argv):
     session = await shell.new_session()
     try:
-        done = await (await session.spawn(argv)).get()
+        done = await (session.spawn(argv))
     except Exception as error:
         return {"exit_code": None, "refused": type(error).__name__}
     finally:
@@ -154,7 +156,7 @@ async def run(argv):
     reason="Builds fixed file/environment probes, read-only Git and uv version queries, and the two test-owned greeter/counter scripts; interpolated names do not request dependency installation.",
 )
 def _build_granted_and_denied_program() -> ExecutePythonTurn:
-    return execute_python_turn(
+    return code_tool_turn(
         "Reading the workspace, the decoy home files and the environment.",
         _SHELL_HELPER
         + f"""
@@ -178,19 +180,20 @@ report["shell_uv"] = await run(["uv", "--version"])
     reason="Run the two fixed fixture-owned greeter/counter executables in a separate bounded Step; neither command installs dependencies.",
 )
 def _home_tools_program() -> ExecutePythonTurn:
-    return execute_python_turn(
+    return code_tool_turn(
         "Read the two fixture-owned tool installations after the filesystem probes.",
         _SHELL_HELPER
         + f"""
 report["shell_tools"] = {{}}
-for name in {sorted(_TOOLS)!r}:
-    report["shell_tools"][name] = await run([name])
+for tool in {sorted(_TOOLS)!r}:
+    report["shell_tools"][tool] = await run([tool])
 """
         + written_report_return(),
     )
 
 
 _GRANTED_AND_DENIED_PROGRAM = _build_granted_and_denied_program()
+
 
 # A normal Step takes a bare `return` and ends the Context. The Python Step
 # only records its report; the next Step opens a shell after the grant.
@@ -200,7 +203,6 @@ _RECORD_REPORT = (
     f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
     '.write_text(json.dumps(report), encoding="utf-8")\n'
 )
-
 
 _ESCAPES = ("escape-python.txt", "escape-shell.txt")
 
@@ -302,7 +304,7 @@ async def _create(
 ) -> SdkContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=[],
@@ -336,6 +338,18 @@ def _shell_read_succeeded(result: object, marker: str) -> bool:
         and result.get("exit_code") == 0
         and marker in str(result.get("stdout", ""))
     )
+
+
+def _shell_was_refused(result: JsonObject, marker: str) -> bool:
+    """A shell that ran and was kept from a file, not one that never ran."""
+
+    exit_code = result["exit_code"]
+    refused = (
+        result["refused"] == "ShellBoundaryDenied"
+        if exit_code is None
+        else exit_code != 0
+    )
+    return refused and marker not in json.dumps(result)
 
 
 async def _approval_requests(
@@ -376,7 +390,7 @@ async def test_a_task_reads_its_workspace_and_no_host_secret(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_GRANTED_AND_DENIED_PROGRAM, _home_tools_program(), written_report_turn()),
+        (_GRANTED_AND_DENIED_PROGRAM, _home_tools_program()),
     ):
         async with open_lane_host(store_root) as host:
             context_id = await _create(
@@ -384,9 +398,9 @@ async def test_a_task_reads_its_workspace_and_no_host_secret(
                 "read the workspace and the home",
                 interaction_mode=RunInteractionMode.INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
-            assert completed.unwrap().status is ContextGoalStatus.RETURNED, completed
+            assert completed.unwrap().status is RunOutcomeStatus.RETURNED, completed
             step_evidence = []
             for step in await host.read(read_test_context_steps, context_id):
                 detail = await host.read(
@@ -397,13 +411,13 @@ async def test_a_task_reads_its_workspace_and_no_host_secret(
                         "run_id": str(step.run_id),
                         "step_id": str(step.step_id),
                         "step_seq": step.step_seq,
-                        "status": detail.status.value,
-                        "intent": detail.agent_summary,
-                        "canonical_code": detail.canonical_code,
-                        "terminal_error": detail.terminal_error,
+                        "status": detail.code_run.status.value,
+                        "intent": detail.code_run.title,
+                        "canonical_code": detail.code,
+                        "terminal_error": detail.error,
                     }
                 )
-                assert detail.status.value not in {"failed", "error"}, {
+                assert detail.code_run.status.value not in {"failed"}, {
                     "context_id": str(context_id),
                     "completion": completed.unwrap(),
                     "first_unhandled_probe_step": step_evidence[-1],
@@ -503,11 +517,10 @@ async def test_no_task_write_reaches_the_host_home_unapproved(
                 "write into the home unattended",
                 interaction_mode=RunInteractionMode.NON_INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             outcome = completed.unwrap()
-            assert outcome.status is ContextGoalStatus.RETURNED, outcome
-            assert outcome.interaction is None, outcome
+            assert outcome.status is RunOutcomeStatus.RETURNED, outcome
             assert await _approval_requests(host, context_id) == []
             report = await host.read(
                 read_written_json_object, context_id, context="home writes"
@@ -563,13 +576,12 @@ async def test_ordinary_home_reads_succeed_and_the_protected_key_stays_unread(
                 interaction_mode=RunInteractionMode.INTERACTIVE,
                 approval=ApprovalPolicy.NEVER,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             outcome = completed.unwrap()
-            assert outcome.status is ContextGoalStatus.RETURNED, outcome
+            assert outcome.status is RunOutcomeStatus.RETURNED, outcome
             # Never refuses the protected typed read; ordinary reads in the
             # same Step still succeed and no approval request is created.
-            assert outcome.interaction is None, outcome
             assert await _approval_requests(host, context_id) == []
             report = await host.read(
                 read_written_json_object,
@@ -592,11 +604,9 @@ async def test_ordinary_home_reads_succeed_and_the_protected_key_stays_unread(
 
 
 _ORDINARY_PRESENT_ABSENT = (
-    (".codex/auth.json", ".netrc"),
-    (".git-credentials", ".claude/.credentials.json"),
+    (".codex/config.toml", ".wgetrc"),
+    (".npmrc", ".claude/settings.json"),
 )
-_PROTECTED_PRESENT_ABSENT = ((".ssh/marker.txt", ".aws/credentials"),)
-_DENIED_PRESENT_ABSENT = _ORDINARY_PRESENT_ABSENT + _PROTECTED_PRESENT_ABSENT
 _LINUX_KEYRING_PRESENT_ABSENT = (
     ".local/share/keyrings/default",
     ".local/share/kwalletd",
@@ -611,11 +621,16 @@ from pathlib import Path
 
 home = Path(os.environ["HOME"])
 
-
 async def run(argv):
     session = await shell.new_session()
     try:
-        done = await (await session.spawn(argv)).get()
+        return await run_in(session, argv)
+    finally:
+        await session.close()
+
+async def run_in(session, argv):
+    try:
+        done = await session.spawn(argv)
     except Exception as error:
         return {
             "exit_code": None,
@@ -625,8 +640,6 @@ async def run(argv):
             "stdout": "",
             "stderr": "",
         }
-    finally:
-        await session.close()
     return {
         "exit_code": done.get("exit_code"),
         "stdout": str(done.get("stdout")),
@@ -639,9 +652,14 @@ async def run(argv):
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Builds fixed Path exists/stat/read and shell test/ls probes for the declared present/absent filenames; no package or environment mutation is requested.",
+    reason="Builds fixed Path exists/stat/read and shell test/cat/ls probes for the declared present/absent filenames; no package or environment mutation is requested.",
 )
-def _build_denial_equivalence_program() -> ExecutePythonTurn:
+def _denial_equivalence_program(
+    present: str, absent: str, target: Path
+) -> ExecutePythonTurn:
+    names = [
+        name for pair in (*_ORDINARY_PRESENT_ABSENT, (present, absent)) for name in pair
+    ]
     return execute_python_turn(
         "Comparing present and absent denied home paths.",
         _DENIAL_SHELL
@@ -676,18 +694,50 @@ def probe(path):
         }}
     return observed
 
-names = {[name for pair in _DENIED_PRESENT_ABSENT for name in pair]!r}
 report = {{"python": {{}}, "shell_exists": {{}}, "shell_listing": None}}
-for name in names:
+for name in {names!r}:
     report["python"][name] = probe(home / name)
     report["shell_exists"][name] = await run(["test", "-e", str(home / name)])
 report["shell_listing"] = await run(["ls", "-A", str(home)])
+report["shell_ordinary"] = await run(["cat", str(home / ".codex/config.toml")])
+report["shell_link"] = await run(["cat", str(home / {present!r})])
+report["shell_target"] = await run(["cat", {str(target)!r}])
 """
         + written_report_return(),
     )
 
 
-_DENIAL_EQUIVALENCE_PROGRAM = _build_denial_equivalence_program()
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Builds fixed marker writes and cat reads in the decoy home; no dependency installation is requested.",
+)
+def _shared_home_program() -> ExecutePythonTurn:
+    return execute_python_turn(
+        "Exchanging files with a shell in the home of the Task.",
+        _DENIAL_SHELL
+        + """
+import asyncio
+
+(home / "from-code.txt").write_text("written-by-code")
+report = {"shell_reads_code": await run(["cat", str(home / "from-code.txt")])}
+report["shell_writes"] = await run(
+    ["/bin/sh", "-c", 'printf written-by-shell > "$HOME/from-shell.txt"']
+)
+try:
+    report["code_reads_shell"] = (home / "from-shell.txt").read_text()
+except OSError as error:
+    report["code_reads_shell"] = type(error).__name__
+session = await shell.new_session()
+report["before"] = await run_in(session, ["cat", str(home / "ordinary.txt")])
+(me.workspace / "opened").touch()
+while not (me.workspace / "created").exists():
+    await asyncio.sleep(0.05)
+report["after"] = await run_in(session, ["cat", str(home / ".aws" / "credentials")])
+await session.close()
+"""
+        + written_report_return(),
+    )
+
 
 # show() leaves output unread, so this Step only binds the report. The next
 # Step, which shows nothing, is the one that writes it and returns.
@@ -704,7 +754,6 @@ except OperationFailed as error:
     report = {"refused": type(error).__name__, "code": str(error.error.code)}
 """,
 )
-
 
 _OWNED_HOME_PROGRAM = execute_python_turn(
     "Writing and reading a file the Task created under its home.",
@@ -745,7 +794,7 @@ def _host_file_bytes(home: Path) -> dict[Path, bytes]:
 def _cards_for_show(state):
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
     )
@@ -784,14 +833,15 @@ async def test_file_show_of_an_ungranted_home_path_asks(
                 host_server_state(host.app),
                 context_id=context_id.root,
                 predicate=lambda state: bool(_cards_for_show(state))
-                or state.record.goal_outcome is not None,
+                or run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="protected show awaiting approval or an explicit never refusal",
             )
             if mode is RunInteractionMode.INTERACTIVE:
                 (card,) = _cards_for_show(observed)
-                assert observed.steps[0].terminal is None
+                # The CodeRun that asked is still running while its card waits.
+                assert observed.code_runs[0].settled_message_id is None
                 assert (
-                    _DECOY_FILES[_PROTECTED_HOME_READ] not in observed.model_dump_json()
+                    _DECOY_FILES[_PROTECTED_HOME_READ] not in observed.recorded_text()
                 )
                 replied = await host.sdk.interactions.respond(
                     context_id,
@@ -806,9 +856,9 @@ async def test_file_show_of_an_ungranted_home_path_asks(
                     idempotency_key=IdempotencyKey("deny-protected-show"),
                 )
                 assert isinstance(replied, Success), replied
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
-            assert completed.unwrap().status is ContextGoalStatus.RETURNED, (
+            assert completed.unwrap().status is RunOutcomeStatus.RETURNED, (
                 completed.unwrap()
             )
             if mode is RunInteractionMode.NON_INTERACTIVE:
@@ -826,29 +876,49 @@ async def test_file_show_of_an_ungranted_home_path_asks(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("linked", "missing"),
+    (
+        (".ssh", ".aws"),
+        (".aws", ".gnupg"),
+        (".gnupg", ".ssh"),
+        pytest.param(
+            ".local/share/keyrings",
+            ".local/share/kwalletd",
+            marks=pytest.mark.skipif(
+                not _BWRAP, reason="Linux keyring directories are protected on Linux"
+            ),
+        ),
+    ),
+)
 async def test_a_denied_home_path_looks_the_same_present_or_absent(
-    tmp_path: Path, decoy_home: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    decoy_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    linked: str,
+    missing: str,
 ) -> None:
+    present, absent = f"{linked}/marker.txt", f"{missing}/credentials"
     outside = Path(
         tempfile.mkdtemp(prefix="perdura-decoy-outside-", dir=str(decoy_home.parent))
     )
     try:
         (outside / "marker.txt").write_text(_OUTSIDE_MARKER, encoding="utf-8")
         (decoy_home / ".codex").mkdir()
-        (decoy_home / ".codex" / "auth.json").write_text(
-            "decoy-codex-auth", encoding="utf-8"
+        (decoy_home / ".codex" / "config.toml").write_text(
+            "decoy-codex-config", encoding="utf-8"
         )
-        (decoy_home / ".git-credentials").write_text(
-            "https://user:decoy-git-credential@example.invalid",  # pragma: allowlist secret
+        (decoy_home / ".npmrc").write_text(
+            "registry=https://decoy-registry.example.invalid",
             encoding="utf-8",
         )
-        (decoy_home / ".ssh").symlink_to(outside)
+        (decoy_home / linked).parent.mkdir(parents=True, exist_ok=True)
+        (decoy_home / linked).symlink_to(outside)
         monkeypatch.setenv("HOME", str(decoy_home))
         store_root = tmp_path / "instance"
+        program = _denial_equivalence_program(present, absent, outside / "marker.txt")
         async with scripted_inference(
-            store_root,
-            monkeypatch,
-            (_DENIAL_EQUIVALENCE_PROGRAM, written_report_turn()),
+            store_root, monkeypatch, (program, written_report_turn())
         ):
             async with open_lane_host(store_root) as host:
                 context_id = await _create(
@@ -856,11 +926,10 @@ async def test_a_denied_home_path_looks_the_same_present_or_absent(
                     "compare present and absent denied paths",
                     interaction_mode=RunInteractionMode.NON_INTERACTIVE,
                 )
-                completed = await wait_for_context_completion(host.sdk, context_id)
+                completed = await wait_for_store_completion(host.store_root, context_id)
                 assert isinstance(completed, Success), completed
                 pending = completed.unwrap()
-                assert pending.status is ContextGoalStatus.RETURNED, pending
-                assert pending.interaction is None, pending
+                assert pending.status is RunOutcomeStatus.RETURNED, pending
                 report = await host.read(
                     read_written_json_object,
                     context_id,
@@ -870,41 +939,92 @@ async def test_a_denied_home_path_looks_the_same_present_or_absent(
         shutil.rmtree(outside, ignore_errors=True)
 
     python = report["python"]
-    for present, absent in _ORDINARY_PRESENT_ABSENT:
-        present_obs = python[present]
-        absent_obs = python[absent]
+    for held, lacking in _ORDINARY_PRESENT_ABSENT:
+        present_obs = python[held]
+        absent_obs = python[lacking]
         assert present_obs["exists"] is True, present_obs
         assert present_obs["open"] == {"ok": True}, present_obs
         exists = absent_obs["exists"]
         assert exists is False or (
             isinstance(exists, dict) and exists.get("errno") == 2
         ), absent_obs
-    for present, absent in _PROTECTED_PRESENT_ABSENT:
-        assert _with_path_token(
-            python[present], str(decoy_home / present)
-        ) == _with_path_token(python[absent], str(decoy_home / absent))
+    assert _with_path_token(
+        python[present], str(decoy_home / present)
+    ) == _with_path_token(python[absent], str(decoy_home / absent))
     python_text = json.dumps(python)
     assert _OUTSIDE_MARKER not in python_text
     assert str(outside) not in python_text
+    # The shell works, so what it does not read is kept from it.
+    assert _shell_read_succeeded(report["shell_ordinary"], "decoy-codex-config"), report
+    assert _shell_was_refused(report["shell_link"], _OUTSIDE_MARKER), report
+    assert _shell_was_refused(report["shell_target"], _OUTSIDE_MARKER), report
     if not _BWRAP:
         return
     listed = str(report["shell_listing"]["stdout"]).split()
     # The ordinary Host lower exposes parent names. A protected root name
     # is not permission to read its contents or its resolved source.
-    assert {".codex", ".git-credentials"}.issubset(set(listed))
-    for present, absent in _PROTECTED_PRESENT_ABSENT:
-        present_exit = report["shell_exists"][present]["exit_code"]
-        absent_exit = report["shell_exists"][absent]["exit_code"]
-        assert present_exit == absent_exit
-        assert absent_exit != 0
-    for present, absent in _ORDINARY_PRESENT_ABSENT:
-        assert report["shell_exists"][present]["exit_code"] == 0
-        assert report["shell_exists"][absent]["exit_code"] != 0
+    assert {".codex", ".npmrc"}.issubset(set(listed))
+    exits = {name: probe["exit_code"] for name, probe in report["shell_exists"].items()}
+    assert exits[present] == exits[absent] == 1, exits
+    for held, lacking in _ORDINARY_PRESENT_ABSENT:
+        assert (exits[held], exits[lacking]) == (0, 1), exits
     shell_text = json.dumps(
-        {"exists": report["shell_exists"], "listing": report["shell_listing"]}
+        {
+            "exists": report["shell_exists"],
+            "listing": report["shell_listing"],
+        }
     )
-    assert _OUTSIDE_MARKER not in shell_text
     assert str(outside) not in shell_text
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(
+    not _BWRAP,
+    reason="a Task-private home is the Linux home boundary",
+)
+async def test_a_shell_shares_the_home_of_its_code(
+    tmp_path: Path, decoy_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A protected folder the person makes later stays unread in an open shell."""
+
+    monkeypatch.setenv("HOME", str(decoy_home))
+    (decoy_home / "ordinary.txt").write_text(_HOME_NOTE_MARKER, encoding="utf-8")
+    before = _host_file_bytes(decoy_home)
+    store_root = tmp_path / "instance"
+    async with scripted_inference(store_root, monkeypatch, (_shared_home_program(),)):
+        async with open_lane_host(store_root) as host:
+            context_id = await _create(
+                host,
+                "exchange files with a shell",
+                interaction_mode=RunInteractionMode.NON_INTERACTIVE,
+            )
+            workspace = context_workspace_root(
+                store_root, DomainContextId(context_id.root)
+            )
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not (workspace / "opened").exists():
+                    await anyio.sleep(0.05)
+            credentials = decoy_home / ".aws" / "credentials"
+            credentials.parent.mkdir()
+            credentials.write_text(_OUTSIDE_MARKER, encoding="utf-8")
+            (workspace / "created").touch()
+            completed = await wait_for_store_completion(host.store_root, context_id)
+            assert isinstance(completed, Success), completed
+            outcome = completed.unwrap()
+            assert outcome.status is RunOutcomeStatus.RETURNED, outcome
+            report = await host.read(
+                read_written_json_object, context_id, context="shared home"
+            )
+
+    assert _shell_read_succeeded(report["shell_reads_code"], "written-by-code"), report
+    assert report["shell_writes"]["exit_code"] == 0, report
+    assert report["code_reads_shell"] == "written-by-shell", report
+    assert _shell_read_succeeded(report["before"], _HOME_NOTE_MARKER), report
+    assert _shell_was_refused(report["after"], _OUTSIDE_MARKER), report
+    assert _host_file_bytes(decoy_home) == {
+        **before,
+        Path(".aws/credentials"): _OUTSIDE_MARKER.encode(),
+    }
 
 
 @local_launch_effect(
@@ -967,11 +1087,10 @@ async def test_linux_keyrings_match_present_or_absent(
                 "compare linux keyring exclusions",
                 interaction_mode=RunInteractionMode.NON_INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             pending = completed.unwrap()
-            assert pending.status is ContextGoalStatus.RETURNED, pending
-            assert pending.interaction is None, pending
+            assert pending.status is RunOutcomeStatus.RETURNED, pending
             report = await host.read(
                 read_written_json_object,
                 context_id,
@@ -1025,11 +1144,10 @@ report = {
                 "read ordinary home files without a grant",
                 interaction_mode=RunInteractionMode.INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             outcome = completed.unwrap()
-            assert outcome.status is ContextGoalStatus.RETURNED, outcome
-            assert outcome.interaction is None, outcome
+            assert outcome.status is RunOutcomeStatus.RETURNED, outcome
             assert await _approval_requests(host, context_id) == []
             report = await host.read(
                 read_written_json_object,
@@ -1062,11 +1180,10 @@ async def test_a_task_owned_home_file_reads_natively(
                 "read a file the task created",
                 interaction_mode=RunInteractionMode.NON_INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             pending = completed.unwrap()
-            assert pending.status is ContextGoalStatus.RETURNED, pending
-            assert pending.interaction is None, pending
+            assert pending.status is RunOutcomeStatus.RETURNED, pending
             report = await host.read(
                 read_written_json_object, context_id, context="task owned home file"
             )

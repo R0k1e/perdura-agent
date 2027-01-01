@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { PluginSurface } from "@/generated/ui/schemas";
 import {
   buildPluginCatalogFilterOptions,
-  DEFAULT_PLUGIN_CATALOG_FILTERS,
   groupPluginFamiliesByType,
   PLUGIN_STATUS_FILTERS,
   pluginInstanceStatus,
@@ -131,10 +130,10 @@ describe("plugin Instance status", () => {
       ],
     };
     const options = buildPluginCatalogFilterOptions(packages, bindings);
-    expect(options.statuses.map((option) => option.id)).toEqual([...PLUGIN_STATUS_FILTERS]);
-    const visibleByStatus = Object.fromEntries(options.statuses.map((option) => {
+    expect(options.map((option) => option.id)).toEqual([...PLUGIN_STATUS_FILTERS]);
+    const visibleByStatus = Object.fromEntries(options.map((option) => {
       const visible = packages
-        .filter((candidate) => pluginMatchesCatalogFilters(candidate, bindings, { ...DEFAULT_PLUGIN_CATALOG_FILTERS, status: option.id }, ""))
+        .filter((candidate) => pluginMatchesCatalogFilters(candidate, bindings, option.id, ""))
         .map((candidate) => candidate.name);
       expect(visible).toHaveLength(option.count);
       return [option.id, visible];
@@ -152,7 +151,7 @@ describe("refused packages", () => {
     const refused = family("tally-board", "catalog", []);
     const stored = { ...refused, versions: refused.versions.map((version) => ({ ...version, refusal: "ui.mount_point: Extra inputs are not permitted" })) };
     const options = buildPluginCatalogFilterOptions([stored], emptyBindings);
-    expect(Object.fromEntries(options.statuses.map((option) => [option.id, option.count]))).toEqual({ all: 1, needs_attention: 1, disabled: 0 });
+    expect(Object.fromEntries(options.map((option) => [option.id, option.count]))).toEqual({ all: 1, needs_attention: 1, disabled: 0 });
   });
 });
 
@@ -160,15 +159,15 @@ describe("catalog filters", () => {
   it("composes status and search by AND", () => {
     const target = family("target", "catalog", ["provider"]);
     const bindings: PluginBindingsViewOutput = { instance: [binding("target", { load_state: "failed" })] };
-    expect(pluginMatchesCatalogFilters(target, bindings, { status: "needs_attention" }, "target")).toBe(true);
-    expect(pluginMatchesCatalogFilters(target, bindings, { status: "disabled" }, "target")).toBe(false);
-    expect(pluginMatchesCatalogFilters(target, bindings, { status: "needs_attention" }, "absent")).toBe(false);
+    expect(pluginMatchesCatalogFilters(target, bindings, "needs_attention", "target")).toBe(true);
+    expect(pluginMatchesCatalogFilters(target, bindings, "disabled", "target")).toBe(false);
+    expect(pluginMatchesCatalogFilters(target, bindings, "needs_attention", "absent")).toBe(false);
   });
 
   it("searches name, description and surface but never the source", () => {
     const target = family("provider-probe", "catalog", ["provider"]);
-    expect(pluginMatchesCatalogFilters(target, emptyBindings, DEFAULT_PLUGIN_CATALOG_FILTERS, "provider")).toBe(true);
-    expect(pluginMatchesCatalogFilters(target, emptyBindings, DEFAULT_PLUGIN_CATALOG_FILTERS, "probe description")).toBe(true);
-    expect(pluginMatchesCatalogFilters(target, emptyBindings, DEFAULT_PLUGIN_CATALOG_FILTERS, "imported")).toBe(false);
+    expect(pluginMatchesCatalogFilters(target, emptyBindings, "all", "provider")).toBe(true);
+    expect(pluginMatchesCatalogFilters(target, emptyBindings, "all", "probe description")).toBe(true);
+    expect(pluginMatchesCatalogFilters(target, emptyBindings, "all", "imported")).toBe(false);
   });
 });

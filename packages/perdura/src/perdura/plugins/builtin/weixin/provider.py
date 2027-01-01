@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 import perdura.plugins.builtin.weixin.adapter as adapter
+from perdura.abi.execution.agent_failure import exception_text
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import (
     GatewayRestoredAdapterContext,
@@ -60,7 +61,6 @@ def _build_startup_adapter(
         cdn_base_url=optional_str(args, "cdn_base_url"),
         auth_dir=optional_str(args, "auth_dir"),
         split_multiline_messages=bool_arg(args, "split_multiline_messages", False),
-        queue_config=context.ingress_queues.weixin,
         egress=egress,
     )
 
@@ -81,7 +81,6 @@ def _build_restored_adapter(
         cdn_base_url=optional_str(config, "cdn_base_url"),
         auth_dir=optional_path_str(config, "auth_dir"),
         split_multiline_messages=bool_arg(config, "split_multiline_messages", False),
-        queue_config=context.ingress_queues.weixin,
         egress=egress,
     )
 
@@ -108,7 +107,7 @@ async def _run_setup_session(
             kind=IMInteractiveLoginEventKind.FAILED,
             fields={},
             recovery_code="retry_weixin_qr_login",
-            message=f"Weixin QR login failed to start: {exc}",
+            message=f"Weixin QR login failed to start: {exception_text(exc)}",
         )
         return
     yield IMInteractiveLoginEvent(
@@ -127,7 +126,7 @@ async def _run_setup_session(
             kind=IMInteractiveLoginEventKind.FAILED,
             fields={},
             recovery_code="retry_weixin_qr_login",
-            message=f"Weixin QR login failed: {exc}",
+            message=f"Weixin QR login failed: {exception_text(exc)}",
         )
         return
     if credentials is None:
@@ -212,7 +211,7 @@ def build_provider_declaration() -> IMProviderSpec:
         platform="weixin",
         connect_tool_name="connect",
         connect_description="Use a configured weixin profile. Inspect profile.sessions(), choose the conversation intended by the user, and call profile.activate_for_context(chat_id=chosen_session.session_id, greeting=short_localized_confirmation). Omit chat_id to try the verified setup person first. If neither a verified setup person nor a conversation is available, request an incoming message. Await actual provider acknowledgement; ordinary rejection or timeout does not establish a user-first requirement. Setup, account activation and counterpart sends retain their separate authorization boundaries.",
-        connect_signature="async def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
+        connect_signature="def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
         capabilities=frozenset(
             {IMCapability.INBOUND_EVENTS, IMCapability.OUTBOUND_SEND}
         ),
@@ -230,7 +229,7 @@ def build_provider_declaration() -> IMProviderSpec:
         agent_actions=(
             "Start the documented weixin setup flow with an explicit profile name and owner scope; attach any challenge image to the message with files=, state the link or user action when required, and keep credentials in the opaque secret mechanism.",
             "After setup, inspect profile.sessions() and identify the intended discovered conversation. Activate it with profile.activate_for_context(chat_id=chosen_session.session_id, greeting=short_localized_confirmation). When setup records a verified person, omit chat_id to try that person first. Keep the greeting short and in the current request language. Never infer a destination from ordering.",
-            "Use activation.get() to inspect attachment and verification delivery. Report the existing runtime failure and guide rather than restarting a completed setup.",
+            "Await activation to inspect attachment and verification delivery. Report the existing runtime failure and guide rather than restarting a completed setup.",
         ),
         post_connect_discovery=(
             "Setup starts the configured backend transport. Discover sessions with profile.sessions(), choose the exact intended session_id, and pass it as chat_id to profile.activate_for_context. No session is selected implicitly. When setup records a verified counterpart, omit chat_id and supply a short localized greeting to try bot-first. Only an explicit provider requirement for inbound permits a first-message fallback."

@@ -2,14 +2,16 @@
 
 from typing import Protocol
 
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation, ChannelSendIntent
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -25,50 +27,49 @@ class ContextExecutionMessages(Protocol):
     ) -> PositionedMessage | None: ...
 
 
-class ContextExecutionReceipts(ContextExecutionMessages, Protocol):
-    async def read_command_receipt(
-        self, context_id: ContextId, command_id: CommandId
-    ) -> CommandCommitReceipt | None: ...
-
-
 class ContextExecutionCommands(Protocol):
     async def submit_held(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt: ...
 
 
-class ContextExecutionAccess(Protocol):
+class ContextExecutionAccess(ContextReads, Protocol):
+    """Admits a call to its Context or to a target, under one hold.
+
+    `read` asks the rows of a Context the same hold admitted the caller to.
+    """
+
     async def validate_preparation(
         self,
         caller: ContextCaller,
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def validate_call(
         self,
         caller: ContextCaller,
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
 
     async def validate_channel_send(
         self, caller: ContextCaller, intent: ChannelSendIntent
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def validate_channel_send_preparation(
         self, caller: ContextCaller, intent: ChannelSendIntent
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
 
-    async def snapshot(self, caller: ContextCaller) -> ContextState: ...
-    async def preparation_state(self, caller: ContextCaller) -> ContextState: ...
+    async def now(self, caller: ContextCaller) -> ContextNow: ...
+    async def preparation_state(self, caller: ContextCaller) -> ContextNow: ...
     async def result_attachment(
         self, caller: ContextCaller, version_id: MessageId
     ) -> ResourceAttachment: ...
     async def target(
         self, caller: ContextCaller, target_context_id: ContextId, access: FileAccess
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def preparation_target(
         self, caller: ContextCaller, target_context_id: ContextId, access: FileAccess
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def submit_target(
         self, caller: ContextCaller, target_context_id: ContextId, command: Command
     ) -> AppendReceipt: ...
@@ -82,7 +83,7 @@ class ContextExecutionAccess(Protocol):
         target_context_id: ContextId,
         *,
         preparation: bool = False,
-    ) -> tuple[ContextState, ContextLineage]: ...
+    ) -> tuple[ContextNow, ContextLineage]: ...
     async def read_lifecycle_command_receipt(
         self,
         caller: ContextCaller,

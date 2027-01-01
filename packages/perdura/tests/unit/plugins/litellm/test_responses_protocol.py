@@ -29,9 +29,9 @@ from perdura.infra.runtime.inference.registry import project_provider_config
 from perdura.kernel.execution.profile_config import ModelConfig
 from perdura.kernel.messaging.idempotency import derive_resource_id
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.plugins.builtin.litellm.responses_input import project_responses_input
 from perdura.plugins.builtin.litellm.sdk import bind as _litellm_bind
 from perdura.plugins.builtin.litellm.service import LiteLLMService
+from perdura.plugins.provider_responses import project_responses_input
 from perdura.primitive.idempotency import IdempotencyKey
 
 litellm = _litellm_bind("litellm")

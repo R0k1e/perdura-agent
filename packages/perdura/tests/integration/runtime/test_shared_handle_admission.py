@@ -6,19 +6,14 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.plugin_validation import admit_declarations
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
 from perdura.app.plugin_host.validation.model import (
     PluginValidationResult,
     RuleSeverity,
-    ValidationTarget,
 )
-from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.infra.plugin.validator import validate_plugin_declarations
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.plugins"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def _validate(tmp_path: Path, source: str) -> PluginValidationResult:
@@ -39,10 +34,7 @@ def _validate(tmp_path: Path, source: str) -> PluginValidationResult:
         encoding="utf-8",
     )
     (extension / "plugin.py").write_text(source, encoding="utf-8")
-    digest = build_canonical_plugin_package(tmp_path).content_digest
-    return validate_plugin_declarations(
-        ValidationTarget(plugin_dir=tmp_path), content_digest=digest
-    )
+    return admit_declarations(tmp_path)
 
 
 def test_shared_abi_handle_is_captured_through_its_entrypoint_alias(

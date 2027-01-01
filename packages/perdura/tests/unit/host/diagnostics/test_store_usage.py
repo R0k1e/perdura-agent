@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
+import anyio
 import pytest
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.tool.availability import AgentRole
+from perdura.app.runtime_availability import DiagnosisUnavailableError
+from perdura.infra.diagnostics import store_usage
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
@@ -16,8 +26,6 @@ from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
 from perdura.primitive.identities import ContextId, MessageId, OperationId
 
@@ -47,7 +55,7 @@ def _directory() -> ContextDirectory:
                 layer=layer,
                 operation_id=OperationId(f"{context_id}-op"),
                 title=context_id,
-                goal="",
+                instructions="",
             ),
             MessageId(f"{context_id}-intent"),
         )
@@ -126,3 +134,109 @@ async def test_a_root_that_cannot_be_listed_is_unavailable_and_not_zero(
     assert a_subtree.bytes is None and a_subtree.unavailable_reason
     assert a_bytes.bytes == 100
     assert runtime.state_bytes.bytes is None
+
+
+class _HeldScan:
+    """Pause the first stat after reading its metadata and record each visit."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.closed = threading.Event()
+        self.visits: list[str] = []
+
+    def stat(self, entry: os.DirEntry[str], *, follow_symlinks: bool) -> os.stat_result:
+        result = entry.stat(follow_symlinks=follow_symlinks)
+        self.visits.append(entry.name)
+        if len(self.visits) == 1:
+            self.entered.set()
+            assert self.release.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        return result
+
+    @contextmanager
+    def scandir(
+        self, path: Path
+    ) -> Iterator[Iterator[os.DirEntry[str] | SimpleNamespace]]:
+        with os.scandir(path) as entries:
+            if path != self.root:
+                yield entries
+                return
+            try:
+                yield (
+                    SimpleNamespace(path=entry.path, stat=partial(self.stat, entry))
+                    for entry in entries
+                )
+            finally:
+                self.closed.set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("system", [True, False])
+async def test_shutdown_stops_the_scan_without_a_partial_total(
+    instance: Path, monkeypatch: pytest.MonkeyPatch, system: bool
+) -> None:
+    context = ContextId("root")
+    root = context_store_root(instance, context)
+    _write(root / "another.db", 5)
+    stop = threading.Event()
+    reader = StoreUsageReader(
+        instance_root=instance,
+        directory=_directory,
+        shared_task_environment_root=instance.parent / "shared-environments",
+        stop_requested=stop.is_set,
+    )
+    scan = _HeldScan(root)
+    monkeypatch.setattr(store_usage, "os", SimpleNamespace(scandir=scan.scandir))
+    task = asyncio.create_task(reader.runtime() if system else reader.context(context))
+    try:
+        assert await asyncio.to_thread(
+            scan.entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+        stop.set()
+    finally:
+        scan.release.set()
+    with pytest.raises(DiagnosisUnavailableError):
+        await task
+    assert len(scan.visits) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("direct", [True, False])
+async def test_cancelling_one_request_stops_its_scan_only(
+    instance: Path, monkeypatch: pytest.MonkeyPatch, direct: bool
+) -> None:
+    reader = _reader(instance)
+    root = context_store_root(instance, ContextId("root"))
+    _write(root / "another.db", 5)
+    scan = _HeldScan(root)
+    monkeypatch.setattr(store_usage, "os", SimpleNamespace(scandir=scan.scandir))
+    scope = anyio.CancelScope()
+
+    async def read() -> None:
+        with scope:
+            await reader.runtime()
+
+    task = asyncio.create_task(read())
+    try:
+        assert await asyncio.to_thread(
+            scan.entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+        if direct:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            scope.cancel()
+            scan.release.set()
+            await task
+            assert scope.cancelled_caught
+    finally:
+        scan.release.set()
+    assert await asyncio.to_thread(scan.closed.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    assert len(scan.visits) == 1
+    before = await reader.runtime()
+    _write(root / "new.db", 7)
+    after = await reader.runtime()
+    assert before.state_bytes.bytes == 1115
+    assert after.state_bytes.bytes == 1122

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import anyio
 import pytest
+from anyio.lowlevel import checkpoint
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundarySourcePlane,
@@ -40,12 +43,15 @@ class _LiveLogin:
             )
         return self.current
 
-    async def start_login(self) -> RemoteLoginState:
+    async def start_login(self, *, open_on_ready: bool = False) -> RemoteLoginState:
         self.current = RemoteLoginState(
             phase=RemoteLoginPhase.WAITING,
             login_url="https://login.tailscale.com/a/live-status",
         )
         return self.current
+
+    async def withdraw_open_wish(self) -> None:
+        return None
 
 
 class _Listener:
@@ -138,4 +144,105 @@ async def _completed() -> None:
     return None
 
 
-pytestmark = pytest.mark.contract_family("runtime.host")
+class _HeldLogin(_LiveLogin):
+    """Each check waits until the test lets it end."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.checks = 0
+        self._start, self.started = anyio.create_memory_object_stream[int](10)
+        self.gates = [anyio.Event() for _ in range(3)]
+
+    async def refresh(self) -> RemoteLoginState:
+        check = self.checks
+        self.checks += 1
+        await self._start.send(check)
+        await self.gates[check].wait()
+        return await super().refresh()
+
+
+def _held_service(login: _HeldLogin) -> BackendSurfaceService:
+    return BackendSurfaceService(
+        server_state=_ServerState(_Listener(), login),
+        client_installed=_client_installed,
+        setup_remote_access_action=_completed,
+        diagnostics_reader=DashboardRuntimeDiagnosticsView,
+        account_usage_reader=_account_usage_view,
+    )
+
+
+@pytest.mark.anyio
+async def test_requests_that_meet_a_running_check_take_its_answer() -> None:
+    login = _HeldLogin()
+    service = _held_service(login)
+    seen: list[str | None] = []
+
+    async def look() -> None:
+        section = await service.dashboard_section(
+            _context(), local_url="", surface_kind=ProductSurfaceKind.WEB_BROWSER
+        )
+        seen.append(section.unwrap().access.host_login_name)
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        async with anyio.create_task_group() as pages:
+            pages.start_soon(look)
+            await login.started.receive()
+            for _ in range(3):
+                pages.start_soon(look)
+            await checkpoint()
+            login.tailscale_authenticated = True
+            login.gates[0].set()
+        assert seen == ["workstation-owner@example.com"] * 4
+        assert login.checks == 1
+
+        login.gates[1].set()
+        await look()
+    assert login.checks == 2
+
+
+@pytest.mark.anyio
+async def test_a_page_that_leaves_does_not_take_the_check_from_the_others() -> None:
+    login = _HeldLogin()
+    service = _held_service(login)
+    seen: list[DashboardRemoteAccessPhase] = []
+
+    async def look() -> None:
+        section = await service.dashboard_section(
+            _context(), local_url="", surface_kind=ProductSurfaceKind.WEB_BROWSER
+        )
+        seen.append(section.unwrap().access.phase)
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        async with (
+            anyio.create_task_group() as others,
+            anyio.create_task_group() as page,
+        ):
+            page.start_soon(look)
+            await login.started.receive()
+            others.start_soon(look)
+            others.start_soon(look)
+            await checkpoint()
+            page.cancel_scope.cancel()
+            login.gates[1].set()
+    assert seen == [DashboardRemoteAccessPhase.SIGNED_OUT] * 2
+    assert login.checks == 2
+
+
+@pytest.mark.anyio
+async def test_an_action_does_not_take_the_answer_of_an_earlier_check() -> None:
+    login = _HeldLogin()
+    service = _held_service(login)
+
+    async def look() -> None:
+        await service.dashboard_section(
+            _context(), local_url="", surface_kind=ProductSurfaceKind.WEB_BROWSER
+        )
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        async with anyio.create_task_group() as page:
+            page.start_soon(look)
+            await login.started.receive()
+            login.gates[1].set()
+            await service.disable_remote_access(local_url="")
+            assert login.checks == 2
+            login.gates[0].set()

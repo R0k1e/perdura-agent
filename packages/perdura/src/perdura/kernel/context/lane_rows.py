@@ -1,0 +1,108 @@
+"""What the lanes of a Context ask its rows before they start or end work.
+
+The lanes ask again after every commit, so each answer rests on rows that a
+lookup finds and that do not grow with what the Context did.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunSubmission,
+    InferenceAdmission,
+)
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.open_code import cancel_reasons, open_code_runs
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
+from perdura.kernel.context.rows import (
+    CODE_RUN_CLAIM,
+    INFERENCE,
+    OPERATION,
+    active_inference,
+    context_of,
+)
+from perdura.kernel.context.section_rows import read_sections
+from perdura.kernel.inbox.claims import goal_revision
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
+
+
+@dataclass(frozen=True, slots=True)
+class LaneWork:
+    """The work of one Context that has not ended."""
+
+    now: ContextNow
+    goal_revision: int
+    inference: InferenceAdmission | None
+    submitted: tuple[CodeRunSubmission, ...]
+    running: tuple[CodeRunClaim, ...]
+    # Why each of it was asked to stop, for what was.
+    cancelled: Mapping[CodeRunId, str]
+
+    @property
+    def unclaimed(self) -> tuple[CodeRunSubmission, ...]:
+        """The code nothing runs yet, in the order it was submitted."""
+
+        claimed = {claim.code_run_id for claim in self.running}
+        return tuple(item for item in self.submitted if item.code_run_id not in claimed)
+
+
+@StandingQuestion
+def lane_work(rows: ContextRows) -> LaneWork:
+    return LaneWork(
+        now=context_now(rows),
+        goal_revision=goal_revision(rows),
+        inference=active_inference(rows),
+        submitted=open_code_runs(rows),
+        running=rows.all(CODE_RUN_CLAIM),
+        cancelled=cancel_reasons(rows),
+    )
+
+
+def open_calls(rows: RowReader) -> tuple[NativeOperationRecord, ...]:
+    """Every call that has not ended, in the order they were made."""
+
+    return rows.where(OPERATION, *OPERATION.unfinished)
+
+
+def controlled_inference(rows: RowReader) -> InferenceAdmission | None:
+    """The Inference a person paused, cancelled or retried last, if any."""
+
+    context = context_of(rows)
+    if context.control_inference_id is not None:
+        identity = str(context.control_inference_id)
+        if rows.number(INFERENCE, identity) is None:
+            raise ValueError("Context control names an absent Inference")
+        return rows.sound_row(INFERENCE, identity)
+    if context.control_execution_id is None:
+        return None
+    ran = rows.sound_where(INFERENCE, "legacy_run", str(context.control_execution_id))
+    return next(iter(ran), None)
+
+
+def interrupted_maintenance(rows: RowReader) -> InferenceAdmission | None:
+    """The Maintenance that had staged an edit and has not ended."""
+
+    active = active_inference(rows)
+    if (
+        active is None
+        or not active.maintenance
+        or not read_sections(rows).staged_edits_of(
+            inference_id=active.origin.operation_id
+        )
+    ):
+        return None
+    return active
+
+
+__all__ = [
+    "LaneWork",
+    "controlled_inference",
+    "interrupted_maintenance",
+    "lane_work",
+    "open_calls",
+]

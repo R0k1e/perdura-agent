@@ -8,7 +8,7 @@ export type SecretWriteTarget =
   | { scope: "context"; contextId: string; revision: number };
 
 export function resolveSecretWriteTarget(document: DashboardScopedSettingsDocumentView): SecretWriteTarget {
-  if (document.read_only || document.run_id != null) throw new Error("Frozen settings have no secret mutation capability");
+  if (document.read_only || document.inference_id != null) throw new Error("Frozen settings have no secret mutation capability");
   if (document.scope === "instance") return { scope: "instance" };
   if (document.context_id == null || document.revision == null) throw new Error("A secret decision requires its explicit Context owner and observed revision");
   return { scope: "context", contextId: document.context_id, revision: document.revision };

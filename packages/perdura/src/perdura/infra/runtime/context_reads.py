@@ -1,52 +1,67 @@
 """Operator reads through the actual Instance directory, Context owners, and CAS."""
 
+from collections.abc import Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from functools import partial
 
 import anyio
-from anyio import to_thread
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message import Message
+from perdura.abi.notice.message_name import MessageName
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     authorize_operator_call,
 )
-from perdura.app.channel_use_cases import reader_endpoints
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_actor_access import (
+    ContextLineageNotOpen,
+    ContextRuntimeUnavailableError,
+)
 from perdura.app.context_applications import (
     PluginPortBindingDirectory,
     project_context_applications,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.receipt_buckets import ReceiptBuckets
-from perdura.app.receipt_work_history import ReceiptWorkHistory
+from perdura.app.directory_rows import failed_owner_alerts
 from perdura.contracts.dashboard.contexts import (
+    DashboardContextAlertView,
     DashboardContextApplicationView,
     DashboardWorkspaceFolderView,
 )
 from perdura.infra.runtime.context_provisioning import InstanceContextControl
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.communication.attention_queries import pending_requests_for_reader
-from perdura.kernel.communication.interaction_commands import approval_still_applies
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.communication.pending_requests import answerable, shown_requests
+from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.open_lineage import (
+    ContextLifecycleRefused,
+    require_open_lineage,
+)
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.message_log import CommandCommitReceipt, MessageLogError
+from perdura.kernel.messaging.message_log import (
+    CommandCommitReceipt,
+    MessageTimeKey,
+    PositionedMessage,
+)
+from perdura.kernel.resource.context_rows import registered_resource
 from perdura.kernel.resource.models import ResourceRecord
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
+    LogPosition,
     MessageId,
+    OccurredAt,
     ResourceId,
-    RunId,
-    StepId,
 )
 
 # How long a read waits on an opening before giving the owner's ordinary refusal.
@@ -92,146 +107,197 @@ class LocalOperatorContextReads:
             )
         )
 
+    async def stored_alerts(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> tuple[DashboardContextAlertView, ...]:
+        self.authorize_operator_call(call)
+        try:
+            return await self._contexts.read(context_id, failed_owner_alerts)
+        except ContextRuntimeUnavailableError:
+            return ()
+
     async def stored_title(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> str | None:
         self.authorize_operator_call(call)
         try:
-            state = await self._contexts.read_stored_state(context_id)
-        except (MessageLogError, ValueError, ContextRuntimeUnavailableError):
-            # The stored current record is unreadable too; nothing names it.
+            state = await self._contexts.now(context_id)
+        except ContextRuntimeUnavailableError:
+            # The stored rows are unreadable too; nothing names it.
             return None
         return state.record.title
 
     async def command_receipt(
         self, call: BoundaryCallContext, context_id: ContextId, command_id: CommandId
     ) -> CommandCommitReceipt | None:
-        await self.snapshot(call, context_id)
+        await self.now(call, context_id)
         return await self._contexts.read_command_receipt(context_id, command_id)
 
-    async def snapshot(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
+    async def now(self, call: BoundaryCallContext, context_id: ContextId) -> ContextNow:
         self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
-        return await self._contexts.snapshot(context_id)
+        await self._require_served(context_id)
+        return await self._contexts.now(context_id)
 
-    async def current(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
-        return await self._contexts.current(context_id)
-
-    async def read_replay_step(
-        self, call: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        self.authorize_operator_call(call)
-        await self._opening_settled(context_id)
-        return await self._contexts.read_replay_step(context_id, step_id)
-
-    async def read_receipt_work(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptWorkHistory | None:
-        self.authorize_operator_call(call)
-        return await self._contexts.read_receipt_work(
-            state.record.context_id, state.log_position
-        )
-
-    async def read_receipt_buckets(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptBuckets | None:
-        self.authorize_operator_call(call)
-        return await self._contexts.read_receipt_buckets(
-            state.record.context_id, state.log_position
-        )
-
-    async def receipt_message_positions(
+    async def read[AnswerT](
         self,
         call: BoundaryCallContext,
-        state: ContextState,
-        identities: tuple[MessageId, ...],
-    ) -> dict[MessageId, int]:
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
         self.authorize_operator_call(call)
-        return await self._contexts.receipt_message_positions(
-            state.record.context_id, state.log_position, identities
+        await self._require_served(context_id)
+        return await self._contexts.read(context_id, question)
+
+    async def messages(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        message_ids: tuple[MessageId, ...],
+    ) -> Mapping[MessageId, PositionedMessage]:
+        self.authorize_operator_call(call)
+        return await self._contexts.get_messages(context_id, message_ids)
+
+    async def named_messages(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        high_water: LogPosition,
+        before: MessageTimeKey | None = None,
+        not_before: OccurredAt | None = None,
+        limit: int,
+    ) -> tuple[PositionedMessage, ...]:
+        self.authorize_operator_call(call)
+        return await self._contexts.read_named_before_time(
+            context_id,
+            name,
+            high_water=high_water,
+            before=before,
+            limit=limit,
+            not_before=not_before,
         )
 
-    async def _opening_settled(self, context_id: ContextId) -> None:
-        """A directory intent is opened inside one admission hold.
+    async def receipt_positions(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        through: LogPosition,
+        identities: tuple[MessageId, ...],
+    ) -> tuple[int, dict[MessageId, int]]:
+        """Where the Context last changed what it declares, and each fact named."""
 
-        A read that meets one waits for that hold and then asks the owner, which
-        still refuses an intent nobody is opening or an owner that failed.
+        def positions(rows: ContextRows) -> tuple[int, dict[MessageId, int]]:
+            changed = rows.facts.named_before_time(
+                CONTEXT_METADATA_CHANGED, high_water=through, before=None, limit=1
+            )
+            return (
+                max((position for position, _, _ in changed), default=0),
+                dict(rows.facts.positions(identities, through=through)),
+            )
+
+        return await self.read(call, context_id, positions)
+
+    async def _require_served(self, context_id: ContextId) -> None:
+        """Refuse, with the cause, a Context that cannot serve.
+
+        Its rows would answer also when its owner failed, and a page made from
+        them would look like that of an Agent that works. A directory intent is
+        opened inside one admission hold: a read that meets one waits for that
+        hold first.
         """
         entry = self._instance.state.contexts.entry(context_id)
-        if entry is None or entry.phase is not ContextProvisioningPhase.INTENT:
+        if entry is None or entry.phase is ContextProvisioningPhase.DELETING:
+            # The read itself says that it is gone.
             return
-        with anyio.move_on_after(_OPENING_READ_WAIT_SECONDS):
-            await self._configurations.admission_settled()
+        if entry.phase is ContextProvisioningPhase.INTENT:
+            with anyio.move_on_after(_OPENING_READ_WAIT_SECONDS):
+                await self._configurations.admission_settled()
+        self._contexts.require_available(context_id)
+
+    def reading(self, context_id: ContextId) -> AbstractAsyncContextManager[None]:
+        return self._contexts.reading(context_id)
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
     ) -> Message:
-        await self.snapshot(call, context_id)
+        await self.now(call, context_id)
         return await self._contexts.message(context_id, message_id)
 
     async def resource(
         self, call: BoundaryCallContext, context_id: ContextId, resource_id: ResourceId
     ) -> ResourceRecord:
-        state = await self.snapshot(call, context_id)
-        return state.resources.require(resource_id)
+        return await self.read(
+            call, context_id, partial(registered_resource, resource_id=resource_id)
+        )
 
     async def applications(
         self,
         call: BoundaryCallContext,
-        state: ContextState,
-        run_id: RunId | None = None,
-        *,
-        owned_only: bool = False,
+        state: ContextNow,
+        inference_id: InferenceAddress | None = None,
     ) -> tuple[DashboardContextApplicationView, ...]:
         self.authorize_operator_call(call)
-        configuration = await self._configurations.configuration_for(state, run_id)
+        try:
+            # A port call of a closed Context, or of one under a closed
+            # ancestor, is refused; its apps say so with the same refusal.
+            await self._configurations.require_context_access(state.record.context_id)
+            unavailable_reason = None
+        except ContextLineageNotOpen as refusal:
+            unavailable_reason = str(refusal)
+        # Closure can release materialized views while a read awaits, so the
+        # view is built immediately before the synchronous projection.
+        configuration = await self._configurations.configuration_for(
+            state, inference_id
+        )
         return project_context_applications(
             self._configurations.runtime_for(configuration).registry,
             bindings=self._bindings,
             context_id=state.record.context_id,
             configuration=configuration,
-            run_id=run_id,
-            owned_only=owned_only,
+            inference_id=inference_id,
+            unavailable_reason=unavailable_reason,
+        )
+
+    async def own_applications(
+        self, call: BoundaryCallContext, lineage: tuple[ContextRecord, ...]
+    ) -> tuple[DashboardContextApplicationView, ...]:
+        """The apps that belong to the last of these Contexts, its ancestors first."""
+
+        self.authorize_operator_call(call)
+        try:
+            require_open_lineage(lineage)
+            unavailable_reason = None
+        except ContextLifecycleRefused as refusal:
+            unavailable_reason = str(refusal)
+        configuration = await self._configurations.prepared_lineage(
+            ContextLineage(nodes=lineage)
+        )
+        return project_context_applications(
+            self._configurations.runtime_for(configuration).registry,
+            bindings=self._bindings,
+            context_id=lineage[-1].context_id,
+            configuration=configuration,
+            owned_only=True,
+            unavailable_reason=unavailable_reason,
         )
 
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextState
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]:
-        self.authorize_operator_call(call)
-        readers = reader_endpoints(state)
-        if not readers:
-            return ()
-        # Only canonical requests visible to these registered endpoints need an
-        # owner lookup. Classification of membership and replies remains shared.
-        candidates = await to_thread.run_sync(
-            partial(
-                pending_requests_for_reader,
-                state.communication,
-                readers,
-                unanswerable_runs=frozenset(),
-            )
-        )
-        owners: dict[ContextId, ContextState] = {state.record.context_id: state}
-        pending: list[PostedCommunicationMessage] = []
-        for message in candidates:
-            content = message.content
-            if not isinstance(content, InteractionRequestContent):
+        """The cards shown in this Context that an answer still reaches."""
+
+        cards, own = await self.read(call, context_id, shown_requests)
+        asked_for: dict[ContextId, list[PostedCommunicationMessage]] = {}
+        for card in cards:
+            if not isinstance(content := card.content, InteractionRequestContent):
                 raise ValueError("Pending request classification returned non-request")
-            owner = owners.get(content.context_id)
-            if owner is None:
-                owner = await self.snapshot(call, content.context_id)
-                owners[content.context_id] = owner
-            if content.run_id is not None:
-                owner.run(content.run_id)
-            if (
-                owner.record.lifecycle is ContextLifecycle.OPEN
-                and approval_still_applies(owner, content)
-            ):
-                pending.append(message)
-        return tuple(pending)
+            if content.context_id != context_id:
+                asked_for.setdefault(content.context_id, []).append(card)
+        # A card shown here may ask for another Context, whose rows judge it.
+        reached = set(own)
+        for owner, theirs in asked_for.items():
+            reached |= await self.read(
+                call, owner, partial(answerable, cards=tuple(theirs))
+            )
+        return tuple(card for card in cards if card.message_id in reached)

@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "observe-reports-usage-and-resources"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (usage totals and resource curves part of long-run observability, with its execution corrections): Instance usage in hourly buckets in a bounded file, observe usage for the whole Instance from a running Host or offline, resource samples every 60 seconds, and observe diagnostics for Context-level faults."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized Instance usage totals and resource samples kept in bounded JSON-lines files, observe commands that read them from a running or stopped Host, and a command that reads recorded diagnostics, as a member of the approved architecture consolidation plan, with no storage format change."
+
+[change.contract]
+version = 1
+approved_base = "8ef6c73cacc32b18be8566a4d7155d1072f7e17b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "perdura observe usage without a Context reports the Instance total and a per-workspace breakdown that equal the sum of the Contexts' committed usage, and with a start time reports hourly buckets from a bounded file pair; it asks a running Host and reads offline otherwise."
+acceptance = ["While a Host runs, the command reports usage including buckets not yet written; after the Host stops, the same figures are read from the files.", "The Instance total equals the sum of the per-Context totals."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A running Host samples Host and child memory and each Context's store sizes, record count and context size every 60 seconds into a bounded file pair, and perdura observe resources reports first value, last value and slope per series."
+acceptance = ["The command reads figures while the Host runs and after it stops.", "The file pair stays within its fixed bound, and sampling an Instance of 100 Contexts costs at most one CPU second per hour of samples."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "perdura observe diagnostics lists the recorded diagnostics, including Context-level faults, whether or not a Host runs."
+acceptance = ["After a Host stops, a Context fault it recorded is listed."]
+
+[change.contract.autonomy]
+allowed = ["Choose record shapes, file names beside the diagnostics file, module and route names, and file bounds derived from the diagnostics retention setting", "Make minimal call-site changes outside the member's files where wiring requires them, and report them"]
+requires_confirmation = ["Any storage format change", "Any change to what the runtime decides or commits"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Add the usage ledger and resource sampler, the Instance reports and their Dashboard routes, wire them into the Host, add the CLI commands, and test bounds, cost and a live Host scenario."

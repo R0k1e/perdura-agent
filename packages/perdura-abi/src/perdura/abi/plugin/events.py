@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import keyword
 from enum import StrEnum
 from typing import Annotated, Literal, NewType, NoReturn
 
 from perdura.abi.deferred_model import DeferredBoundaryModel
 from perdura.abi.execution.agent_failure import OperationRefused
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.done_when import CelCondition, referenced_names
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.python_value import PythonValueRef
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
@@ -23,6 +26,7 @@ from perdura.primitive.identities import (
     RunId,
     ScheduleId,
     SubscriptionId,
+    WorkItemId,
 )
 from pydantic import (
     BeforeValidator,
@@ -80,10 +84,13 @@ RECORD_EXTERNAL_EVENT_FIRE = CommandName("event.record_external_fire")
 FIRE_EVENT_TIMER = CommandName("event.fire_timer")
 
 
+_REGISTERED_SUBSCRIPTION_PREFIX = "event:"
+
+
 def registered_subscription_id(operation_id: str) -> SubscriptionId:
     """The subscription one ``event.register_subscription`` operation registers."""
 
-    return SubscriptionId(f"event:{operation_id}")
+    return SubscriptionId(f"{_REGISTERED_SUBSCRIPTION_PREFIX}{operation_id}")
 
 
 WEBHOOK_ENDPOINT_NOT_REGISTERED = "event_webhook_endpoint_not_registered"
@@ -143,13 +150,13 @@ class FileWatchDirectoryMissing(Exception):
 class InertEventSpec:
     """Mixin: mark a constructor's return value inert until subscribed.
 
-    Every ``events.source.*``/``events.action.*`` constructor returns a plain
-    data spec, not a coroutine (API-SHAPE-002). Awaiting such a value directly
-    -- a common mistake once a caller starts writing ``await`` before every
-    Event call -- must fail immediately with a message naming the one correct
-    next call, ``events.subscribe(source=..., action=...)``, rather than the
-    opaque interpreter default ("object ... can't be used in 'await'
-    expression") or silently doing nothing.
+    Every ``events.source.*`` constructor returns a plain data spec, not a
+    coroutine (API-SHAPE-002). Awaiting such a value directly -- a common
+    mistake once a caller starts writing ``await`` before every Event call --
+    must fail immediately with a message naming the one correct next call,
+    ``events.subscribe(source, action)``, rather than the opaque interpreter
+    default ("object ... can't be used in 'await' expression") or silently
+    doing nothing.
     """
 
     __slots__ = ()
@@ -157,8 +164,8 @@ class InertEventSpec:
     def __await__(self) -> NoReturn:
         raise TypeError(
             f"{type(self).__name__} is an inert Event spec, not a coroutine; it "
-            "never fires on its own. Pass it to events.subscribe(source=..., "
-            "action=...) to activate it."
+            "never fires on its own. Pass it to events.subscribe(source, action) "
+            "to activate it."
         )
 
 
@@ -166,6 +173,8 @@ class EventSourceKind(StrEnum):
     TIMER = "timer"
     WEBHOOK = "webhook"
     FILE = "file"
+    WORK_ITEM = "work_item"
+    MESSAGE = "message"
 
 
 class TimerScheduleKind(StrEnum):
@@ -183,7 +192,16 @@ class TimerScheduleKind(StrEnum):
     CRON = "cron"
 
 
+class EventExecutionKind(StrEnum):
+    """What one firing did: woke the owner's model, or ran its action's code."""
+
+    WAKE = "wake"
+    CODE = "code"
+
+
 class EventActionKind(StrEnum):
+    """v0.1.4 event action discriminator; superseded by EventFunctionAction."""
+
     MSG = "msg"
     SPAWN = "spawn"
     CODE = "code"
@@ -209,9 +227,16 @@ class EventSubscriptionStatus(StrEnum):
     PAUSED = "paused"
 
 
-class SpawnHoldReason(StrEnum):
+class SubscriptionHoldReason(StrEnum):
+    """Why a subscription stopped firing until it is resumed."""
+
     CONSECUTIVE_FAILURES = "consecutive_failures"
     OUTCOME_UNKNOWN = "outcome_unknown"
+    # Its function or a firing that waits is stored damaged.
+    RECORD_UNREADABLE = "record_unreadable"
+
+
+SpawnHoldReason = SubscriptionHoldReason
 
 
 class EventSourceRuntimeStatus(StrEnum):
@@ -224,6 +249,7 @@ class EventSourceRuntimeStatus(StrEnum):
 class EventActivityKind(StrEnum):
     SOURCE_REJECTED = "source_rejected"
     FIRED = "fired"
+    UNREADABLE = "unreadable"
 
 
 class FileChangeKind(StrEnum):
@@ -257,8 +283,15 @@ class TimerAtSource(InertEventSpec, DeferredBoundaryModel):
     fire_at: float
 
 
+def _require_fire_bound(max_fires: int | None) -> None:
+    """A stated fire bound allows at least one firing."""
+
+    if max_fires is not None and max_fires < 1:
+        raise ValueError(f"max_fires must be >= 1; max_fires={max_fires!r}")
+
+
 class TimerEverySource(InertEventSpec, DeferredBoundaryModel):
-    """Re-arm one interval after each scheduled instant, for a positive fire bound."""
+    """Re-arm one interval after each scheduled instant, up to an optional fire bound."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -268,10 +301,13 @@ class TimerEverySource(InertEventSpec, DeferredBoundaryModel):
     # predicting the vocabulary of a relative timer writes `seconds=`, and the
     # observed failure trace lost three Steps to exactly that guess.
     seconds: float
-    max_fires: int = Field(ge=1, strict=True)
+    # None fires until the subscription is cancelled. The lower bound is
+    # checked below so the published schema stays a plain optional integer.
+    max_fires: int | None = Field(default=None, strict=True)
 
     @model_validator(mode="after")
     def _validate_source(self) -> TimerEverySource:
+        _require_fire_bound(self.max_fires)
         if self.seconds <= 0:
             raise ValueError(
                 f"TimerEverySource.seconds must be > 0; seconds={self.seconds!r}"
@@ -292,10 +328,13 @@ class TimerCronSource(InertEventSpec, DeferredBoundaryModel):
     # renaming either to `seconds` would misstate what it holds.
     cron_expr: str
     timezone_name: str | None = None
-    max_fires: int = Field(ge=1, strict=True)
+    # None fires until the subscription is cancelled. The lower bound is
+    # checked below so the published schema stays a plain optional integer.
+    max_fires: int | None = Field(default=None, strict=True)
 
     @model_validator(mode="after")
     def _validate_source(self) -> TimerCronSource:
+        _require_fire_bound(self.max_fires)
         if not self.cron_expr:
             raise ValueError("TimerCronSource.cron_expr must be non-empty")
         return self
@@ -430,15 +469,83 @@ def watched_patterns(
     return directories.pop(), tuple(entries)
 
 
+class WorkItemEventSource(InertEventSpec, DeferredBoundaryModel, frozen=True):
+    """Observe the next terminal transition of one local WorkItem."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[EventSourceKind.WORK_ITEM] = EventSourceKind.WORK_ITEM
+    work_item_id: WorkItemId = Field(min_length=1)
+
+
+class MessageEventSource(InertEventSpec, DeferredBoundaryModel, frozen=True):
+    """Messages this Agent receives, matched by equality on the fields given.
+
+    ``channel`` is a channel id, ``sender`` the sending endpoint id and
+    ``reply_to`` the message the received one answers, such as a card. A
+    field left None matches anything; at least one is given.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[EventSourceKind.MESSAGE] = EventSourceKind.MESSAGE
+    channel: str | None = Field(default=None, min_length=1)
+    sender: str | None = Field(default=None, min_length=1)
+    reply_to: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _require_a_field(self) -> MessageEventSource:
+        if self.channel is None and self.sender is None and self.reply_to is None:
+            raise ValueError(
+                "messages() needs channel=, sender= or reply_to= to match on"
+            )
+        return self
+
+    def matches(self, *, channel: str, sender: str, reply_to: str | None) -> bool:
+        return (
+            (self.channel is None or self.channel == channel)
+            and (self.sender is None or self.sender == sender)
+            and (self.reply_to is None or self.reply_to == reply_to)
+        )
+
+
 RuntimeEventSourceSpec = Annotated[
     Annotated[TimerEventSource, Field(discriminator="schedule")]
     | WebhookEventSource
-    | FileEventSource,
+    | FileEventSource
+    | WorkItemEventSource
+    | MessageEventSource,
     Field(discriminator="kind"),
 ]
 
 
+class EventFunctionAction(DeferredBoundaryModel, frozen=True):
+    """The ``async def`` function each firing of a subscription calls.
+
+    ``code`` is the function's definition as it was registered. A firing's
+    CodeRun calls ``name`` in the Agent's namespace, and defines it from
+    ``code`` first when the namespace no longer holds that name.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    code: str
+
+    @model_validator(mode="after")
+    def _validate_function(self) -> EventFunctionAction:
+        if not self.name.isidentifier() or keyword.iskeyword(self.name):
+            raise ValueError(
+                f"EventFunctionAction.name must be a Python name; name={self.name!r}"
+            )
+        if not self.code.strip():
+            raise ValueError("EventFunctionAction.code must be non-empty")
+        return self
+
+
 class MsgActionSpec(InertEventSpec, DeferredBoundaryModel, frozen=True):
+    """v0.1.4 message event action spec; retained for plugin import compatibility."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     kind: Literal[EventActionKind.MSG] = EventActionKind.MSG
     text: str
@@ -451,6 +558,8 @@ class MsgActionSpec(InertEventSpec, DeferredBoundaryModel, frozen=True):
 
 
 class CodeActionSpec(DeferredBoundaryModel, frozen=True):
+    """v0.1.4 code event action spec; retained for plugin import compatibility."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     kind: Literal[EventActionKind.CODE] = EventActionKind.CODE
     name: str
@@ -468,6 +577,8 @@ class CodeActionSpec(DeferredBoundaryModel, frozen=True):
 
 
 class SpawnActionSpec(InertEventSpec, DeferredBoundaryModel, frozen=True):
+    """v0.1.4 shell-spawn event action spec; retained for plugin import compatibility."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     kind: Literal[EventActionKind.SPAWN] = EventActionKind.SPAWN
     call: ShellSpawnArguments
@@ -493,15 +604,16 @@ class FilesystemWatchSource(DeferredBoundaryModel):
 
 
 class EventSubscription(DeferredBoundaryModel):
-    """One Task's retained subscription to an event source outside the system.
+    """One Context's retained subscription to an event source.
 
-    ``EventSourceKind`` names only external sources. ``owner_task_id`` is the
-    sole action owner and the sole mailbox destination for ``msg`` actions.
-    ``origin`` states who set the subscription up: its owner Task may cancel
-    one an Agent's call registered and not one the runtime registered for it.
-    ``name`` is an optional short label for people. It is not part of the
-    subscription's identity and does not change the source, the action, or
-    when it fires. A record written before names existed leaves it unset.
+    ``action`` is the function each firing runs as a CodeRun of the owner
+    Context; without one, each firing is an input that wakes the owner's
+    model. ``notify`` says which of those CodeRuns' settlements wake the
+    model. ``origin`` states who set the subscription up: its owner may
+    cancel one an Agent's call registered and not one the runtime registered
+    for it. ``name`` is an optional short label for people. It is not part of
+    the subscription's identity and does not change the source, the action,
+    or when it fires.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -511,23 +623,27 @@ class EventSubscription(DeferredBoundaryModel):
     registered_by_run_id: RunId | None = None
     source: RuntimeEventSourceSpec
     filesystem_source: FilesystemWatchSource | None
-    action: EventActionSpec = Field(discriminator="kind")
+    action: EventFunctionAction | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
     origin: EventSubscriptionOrigin
     name: SubscriptionName = None
+    # The sandbox and approval of the request that registered it, which its
+    # firings work under. Absent on older records: their registering Run's.
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The Allow once its registration took on a card that named this watch.
+    # It covers this watch's own observations while the watch is active.
+    allowed_once: tuple[AlwaysAllowEntry, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _require_file_origin(self) -> EventSubscription:
-        if isinstance(self.action, SpawnActionSpec) and not isinstance(
-            self.source, TimerEventSource
-        ):
-            raise ValueError("events.action.spawn requires a timer source")
-        if (
-            isinstance(self.source, FileEventSource)
-            and self.registered_by_run_id is None
-        ):
-            raise ValueError(
-                "A File subscription requires its canonical registering Run"
-            )
+        if self.action is None and self.notify is not CodeRunNotify.ON_FAILURE:
+            raise ValueError("notify applies only to a subscription with an action")
+        if self.allowed_once and not isinstance(self.source, FileEventSource):
+            raise ValueError("Only a file watch holds an Allow once")
         if isinstance(self.source, FileEventSource) != (
             self.filesystem_source is not None
         ):
@@ -569,66 +685,90 @@ class WebhookEventValue(DeferredBoundaryModel):
     occurred_at: OccurredAt
 
 
+class WorkItemEventPhase(StrEnum):
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class WorkItemEventValue(DeferredBoundaryModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[EventSourceKind.WORK_ITEM] = EventSourceKind.WORK_ITEM
+    work_item_id: WorkItemId
+    terminal_message_id: MessageId
+    phase: WorkItemEventPhase
+    attachments: tuple[str, ...] = ()
+    occurred_at: OccurredAt
+
+
+class MessageEventValue(DeferredBoundaryModel):
+    """One received message, as a message-source subscription's action gets it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[EventSourceKind.MESSAGE] = EventSourceKind.MESSAGE
+    id: MessageId
+    channel: str
+    sender: str
+    reply_to: MessageId | None = None
+    text: str = ""
+    attachments: tuple[str, ...] = ()
+    occurred_at: OccurredAt
+
+
 EventSourceValue = Annotated[
-    TimerEventValue | FileEventValue | WebhookEventValue,
+    TimerEventValue
+    | FileEventValue
+    | WebhookEventValue
+    | WorkItemEventValue
+    | MessageEventValue,
     Field(discriminator="kind"),
 ]
 
 
 def event_task_argument(source: EventSourceValue) -> JsonObject:
-    """One firing as a task action's child reads it in `me.task.args["event"]`."""
+    """One firing as the subscription's action receives it."""
 
     return _FIRING_JSON.validate_python(source.model_dump(mode="json"))
 
 
 def event_firing_facts(source: EventSourceValue) -> JsonObject:
-    """One firing as its owner's `event.fired` item states it.
-
-    The task argument without the sender-written fields, so the two cannot
-    name one fact differently.
-    """
+    """One firing as its owner's ``event.fired`` item states it."""
 
     return event_task_argument(source)
 
 
+# A subscription holds its next time, so no Command here causes a fact about a
+# schedule. The `*schedule_message_id` fields are accepted and not used.
 class RegisterEventSubscription(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription: EventSubscription
     event_message_id: MessageId
-    schedule_message_id: MessageId | None
+    schedule_message_id: MessageId | None = None
     occurred_at: OccurredAt
+    code_goal_revision: int | None = Field(default=None, ge=0)
 
 
 class CancelEventSubscription(DeferredBoundaryModel):
-    """Cancel one subscription and whatever timer schedule it still holds.
-
-    ``schedule_message_id`` reserves the id of the schedule cancellation. The
-    decision reads the committed schedules: a timer whose last firing
-    committed after the caller prepared this command has nothing left to
-    cancel, and the reserved id then stays unused.
-    """
+    """Cancel one subscription, and the time its timer waits for."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
     event_message_id: MessageId
-    schedule_message_id: MessageId | None
+    schedule_message_id: MessageId | None = None
     occurred_at: OccurredAt
 
 
 class ResumeEventSubscription(DeferredBoundaryModel):
-    """Resume a paused subscription from its next regular time.
-
-    ``schedule_message_id`` reserves the timer schedule that time arms; it is
-    absent when no firing is left to arm.
-    """
+    """Resume a paused subscription from its next regular time."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
     event_message_id: MessageId
-    schedule_message_id: MessageId | None
+    schedule_message_id: MessageId | None = None
     occurred_at: OccurredAt
 
 
@@ -637,8 +777,8 @@ class UpdateEventSubscription(DeferredBoundaryModel):
 
     subscription: EventSubscription
     event_message_id: MessageId
-    cancel_schedule_message_id: MessageId | None
-    register_schedule_message_id: MessageId | None
+    cancel_schedule_message_id: MessageId | None = None
+    register_schedule_message_id: MessageId | None = None
     occurred_at: OccurredAt
 
 
@@ -647,9 +787,9 @@ class FireEventTimer(DeferredBoundaryModel):
 
     schedule_id: ScheduleId
     fired_at: OccurredAt
-    schedule_message_id: MessageId
+    schedule_message_id: MessageId | None = None
     event_message_id: MessageId
-    next_schedule_message_id: MessageId | None
+    next_schedule_message_id: MessageId | None = None
 
 
 class RecordExternalEventFire(DeferredBoundaryModel):
@@ -683,6 +823,8 @@ __all__ = [
     "EventActionKind",
     "EventActionSpec",
     "EventActivityKind",
+    "EventExecutionKind",
+    "EventFunctionAction",
     "EventSourceKind",
     "EventSourceRuntimeStatus",
     "EventSourceValue",
@@ -695,6 +837,8 @@ __all__ = [
     "FileWatchDirectoryMissing",
     "FireEventTimer",
     "FireOrdinal",
+    "MessageEventSource",
+    "MessageEventValue",
     "MsgActionSpec",
     "RecordExternalEventFire",
     "RecurringTimerEventSource",
@@ -702,6 +846,8 @@ __all__ = [
     "ResumeEventSubscription",
     "RuntimeEventSourceSpec",
     "SpawnActionSpec",
+    "SpawnHoldReason",
+    "SubscriptionHoldReason",
     "SubscriptionId",
     "TimerAtSource",
     "TimerCronSource",
@@ -713,6 +859,9 @@ __all__ = [
     "WebhookEndpointNotRegistered",
     "WebhookEventSource",
     "WebhookEventValue",
+    "WorkItemEventPhase",
+    "WorkItemEventSource",
+    "WorkItemEventValue",
     "event_firing_facts",
     "event_task_argument",
     "registered_subscription_id",

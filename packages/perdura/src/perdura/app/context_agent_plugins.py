@@ -1,8 +1,8 @@
 """Bind native Handle calls to the shared Context Plugin mutation authority."""
 
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
-    ContextHostOperation,
     ContextRegisterMcpServerRequest,
 )
 from perdura.abi.execution.workdir import FileAccess
@@ -119,7 +119,7 @@ class ContextAgentPlugins:
                 ),
                 idempotency_key=key,
             )
-        ).model_dump(mode="json", exclude={"run_id"})
+        ).model_dump(mode="json", exclude={"inference_id"})
 
     async def disable(
         self, caller: ContextCaller, context_id: ContextId, name: PluginName
@@ -142,7 +142,7 @@ class ContextAgentPlugins:
                 ),
                 idempotency_key=key,
             )
-        ).model_dump(mode="json", exclude={"run_id"})
+        ).model_dump(mode="json", exclude={"inference_id"})
 
     async def register_mcp_server(
         self,
@@ -208,4 +208,4 @@ class ContextAgentPlugins:
                 idempotency_key=key,
                 secret_inputs=secret_args,
             )
-        ).model_dump(mode="json", exclude={"run_id"})
+        ).model_dump(mode="json", exclude={"inference_id"})

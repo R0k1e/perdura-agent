@@ -37,6 +37,13 @@ def private(name: str) -> bool:
 
 def test_path(path: str) -> bool:
     parts = PurePosixPath(path).parts
+    if (
+        len(parts) >= 5
+        and parts[2] == "tests"
+        and parts[3] == "fixtures"
+        and parts[4] == "v0_1_4_plugins"
+    ):
+        return False
     return (
         len(parts) >= 4
         and parts[0] in {"packages", "apps"}

@@ -20,11 +20,12 @@ from perdura.abi.execution.sandbox import (
     SandboxFileGrant,
     SandboxFileRange,
     SandboxProfile,
+    credential_mask_entry,
     private_home_hides_without_bind,
     process_home_has_host_lower,
     task_upper_entry,
 )
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
+from perdura.abi.plugin.access_level import FilesystemObjectExtent, PermissionLevel
 from perdura.infra.process.descriptor_tokens import descriptor_token
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import (
     NativeFilesystemBinding,
@@ -360,7 +361,7 @@ def build_bwrap_cmd(
     # Like the private tmp, the private shared memory precedes every profile
     # grant, so a granted directory beneath it lands on top instead of being
     # hidden by it.
-    cmd.extend(_resolve_shared_memory_mounts(profile))
+    cmd.extend(["--tmpfs", SHARED_MEMORY_DIRECTORY])
     cmd.extend(_resolve_process_home_mount(profile))
     cmd.extend(_resolve_profile_mounts(profile, file_bindings))
     cmd.extend(_resolve_scoped_mounts(profile))
@@ -392,8 +393,7 @@ def build_bwrap_cmd(
     cmd.extend(_resolve_file_refusals(profile, file_bindings, file_denial_masks))
     # Re-assert the standard /dev nodes LAST so no profile/root bind above can
     # leave them shadowed and unopenable. This includes /dev/random and
-    # /dev/urandom: C libraries may require real entropy during sandbox startup,
-    # while agent-code determinism is enforced by Python-level exec scoping.
+    # /dev/urandom: C libraries may require real entropy during sandbox startup.
     cmd.extend(_reassert_standard_dev_nodes())
     cmd = _without_unreachable_optional_binds(cmd)
     capability_operation = (
@@ -819,7 +819,8 @@ def _resolve_excluded_mounts(profile: SandboxProfile) -> list[str]:
 
     Rendered after every bind, so no read or write root re-exposes it: a
     directory becomes an empty read-only tmpfs, a file becomes `/dev/null`.
-    A root that does not exist has nothing to hide.
+    A root that does not exist has nothing to hide. A credential file the
+    private home already presents as absent stays absent.
     """
 
     mounts: list[str] = []
@@ -830,13 +831,17 @@ def _resolve_excluded_mounts(profile: SandboxProfile) -> list[str]:
             for path in profile.file_excluded_roots
         }
     ):
-        if private_home_hides_without_bind(profile, path):
+        if private_home_hides_without_bind(profile, path) or _behind_a_home_link(
+            profile, path
+        ):
             continue
         if any(
             Path(path).is_relative_to(root) for root in profile.file_scoped_roots
         ) and not any(
             Path(path).is_relative_to(grant) for grant in profile.file_scoped_grants
         ):
+            continue
+        if _absent_in_private_home(profile, path):
             continue
         upper = (
             None
@@ -851,6 +856,50 @@ def _resolve_excluded_mounts(profile: SandboxProfile) -> list[str]:
         elif upper is not None or os.path.lexists(path):
             mounts.extend(["--ro-bind", os.devnull, path])
     return mounts
+
+
+def _absent_in_private_home(profile: SandboxProfile, path: str) -> bool:
+    """Whether the private home shows no Host credential file at this name.
+
+    Its mask layer decides, not the Host now: a file the person makes later
+    stays absent for as long as the view lives. What the Task itself put at
+    such a name is its own.
+    """
+
+    home = profile.process_home
+    if (
+        home is None
+        or not process_home_has_host_lower(profile)
+        or path not in profile.file_excluded_files
+        or not Path(path).is_relative_to(home.host_home)
+    ):
+        return False
+    mask = credential_mask_entry(home, path)
+    own = task_upper_entry(home, path)
+    if mask is None:
+        # No mask hides this name below, so the bind has to.
+        return False
+    return not stat.S_ISREG(mask.st_mode) or (
+        own is not None and not stat.S_ISREG(own.st_mode)
+    )
+
+
+def _behind_a_home_link(profile: SandboxProfile, path: str) -> bool:
+    """Whether a link in the private home stands above this spelling.
+
+    bwrap cannot bind through it. The path it leads to is excluded and hidden
+    under its own name.
+    """
+
+    home = profile.process_home
+    if home is None or not Path(path).is_relative_to(home.host_home):
+        return False
+    return any(
+        entry is not None and stat.S_ISLNK(entry.st_mode)
+        for parent in Path(path).parents
+        if parent != Path(home.host_home) and parent.is_relative_to(home.host_home)
+        for entry in (task_upper_entry(home, str(parent)),)
+    )
 
 
 def _resolve_file_refusals(
@@ -981,15 +1030,6 @@ def _resolve_scoped_mounts(profile: SandboxProfile) -> list[str]:
         )
         if os.path.isdir(root) or (upper is not None and stat.S_ISDIR(upper.st_mode)):
             mounts.extend(["--remount-ro", root])
-    return mounts
-
-
-def _resolve_shared_memory_mounts(profile: SandboxProfile) -> list[str]:
-    mounts = ["--tmpfs", SHARED_MEMORY_DIRECTORY]
-    namespace = profile.shared_memory_namespace
-    if namespace is not None:
-        root = str(Path(SHARED_MEMORY_DIRECTORY) / namespace)
-        mounts.extend(["--bind", root, root])
     return mounts
 
 
@@ -1508,12 +1548,6 @@ def _render_seatbelt_profile(
         *_SEATBELT_SYSTEM_SOFTWARE,
         *_seatbelt_network_rules(request),
     ]
-    if profile.shared_memory_namespace is not None:
-        # The admitted namespace alphabet has no metacharacters in this position.
-        prefix = f"/{profile.shared_memory_namespace}_"
-        lines.append(
-            f"(allow ipc-posix-shm (ipc-posix-name-regex #{_sbpl_string('^' + prefix)}))"
-        )
     write_roots = _seatbelt_spellings(
         (
             *profile.file_write_roots,
@@ -1669,6 +1703,11 @@ def _seatbelt_excluded_rules(profile: SandboxProfile) -> list[str]:
         *(
             f"(deny file-read* file-write* (subpath {_sbpl_string(path)}))"
             for path in excluded
+        ),
+        # An absent credential file stays absent to a program that looks for it.
+        *(
+            f"(allow file-read-metadata (literal {_sbpl_string(path)}))"
+            for path in sorted(_seatbelt_spellings(profile.file_excluded_files))
         ),
         *_SEATBELT_SYSTEM_CARVE_OUT_EXCEPTIONS,
     ]

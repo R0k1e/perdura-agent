@@ -7,11 +7,15 @@ model, an internal field, the refused value or pydantic's own rendering.
 
 from __future__ import annotations
 
+from typing import Annotated
+
+import pytest
 from perdura.abi.execution.agent_failure import (
     ArgumentProblem,
     FailureClause,
     argument_refusal_sentence,
     binding_issues,
+    exception_text,
     failure_clause,
     generic_failure_sentence,
     is_developer_text,
@@ -59,6 +63,57 @@ def test_a_wrong_typed_parameter_is_named_with_its_declared_and_given_type() -> 
     assert "an argv list" in sentence
     for internal in ("_PreparedInternalModel", "pydantic", "secret-host", "tuple"):
         assert internal not in sentence
+
+
+class _BoundedModel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task: str = Field(default="x", min_length=1, max_length=40)
+    done_when: (
+        Annotated[str, Field(max_length=5)]
+        | tuple[Annotated[str, Field(max_length=5)], ...]
+    ) = ""
+    files: tuple[str, ...] = Field(default=(), max_length=2)
+    limit: int = Field(default=1, ge=1, le=100)
+    mode: str = Field(default="a", pattern="^[ab]$")
+
+
+_BOUNDED_SIGNATURE = (
+    "async def delegate(task: str, *, done_when: str | list[str] = '', "
+    "files: list[str] = [], limit: int = 1, mode: str = 'a') -> WorkItemHandle"
+)
+
+
+@pytest.mark.parametrize(
+    ("raw", "clause"),
+    [
+        ({"task": "t" * 41}, "task must be at most 40 characters, got 41"),
+        ({"task": ""}, "task must be at least 1 character"),
+        ({"task": 7}, "task must be str, got int"),
+        ({"files": ("a", "b", "c")}, "files must be at most 2 items, got 3"),
+        ({"limit": 500}, "limit must be at most 100"),
+        ({"limit": 0}, "limit must be at least 1"),
+        ({"done_when": "secret"}, "done_when must be at most 5 characters, got 6"),
+        (
+            {"done_when": ("fine", "secret")},
+            "a value in done_when must be at most 5 characters, got 6",
+        ),
+        ({"files": "secret"}, "files must be list[str], got str"),
+        ({"files": (7,)}, "files must be list[str], got int"),
+        ({"mode": "secret"}, "mode does not accept this value"),
+    ],
+)
+def test_a_value_of_the_right_type_is_refused_with_its_limit(
+    raw: dict[str, object], clause: str
+) -> None:
+    with pytest.raises(ValidationError) as refused:
+        _BoundedModel.model_validate(raw)
+
+    issues = validation_issues(refused.value, _BOUNDED_SIGNATURE)
+
+    assert argument_refusal_sentence("AgentHandle.delegate", issues) == (
+        f"AgentHandle.delegate: {clause}; nothing ran. See man('AgentHandle.delegate')."
+    )
 
 
 def test_an_internal_field_names_no_parameter() -> None:
@@ -113,4 +168,13 @@ def test_developer_text_is_told_apart_from_an_agent_sentence() -> None:
     )
     assert not is_developer_text(
         "locator.click: did not finish within its 5000 ms in-Step budget."
+    )
+
+
+def test_an_exception_without_words_is_stated_by_its_kind() -> None:
+    assert exception_text(TimeoutError()) == "it did not finish in time (TimeoutError)"
+    assert exception_text(OSError(), named=True) == "it did not complete (OSError)"
+    assert exception_text(OSError("disk is full")) == "disk is full"
+    assert exception_text(OSError("disk is full"), named=True) == (
+        "OSError: disk is full"
     )

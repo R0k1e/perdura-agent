@@ -4,22 +4,25 @@ from pathlib import Path
 
 import pytest
 from helpers.config_service import build_test_config_service
-from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _call, _harness
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
+    McpServerPermissionObject,
     ObjectPermissionRule,
     ObjectPermissionRuleDraft,
     PermissionConfiguration,
     PermissionLevel,
+    PermissionObject,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PermissionRulesDraft,
+    RuntimeResourcePermissionObject,
 )
 from perdura.app.application_boundary import (
     BoundarySourcePlane,
@@ -33,26 +36,21 @@ from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
 )
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
     InstanceId,
     MessageId,
-    OperationId,
-    RunId,
     RuntimeComponentId,
 )
 from returns.result import Failure, Success
@@ -60,8 +58,11 @@ from returns.result import Failure, Success
 pytestmark = pytest.mark.anyio
 LEAF = ContextId("leaf")
 PARENT = ContextId("parent")
-TARGET = ContextPermissionObject(
-    instance_id=InstanceId("instance"), context_id=ContextId("resource")
+TARGET = McpServerPermissionObject(
+    instance_id=InstanceId("instance"),
+    owner=IMProfileOwner.instance(),
+    name="resource",
+    endpoint_identity="endpoint",
 )
 
 
@@ -71,7 +72,9 @@ def _service(tmp_path: Path):
         tmp_path, secret_backend=backend, instance_state=lambda: runtime.state
     )
     return ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     ), runtime
 
 
@@ -141,7 +144,7 @@ async def _revise_goal(runtime) -> None:
                 data=ChangeContextMetadata(
                     context_id=LEAF,
                     expected_revision=runtime.states[LEAF].record.revision,
-                    goal="A different task",
+                    instructions="A different task",
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=runtime.command_time(),
                     source=_source(),
@@ -293,7 +296,9 @@ async def test_retry_uses_original_fact_after_goal_revision_and_rejects_changed_
     retried = await service.patch_permissions(call, LEAF, request)
     assert isinstance(retried, Success), retried
     assert retried.unwrap().revision == revision
-    assert retried.unwrap().local_permissions.rules == ()
+    assert [rule.id for rule in retried.unwrap().local_permissions.rules] == [
+        recorded_id
+    ]
     for changed in (_draft(id=recorded_id), _draft(level=PermissionLevel.READ_WRITE)):
         refused = await service.patch_permissions(
             call, LEAF, _request(request.expected_revision, changed)
@@ -303,7 +308,7 @@ async def test_retry_uses_original_fact_after_goal_revision_and_rejects_changed_
     final = await service.permissions(call.call, LEAF)
     assert isinstance(final, Success)
     assert final.unwrap().revision == revision
-    assert final.unwrap().local_permissions.rules == ()
+    assert [rule.id for rule in final.unwrap().local_permissions.rules] == [recorded_id]
 
 
 async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
@@ -333,25 +338,13 @@ async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
         for scope in leaf.unwrap().effective_scopes
         for rule in scope.permissions.rules
     } == {own_rule.id, parent_continuing.id}
-    state = runtime.states[LEAF]
-    lineage = ContextLineage(nodes=(runtime.states[PARENT].record, state.record))
-    run_id = RunId("frozen")
-    runtime.states[LEAF] = admit_run(
-        state,
-        RunInvocation(
-            context_id=LEAF, run_id=run_id, operation_id=OperationId("admit-frozen")
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
+    frozen_at = runtime.admit(LEAF, "frozen")
     await _revise_goal(runtime)
     live = await service.permissions(_call().call, LEAF)
-    frozen = await service.permissions(_call().call, LEAF, run_id)
+    frozen = await service.permissions(_call().call, LEAF, frozen_at)
     assert isinstance(live, Success), live
     assert isinstance(frozen, Success), frozen
-    assert own_rule.id not in {
+    assert own_rule.id in {
         rule.id
         for scope in live.unwrap().effective_scopes
         for rule in scope.permissions.rules
@@ -362,3 +355,38 @@ async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
         for scope in frozen.unwrap().effective_scopes
         for rule in scope.permissions.rules
     } == {own_rule.id, parent_continuing.id}
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        ContextPermissionObject(instance_id=InstanceId("instance"), context_id=LEAF),
+        RuntimeResourcePermissionObject(
+            instance_id=InstanceId("instance"),
+            context_id=LEAF,
+            resource_kind="operation",
+            resource_identity="open",
+        ),
+    ],
+    ids=["workspace", "running-work"],
+)
+async def test_a_rule_that_forbids_what_the_agent_runs_on_is_refused(
+    target: PermissionObject, tmp_path: Path
+) -> None:
+    service, runtime = _service(tmp_path)
+    revision = runtime.states[LEAF].record.revision
+    refused = await service.patch_permissions(
+        _call("forbid-workspace"),
+        LEAF,
+        _request(
+            revision,
+            ObjectPermissionRuleDraft(
+                object=target,
+                level=PermissionLevel.NONE,
+                lifetime=PermissionRuleLifetime.CONTINUING,
+            ),
+        ),
+    )
+    assert isinstance(refused, Failure)
+    assert "cannot forbid a workspace" in refused.failure().problem.message
+    assert runtime.states[LEAF].record.revision == revision

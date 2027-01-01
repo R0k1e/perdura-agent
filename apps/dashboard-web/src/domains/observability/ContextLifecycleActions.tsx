@@ -1,6 +1,6 @@
 import { Row, Text } from "@/primitives/StyleUtilities";
-import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
 import { Power } from "@phosphor-icons/react";
+import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useContextDirectoryQuery } from "@/domains/personal/contextQueries";
@@ -42,7 +42,7 @@ export function ContextLifecycleActions({
       dashboardWorkspacesLifecycle(contextId, undefined, { signal }, api.fetch),
     enabled: workspace,
   });
-  const mutation = useWorkspaceLifecycleMutation(api, connectionId);
+  const mutation = useWorkspaceLifecycleMutation();
   const subtreeBytes = context?.subtree_state_bytes.bytes ?? null;
   const count = String(context?.subtree_context_count ?? 1);
   if (directory.isPending || !workspace) return null;
@@ -74,51 +74,27 @@ export function ContextLifecycleActions({
               </>
             ) : null}
             {mutation.error ? <ErrorPanel failure={mutation.error} /> : null}
-            <ConfirmDialog
-              confirmLabel={t("observability.contextDetail.archiveConfirm")}
-              detail={t("observability.contextDetail.archiveDetail")}
-              onCancel={() => setPending(null)}
-              onConfirm={() => {
-                setPending(null);
-                mutation.mutate({ action: "archive", workspaceId: contextId, revision: reading.revision });
-              }}
-              open={pending === "archive"}
-              title={t("observability.contextDetail.archiveTitle")}
-              working={mutation.isPending}
-            />
-            <ConfirmDialog
-              confirmLabel={t("observability.contextDetail.restoreConfirm")}
-              detail={t("observability.contextDetail.restoreDetail")}
-              onCancel={() => setPending(null)}
-              onConfirm={() => {
-                setPending(null);
-                mutation.mutate({ action: "restore", workspaceId: contextId, revision: reading.revision });
-              }}
-              open={pending === "restore"}
-              title={t("observability.contextDetail.restoreTitle")}
-              working={mutation.isPending}
-            />
-            <ConfirmDialog
-              confirmLabel={t("observability.contextDetail.deleteConfirm")}
-              detail={
-                subtreeBytes === null
-                  ? t("observability.contextDetail.deleteDetailUnmeasured", { count })
-                  : t("observability.contextDetail.deleteDetail", {
-                      count,
-                      size: formatByteSize(subtreeBytes),
-                    })
-              }
-              onCancel={() => setPending(null)}
-              onConfirm={() => {
-                setPending(null);
-                mutation.mutate({ action: "delete", workspaceId: contextId }, {
-                  onSuccess: () => openCenter("home", "replace"),
-                });
-              }}
-              open={pending === "delete"}
-              title={t("observability.contextDetail.deleteTitle")}
-              working={mutation.isPending}
-            />
+            {(["archive", "restore", "delete"] as const).map((action) => (
+              <ConfirmDialog
+                confirmLabel={t(`observability.contextDetail.${action}Confirm`)}
+                detail={action !== "delete"
+                  ? t(`observability.contextDetail.${action}Detail`)
+                  : subtreeBytes === null
+                    ? t("observability.contextDetail.deleteDetailUnmeasured", { count })
+                    : t("observability.contextDetail.deleteDetail", { count, size: formatByteSize(subtreeBytes) })}
+                key={action}
+                onCancel={() => setPending(null)}
+                onConfirm={() => {
+                  setPending(null);
+                  mutation.mutate({ action, api, owner: { connectionId, contextId, inferenceId: null }, revision: reading.revision }, {
+                    onSuccess: () => { if (action === "delete") openCenter("home", "replace"); },
+                  });
+                }}
+                open={pending === action}
+                title={t(`observability.contextDetail.${action}Title`)}
+                working={mutation.isPending}
+              />
+            ))}
           </Row>
         )}
       </PanelBody>

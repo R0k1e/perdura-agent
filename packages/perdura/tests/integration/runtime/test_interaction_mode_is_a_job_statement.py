@@ -14,7 +14,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.context_view import ContextView, InferenceReadFacts, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -34,6 +35,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId as RemoteChannelId,
@@ -42,7 +44,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     MessageRequest,
 )
@@ -54,11 +55,11 @@ from returns.result import Success
 # One block asks for a confirmation and reads it. Only a confirmation that was
 # answered as it was posted can be read without the Run waiting for it.
 _CONFIRM_AND_READ = """
-confirmation = await me.dashboard.request_confirmation(
-    title="Proceed with the booking?",
+confirmation = me.dashboard.request_confirmation(
+    question="Proceed with the booking?",
     body="Book the selected room.",
 )
-answer = await confirmation.get()
+answer = await confirmation
 settings = await workspace.settings.read()
 schema = await workspace.settings.schema()
 from perdura.abi.execution.context import ExecutionContextSettingsPatch
@@ -87,23 +88,40 @@ _CONFIRM_IN_ONE_STEP = execute_python_turn(
     _CONFIRM_AND_READ + written_report_return(),
 )
 
-_PARK_FOR_THE_REQUESTER = execute_python_turn(
-    "Waiting for the requester's next message.",
-    "await suspend()",
-)
+_WAIT_FOR_THE_REQUESTER = "I will book the room once you say go ahead."
 
 _ASK_AND_WAIT = execute_python_turn(
     "Asking a person for a confirmation and waiting for the answer.",
-    """confirmation = await me.dashboard.request_confirmation(
-    title="Proceed with the booking?",
+    """confirmation = me.dashboard.request_confirmation(
+    question="Proceed with the booking?",
     body="Book the selected room.",
 )
 mode_read = (await workspace.settings.read())["interaction_mode"]
 import json
 from pathlib import Path
 (Path(me.agentdir) / "interactive-mode.json").write_text(json.dumps(mode_read))
-await suspend()""",
+None""",
 )
+
+
+def _last(state: ContextView) -> InferenceReadFacts:
+    return state.inference_facts[-1]
+
+
+def _ended(state: ContextView) -> bool:
+    return bool(state.inference_facts) and _last(state).phase in {
+        RunPhase.SUCCEEDED,
+        RunPhase.FAILED,
+        RunPhase.CANCELLED,
+    }
+
+
+def _interaction_mode(state: ContextView) -> RunInteractionMode:
+    """The mode the latest inference was admitted under."""
+
+    admission = state.inferences[-1]
+    configuration = state.configuration_of(admission)
+    return configuration.settings.interaction_mode
 
 
 def _spec(mode: RunInteractionMode) -> ContextCreateSpec:
@@ -120,7 +138,6 @@ _OPERATOR_WRITES_THE_MODE = {
     "agent_write": {},
 }
 
-
 _NON_INTERACTIVE_RUN = "non-interactive-run-across-a-restart"
 
 
@@ -129,7 +146,7 @@ async def _non_interactive_run_across_a_restart(
 ) -> JsonObject:
     root.mkdir(parents=True, exist_ok=True)
     store_root = root / "instance"
-    responses = (_PARK_FOR_THE_REQUESTER, _CONFIRM_IN_ONE_STEP)
+    responses = (_WAIT_FOR_THE_REQUESTER, _CONFIRM_IN_ONE_STEP)
     async with scripted_inference(store_root, monkeypatch, responses):
         first_host = create_test_http_app(store_root)
         async with first_host.router.lifespan_context(first_host):
@@ -139,11 +156,11 @@ async def _non_interactive_run_across_a_restart(
                 transport=transport,
                 token=http_app_token(first_host),
             ) as client:
-                # The Run parks with nothing pending, which a non-interactive
-                # Run reports as waiting for its requester.
+                # The first inference ends with a reply and waits for its
+                # requester's next message.
                 parked = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="wait for the go-ahead, then book the room",
+                        instructions="wait for the go-ahead, then book the room",
                         spec=_spec(RunInteractionMode.NON_INTERACTIVE),
                     ),
                     idempotency_key=IdempotencyKey("run:restart"),
@@ -153,17 +170,11 @@ async def _non_interactive_run_across_a_restart(
                 execution_state = await wait_for_context_state(
                     host_server_state(first_host),
                     context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and (
-                        snapshot.runs[-1].phase is RunPhase.WAITING
-                        or snapshot.runs[-1].phase
-                        in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
-                        or snapshot.record.goal_outcome is not None
-                    ),
-                    what="Context execution to reach WAITING",
+                    predicate=_ended,
+                    what="the first inference to end",
                 )
-                assert execution_state.runs[-1].phase is RunPhase.WAITING, (
-                    execution_state.runs[-1]
+                assert _last(execution_state).phase is RunPhase.SUCCEEDED, _last(
+                    execution_state
                 )
         context_id = ContextId(started.context_id)
 
@@ -188,24 +199,21 @@ async def _non_interactive_run_across_a_restart(
                 execution_state = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and (
-                        snapshot.runs[-1].phase is RunPhase.SUCCEEDED
-                        or snapshot.runs[-1].phase
-                        in {RunPhase.FAILED, RunPhase.CANCELLED}
-                        or snapshot.record.goal_outcome is not None
-                    ),
-                    what="Context execution to reach SUCCEEDED",
+                    predicate=lambda snapshot: len(snapshot.inference_facts) == 2
+                    and _ended(snapshot),
+                    what="the inference the go-ahead woke to end",
                 )
-                assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, (
-                    execution_state.runs[-1]
+                assert _last(execution_state).phase is RunPhase.SUCCEEDED, _last(
+                    execution_state
                 )
-                result = await wait_for_context_result(
+                result = await wait_for_context_completion(
                     client, RemoteContextId(str(context_id))
                 )
                 assert isinstance(result, Success), result
                 run = result.unwrap()
-                settled = state.services.runtime.resident_state(context_id)
+                settled = await view_context(state.services.runtime, context_id)
+                (ended,) = settled.code_run_ends
+                assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
             report = await read_written_json_object(
                 store_root,
                 ContextId(run.context_id),
@@ -215,9 +223,7 @@ async def _non_interactive_run_across_a_restart(
         "context_id": str(run.context_id),
         "outcome": run.status.value,
         "error": None if run.error is None else repr(run.error),
-        "committed_mode": settled.runs[
-            -1
-        ].configuration.settings.interaction_mode.value,
+        "committed_mode": _interaction_mode(settled).value,
         "report": report,
     }
 
@@ -240,7 +246,7 @@ async def _non_interactive_run(
 def _assert_confirmed_at_mint_with_its_stated_mode(
     observation: JsonObject, report: dict[str, object]
 ) -> None:
-    assert observation["outcome"] == ContextGoalStatus.RETURNED.value, observation[
+    assert observation["outcome"] == RunOutcomeStatus.RETURNED.value, observation[
         "error"
     ]
     assert observation["committed_mode"] == RunInteractionMode.NON_INTERACTIVE.value
@@ -283,7 +289,7 @@ async def test_an_interactive_context_waits_for_a_person_to_confirm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store_root = tmp_path / "instance"
-    responses = (_ASK_AND_WAIT,)
+    responses = (_ASK_AND_WAIT, "A person is asked to confirm the booking.")
     async with scripted_inference(store_root, monkeypatch, responses) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -296,7 +302,7 @@ async def test_an_interactive_context_waits_for_a_person_to_confirm(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="book the room once a person agrees",
+                        instructions="book the room once a person agrees",
                         spec=_spec(RunInteractionMode.INTERACTIVE),
                     ),
                     idempotency_key=IdempotencyKey("run:interactive"),
@@ -307,20 +313,14 @@ async def test_an_interactive_context_waits_for_a_person_to_confirm(
                 execution_state = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and (
-                        snapshot.runs[-1].phase is RunPhase.WAITING
-                        or snapshot.runs[-1].phase
-                        in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
-                        or snapshot.record.goal_outcome is not None
-                    ),
-                    what="Context execution to reach WAITING",
+                    predicate=_ended,
+                    what="the inference that asked a person to end",
                 )
-                assert execution_state.runs[-1].phase is RunPhase.WAITING, (
-                    execution_state.runs[-1]
+                assert _last(execution_state).phase is RunPhase.SUCCEEDED, _last(
+                    execution_state
                 )
-                snapshot = state.services.runtime.resident_state(
-                    ContextId(started.context_id)
+                snapshot = await view_context(
+                    state.services.runtime, ContextId(started.context_id)
                 )
 
                 mode_file = await read_test_contextdir_file(
@@ -328,11 +328,4 @@ async def test_an_interactive_context_waits_for_a_person_to_confirm(
                 )
                 mode_read = json.loads(mode_file)
                 assert mode_read == "interactive"
-                assert (
-                    snapshot.runs[-1].configuration.settings.interaction_mode
-                    is RunInteractionMode.INTERACTIVE
-                )
-                assert snapshot.runs[-1].phase is RunPhase.WAITING
-
-
-pytestmark = pytest.mark.contract_family("runtime.context")
+                assert _interaction_mode(snapshot) is RunInteractionMode.INTERACTIVE

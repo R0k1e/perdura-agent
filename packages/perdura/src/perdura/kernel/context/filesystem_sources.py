@@ -9,10 +9,8 @@ from perdura.abi.execution.filesystem_identity import (
     FilesystemNamespace,
 )
 from perdura.abi.execution.sandbox import SandboxFileBoundary, SandboxFileRange
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    FilesystemPermissionObject,
-)
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import FilesystemPermissionObject
 from perdura.primitive.identities import ContextId, InstanceId
 from pydantic import BaseModel, ConfigDict, model_validator
 

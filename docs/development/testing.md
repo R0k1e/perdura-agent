@@ -37,6 +37,12 @@ Tests never read real credentials or the real home. A test that starts a Host
 or the CLI uses a temporary instance, a temporary `HOME` and an explicitly
 allocated port, and stubs the model provider.
 
+A test reaches only this machine. The root `conftest.py` refuses every other
+connection, datagram and name lookup of the test process and of the Python
+processes it starts, and fails the test with the address, also when the product
+handled the refusal. A test whose work is outside carries the marker `network`,
+`environment_install` or `platform_package_manager`.
+
 Gate tests assert behavior independent of execution speed. Use an event or
 committed state to prove ordering, and a held clock or a test-supplied bound
 to exercise deadline behavior. A generous backstop may diagnose a hung test.
@@ -86,21 +92,19 @@ retaining a private-name alias. Exercise their returned values and lifecycle,
 not their implementation layout.
 
 `ProcessHomeRegistry(namespace_factory=...)` accepts the namespace allocator.
-`SandboxProcess(blob_store=...)` takes ownership of a supplied journal-backed
-store and retires it with the process. `PluginContext.for_plugin` may fill absent
-driver, shell and egress collaborators; an existing Host collaborator wins.
+`PluginContext.for_plugin` may fill absent driver, shell and egress
+collaborators; an existing Host collaborator wins.
 
-The sandbox exposes `PersistentShell`, `ToolMaps`, `build_tool_maps`,
-`update_tool_maps`, `build_system_namespace`, `bind_top_level_tool`, `write_msg`,
+The sandbox exposes `PersistentShell`, `build_system_namespace`, `bind_top_level_tool`, `write_msg`,
 `normalize_vfs_error`, `stderr_text` and `filesystem_proposal_veto` for component
-execution and refusal observations. `default_watch_id` names the default watch;
-`generation_tables` returns a storage generation's table names.
+execution and refusal observations. `generation_tables` returns a storage
+generation's table names. File Event tests register explicit subscriptions;
+the Runtime's instruction watch is exercised by editing the workspace file.
 
 Host and CLI projections use `prompt_composition_view` and
 `build_trajectory_files`. HTTP lifecycle callers use `BudgetTrackingServer` and
-`serve_bound_sockets`. Gateway adapters admit and consume events through
-`init_event_queue`, `queue_event`, `iter_queued_events` and `close_event_queue`;
-Feishu interaction callers use `on_card_action`, `build_choice_card` and
+`serve_bound_sockets`. A test double of a gateway adapter yields its inbound
+events through `helpers.queued_im_events.QueuedIMEvents`; Feishu interaction callers use `on_card_action`, `build_choice_card` and
 `build_approval_card`. `SearchProviderConfig` validates search configuration,
 `load_websocket_client_module` loads the websocket client dependency, and
 `SECCOMP_ADMITTED_SYSCALLS` states the sandbox filter's admitted calls.
@@ -120,6 +124,29 @@ hold a fake provider until the probe it must not block has answered;
 new background, concurrent or lazy paths require affected public-boundary
 evidence at high width with synthetic CPU pressure through the targeted gate
 before review.
+
+## Tests on a slow machine
+
+A test can pass only because the machine is fast: its code has run before the
+test looks, or its Host stops before it asks the Agent once more.
+`run_under_delays.py` runs a list of files with late code (`--late-code`), a Host
+held open before it stops (`--held-host`) or both, and keeps a table that names
+the delays each file met:
+
+```sh
+mise exec -- uv run --no-sync python \
+  tools/perdura_development/scripts/validation/run_under_delays.py \
+  --table /tmp/delays.jsonl --late-code --held-host <test files>
+```
+
+Use it on a test whose script holds several turns or that counts requests. The
+scripted server states the longest wait for a program that names none, so the
+next turn finds it ended and a report has ended before its Run. A program that
+waits for a person or for the test would hold its call that long: let it run in
+the `background`. A test of the window itself takes
+`code_tool_turn(..., default_window=True)`. A file the table shows without a delay
+was not reached by it: its Host runs in a process of its own, or its script holds
+no program.
 
 ## Running and keeping checks
 

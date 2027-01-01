@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from helpers.runtime_context import runtime_context
-from perdura.abi.execution.done_when import ConditionRejection
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
@@ -15,18 +13,17 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.observability import ObservedStepTerminalKind
-from perdura.abi.plugin.channel import InteractionRequestLifecycleState
+from perdura.abi.plugin.channel import (
+    InteractionDeliveryErrorView,
+    InteractionRequestLifecycleState,
+    InteractionRequestLifecycleView,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import (
     EventSourceKind,
     FileEventSource,
-    FireOrdinal,
-    MsgActionSpec,
-    ScheduleId,
     SubscriptionId,
     TimerEventSource,
-    TimerEventValue,
 )
 from perdura.abi.plugin.interaction_protocol import (
     ChoiceOption,
@@ -41,11 +38,14 @@ from perdura.abi.plugin.interaction_protocol import (
     InputAnswer,
     InputField,
     InteractionIntent,
+    InteractionRequest,
+    InteractionResponse,
     SecretField,
     SecretReferenceAnswer,
 )
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.resource_attachment import SubmittedResource
+from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.context_activity_projection import (
     project_activity_fact,
 )
@@ -53,6 +53,8 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityAssociationAvailability,
     DashboardWorkActivityChooseManySummary,
     DashboardWorkActivityChooseOneSummary,
+    DashboardWorkActivityCodeRun,
+    DashboardWorkActivityCodeRunOutcome,
     DashboardWorkActivityCreation,
     DashboardWorkActivityEventFired,
     DashboardWorkActivityEventSourceRejected,
@@ -61,18 +63,23 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityInteractionResponse,
     DashboardWorkActivityResultSubmission,
     DashboardWorkActivitySecretSummary,
-    DashboardWorkActivityStep,
-    DashboardWorkActivityStepOutcome,
-    DashboardWorkActivityWaitAnswer,
-    DashboardWorkActivityWaitEvent,
+    DashboardWorkActivityTrigger,
     DashboardWorkActivityWorkChange,
 )
+from perdura.contracts.dashboard.code_runs import (
+    DashboardCodeRunId,
+    DashboardCodeRunOrigin,
+    DashboardCodeRunStatus,
+)
+from perdura.kernel.communication.message_commands import new_post
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
+    PostedCommunicationMessage,
 )
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
@@ -86,23 +93,13 @@ from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.context.work.models import (
     WorkCompleted,
     WorkResultVersion,
-    WorkWaitRegistered,
-    WorkWaitResolved,
 )
-from perdura.kernel.context.work.wait import (
-    MessageMatch,
-    MessageWorkWait,
-    subscription_handle_match,
-)
-from perdura.kernel.execution.execution_identity import derive_step_terminal_message_id
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     CancellationMode,
     CancellationReason,
-    StepExecutionRecord,
     StepTerminal,
     StepTerminalKind,
-    StepTextOutput,
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.run.commands import RunContinue
@@ -116,10 +113,10 @@ from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
     RunId,
     RuntimeComponentId,
@@ -160,15 +157,32 @@ class ExactFacts:
     def __init__(
         self,
         *facts: PositionedMessage,
-        work_ids: tuple[WorkItemId, ...] | None = None,
+        work_ids: tuple[WorkItemId, ...] = (),
         goals: dict[WorkItemId, str] | None = None,
         sources: dict[SubscriptionId, FileEventSource] | None = None,
+        code_runs: tuple[CodeRunFact, ...] = (),
+        messages: tuple[PostedCommunicationMessage, ...] = (),
     ) -> None:
+        self.messages = {item.message_id: item for item in messages}
         self.facts = {fact[2].meta.id: fact for fact in facts}
         self.read_count = 0
         self.work_ids = work_ids
         self.goals = goals or {}
         self.sources = sources or {}
+        self.code_runs = {str(item.code_run_id): item for item in code_runs}
+
+    def command_summary(self, event_id: SubscriptionId) -> None:
+        return None
+
+    def event_source_kind(
+        self, message_id: MessageId, event_id: SubscriptionId
+    ) -> EventSourceKind:
+        return EventSourceKind.TIMER
+
+    def posted_message(
+        self, message_id: MessageId
+    ) -> PostedCommunicationMessage | None:
+        return self.messages.get(message_id)
 
     def work_goal(self, work_item_id: WorkItemId) -> str | None:
         return self.goals.get(work_item_id)
@@ -177,35 +191,42 @@ class ExactFacts:
         return None
 
     def request_handling(
-        self, message_id: MessageId, run_id: RunId
-    ) -> InteractionRequestLifecycleState | None:
+        self, message_id: MessageId, content: InteractionRequestContent
+    ) -> InteractionRequestLifecycleView | None:
         return None
 
-    def run_wake_message_id(self, run_id: RunId) -> MessageId | None:
+    def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
         return None
 
-    def step_seq(self, step_id: StepId) -> int:
-        return 3
+    def code_run(self, code_run_id: str) -> CodeRunFact | None:
+        return self.code_runs.get(code_run_id)
+
+    def work_change_source(
+        self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
+    ) -> CodeRunFact | None:
+        return None
+
+    def returned_inference(
+        self, run_id: InferenceAddress, position: LogPosition
+    ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
+        raise AssertionError("No Inference returns in these facts")
+
+    def waits_for_code(
+        self, origin: ContextInferenceOrigin, recorded_at: OccurredAt
+    ) -> bool:
+        return False
 
     def event_source(
         self, event_id: SubscriptionId
-    ) -> tuple[EventSourceKind, TimerEventSource | FileEventSource | None] | None:
-        source = self.sources.get(event_id)
-        return None if source is None else (source.kind, source)
+    ) -> TimerEventSource | FileEventSource | None:
+        return self.sources.get(event_id)
 
-    def operation_tool_name(self, operation_id: OperationId) -> str | None:
-        return None
-
-    async def work_item_ids(
-        self,
-        context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
-        high_water: LogPosition,
-    ) -> tuple[WorkItemId, ...] | None:
+    def work_item_ids(
+        self, fact: CodeRunFact, high_water: LogPosition
+    ) -> tuple[WorkItemId, ...]:
         return self.work_ids
 
-    async def message(
+    def message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
         assert context_id == CONTEXT
@@ -248,78 +269,72 @@ def result(seq: int, identity: str, replaces: str | None = None) -> PositionedMe
     )
 
 
-def request(
-    *, context_id: ContextId = CONTEXT, channel_id: ChannelId = CHANNEL, seq: int = 2
-) -> PositionedMessage:
+def _posted(seq: int, message: PostedCommunicationMessage) -> PositionedMessage:
     return (
         LogPosition(seq),
         SchemaVersion(1),
         Message(
             meta=MessageMeta(
-                id=MessageId("request"),
+                id=message.message_id,
                 name=MESSAGE_POSTED,
-                at=OccurredAt(seq),
+                at=message.occurred_at,
+                reply_to=message.reply_to,
                 source=RuntimeMessageSource(
                     kind=MessageSourceKind.RUNTIME,
                     content_authority=MessageAuthority.RUNTIME,
                     component_id=RuntimeComponentId("context"),
                 ),
             ),
-            data=MessagePosted(
-                channel_id=channel_id,
-                sender_endpoint_id=context_endpoint_id(str(context_id)),
-                attachments=(),
-                origin=None,
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=context_id,
-                    run_id=RunId("run"),
-                    request=CollectInputRequest(
-                        intent=InteractionIntent.COLLECT_INPUT,
-                        title="Input needed",
-                        body="Explain",
-                        fields=(InputField(key="private", label="Answer"),),
-                    ),
-                ),
-            ),
+            data=MessagePosted(channel_id=message.channel_id),
         ),
     )
 
 
-def response() -> PositionedMessage:
-    return (
-        LogPosition(4),
-        SchemaVersion(1),
-        Message(
-            meta=MessageMeta(
-                id=MessageId("response"),
-                name=MESSAGE_POSTED,
-                at=OccurredAt(4),
-                reply_to=MessageId("request"),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("context"),
-                ),
-            ),
-            data=MessagePosted(
-                channel_id=ChannelId("channel"),
-                sender_endpoint_id=dashboard_endpoint_id(str(CONTEXT)),
-                attachments=(),
-                origin=None,
-                content=InteractionResponseContent(
-                    kind=MessageContentKind.INTERACTION_RESPONSE,
-                    response=CollectInputResponse(
-                        intent=InteractionIntent.COLLECT_INPUT,
-                        answers=(
-                            InputAnswer(field_key="private", value="sensitive input"),
-                        ),
-                        comment="sensitive comment",
-                    ),
-                ),
+def _asked(
+    request: InteractionRequest | None = None,
+    *,
+    context_id: ContextId = CONTEXT,
+    channel_id: ChannelId = CHANNEL,
+) -> PostedCommunicationMessage:
+    return new_post(
+        MessageId("request"),
+        channel_id=channel_id,
+        sender=context_endpoint_id(str(context_id)),
+        at=OccurredAt(2),
+        says=InteractionRequestContent(
+            kind=MessageContentKind.INTERACTION_REQUEST,
+            context_id=context_id,
+            run_id=RunId("run"),
+            request=request
+            or CollectInputRequest(
+                intent=InteractionIntent.COLLECT_INPUT,
+                title="Input needed",
+                body="Explain",
+                fields=(InputField(key="private", label="Answer"),),
             ),
         ),
-    )
+    ).message
+
+
+def _answered(
+    response: InteractionResponse | None = None,
+) -> PostedCommunicationMessage:
+    return new_post(
+        MessageId("response"),
+        channel_id=CHANNEL,
+        sender=dashboard_endpoint_id(str(CONTEXT)),
+        at=OccurredAt(4),
+        reply_to=MessageId("request"),
+        says=InteractionResponseContent(
+            kind=MessageContentKind.INTERACTION_RESPONSE,
+            response=response
+            or CollectInputResponse(
+                intent=InteractionIntent.COLLECT_INPUT,
+                answers=(InputAnswer(field_key="private", value="sensitive input"),),
+                comment="sensitive comment",
+            ),
+        ),
+    ).message
 
 
 @pytest.mark.anyio
@@ -331,7 +346,7 @@ async def test_each_submission_uses_its_immutable_replacement_chain() -> None:
     )
     facts = ExactFacts(first, second, third)
     projected = [
-        await project_activity_fact(
+        project_activity_fact(
             fact, context_id=CONTEXT, high_water=LogPosition(2), facts=facts
         )
         for fact in (first, second, third)
@@ -358,14 +373,15 @@ async def test_each_submission_uses_its_immutable_replacement_chain() -> None:
 async def test_response_summary_contains_only_the_typed_noncontent_outcome(
     stored_version: int,
 ) -> None:
-    posted_response = response()
-    posted_request = request()
-    item = await project_activity_fact(
+    asked, answered = _asked(), _answered()
+    posted_response, posted_request = _posted(4, answered), _posted(2, asked)
+    item = project_activity_fact(
         (posted_response[0], SchemaVersion(stored_version), posted_response[2]),
         context_id=CONTEXT,
         high_water=LogPosition(4),
         facts=ExactFacts(
-            (posted_request[0], SchemaVersion(stored_version), posted_request[2])
+            (posted_request[0], SchemaVersion(stored_version), posted_request[2]),
+            messages=(asked, answered),
         ),
     )
     assert isinstance(item, DashboardWorkActivityInteractionResponse)
@@ -379,37 +395,52 @@ async def test_response_summary_contains_only_the_typed_noncontent_outcome(
 
 @pytest.mark.anyio
 async def test_foreign_request_cannot_attribute_a_response_to_this_context() -> None:
-    item = await project_activity_fact(
-        response(),
+    asked, answered = _asked(context_id=ContextId("foreign")), _answered()
+    item = project_activity_fact(
+        _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),
-        facts=ExactFacts(request(context_id=ContextId("foreign"))),
+        facts=ExactFacts(_posted(2, asked), messages=(asked, answered)),
     )
     assert item is None
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "parent",
+    ("parent", "asked"),
     [
-        None,
-        request(seq=5),
-        request(channel_id=ChannelId("other")),
-        result(2, "request"),
+        (None, None),
+        (_posted(5, _asked()), _asked()),
+        (
+            _posted(2, _asked(channel_id=ChannelId("other"))),
+            _asked(channel_id=ChannelId("other")),
+        ),
+        (result(2, "request"), None),
     ],
 )
 async def test_response_refuses_missing_future_wrong_channel_or_wrong_type_parent(
-    parent: PositionedMessage | None,
+    parent: PositionedMessage | None, asked: PostedCommunicationMessage | None
 ) -> None:
-    facts = ExactFacts() if parent is None else ExactFacts(parent)
+    answered = _answered()
+    facts = ExactFacts(
+        *(() if parent is None else (parent,)),
+        messages=(answered,) if asked is None else (asked, answered),
+    )
     with pytest.raises(ValueError):
-        await project_activity_fact(
-            response(), context_id=CONTEXT, high_water=LogPosition(4), facts=facts
+        project_activity_fact(
+            _posted(4, answered),
+            context_id=CONTEXT,
+            high_water=LogPosition(4),
+            facts=facts,
         )
 
 
-@pytest.mark.anyio
-async def test_started_step_is_activity_without_claiming_completed_work() -> None:
+def _recorded_step(
+    *,
+    ended: bool,
+) -> tuple[CodeRunFact, PositionedMessage, PositionedMessage]:
+    """A cancelled Step's CodeRun and the facts that recorded it."""
+
     step = StepProjection(
         context_id=CONTEXT,
         run_id=RunId("run"),
@@ -420,143 +451,111 @@ async def test_started_step_is_activity_without_claiming_completed_work() -> Non
         started_at=OccurredAt(3),
         inbox_message_ids=(),
     )
-    fact = (
-        LogPosition(3),
-        SchemaVersion(1),
-        Message(
-            meta=MessageMeta(
-                id=MessageId("started"),
-                name=STEP_STARTED,
-                at=OccurredAt(3),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("context"),
-                ),
+    ended_id = MessageId("ended")
+    started = fact(STEP_STARTED, StepStarted(step=step), identity="started", seq=3)
+    terminal = fact(
+        STEP_EXIT_RECORDED,
+        StepExitRecorded(
+            context_id=CONTEXT,
+            run_id=RunId("run"),
+            step_id=StepId("step"),
+            attempt=AttemptOrdinal(1),
+            terminal=StepTerminal(
+                kind=StepTerminalKind.CANCELLED,
+                output=None,
+                error=None,
+                cancellation_reason=CancellationReason.USER_REQUESTED,
+                cancellation_mode=CancellationMode.HARD,
             ),
-            data=StepStarted(step=step),
+            execution=None,
+            transition=RunContinue(),
+            phase=RunPhase.CANCELLED,
         ),
+        identity=str(ended_id),
+        seq=5,
     )
-    item = await project_activity_fact(
-        fact, context_id=CONTEXT, high_water=LogPosition(3), facts=ExactFacts()
+    code_run = CodeRunFact(
+        context_id=CONTEXT,
+        code_run_id=DashboardCodeRunId("step"),
+        number=0,
+        inference_id=InferenceAddress("run"),
+        origin=DashboardCodeRunOrigin.INFERENCE,
+        title=None,
+        status=DashboardCodeRunStatus.CANCELLED
+        if ended
+        else DashboardCodeRunStatus.RUNNING,
+        submitted_message_id=MessageId("started"),
+        submitted_at=OccurredAt(3),
+        started_at=OccurredAt(3),
+        settled_message_id=ended_id if ended else None,
+        settled_at=OccurredAt(5) if ended else None,
+        work_item_ids=(),
+        error=None,
+        execution_ms=None,
     )
-    assert isinstance(item, DashboardWorkActivityStep)
-    assert (item.run_id, item.step_id, item.step_seq) == (
+    return code_run, started, terminal
+
+
+@pytest.mark.anyio
+async def test_a_started_code_run_is_activity_without_claiming_completed_work() -> None:
+    code_run, started, _ = _recorded_step(ended=False)
+    item = project_activity_fact(
+        started,
+        context_id=CONTEXT,
+        high_water=LogPosition(3),
+        facts=ExactFacts(code_runs=(code_run,)),
+    )
+    assert isinstance(item, DashboardWorkActivityCodeRun)
+    assert (item.inference_id, item.code_run_id, item.number) == (
         RunId("run"),
-        StepId("step"),
+        "step",
         0,
     )
     assert item.terminal is None
-    assert item.intent_summary is None
+    assert item.title is None
     assert item.work_item_ids == ()
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("high_water, included", [(4, False), (5, True)])
-async def test_step_terminal_association_uses_its_exact_fact_position(
+async def test_a_code_run_shows_its_outcome_from_its_exact_fact_position(
     high_water: int, included: bool
 ) -> None:
-    step = StepProjection(
-        context_id=CONTEXT,
-        run_id=RunId("run"),
-        step_id=StepId("step"),
-        seq=StepSeq(0),
-        attempt=AttemptOrdinal(1),
-        started_message_id=MessageId("started"),
-        started_at=OccurredAt(3),
-        inbox_message_ids=(),
-    )
-    started = (
-        LogPosition(3),
-        SchemaVersion(1),
-        Message(
-            meta=MessageMeta(
-                id=MessageId("started"),
-                name=STEP_STARTED,
-                at=OccurredAt(3),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("context"),
-                ),
-            ),
-            data=StepStarted(step=step),
-        ),
-    )
-    terminal = (
-        LogPosition(5),
-        SchemaVersion(1 if included else 2),
-        Message(
-            meta=MessageMeta(
-                id=derive_step_terminal_message_id(MessageId("started")),
-                name=STEP_EXIT_RECORDED,
-                at=OccurredAt(1),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("context"),
-                ),
-            ),
-            data=StepExitRecorded(
-                context_id=CONTEXT,
-                run_id=RunId("run"),
-                step_id=StepId("step"),
-                attempt=AttemptOrdinal(1),
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.CANCELLED,
-                    output=None,
-                    error=None,
-                    cancellation_reason=CancellationReason.USER_REQUESTED,
-                    cancellation_mode=CancellationMode.HARD,
-                ),
-                execution=None,
-                transition=RunContinue(),
-                phase=RunPhase.CANCELLED,
-            ),
-        ),
-    )
-    item = await project_activity_fact(
+    code_run, started, terminal = _recorded_step(ended=True)
+    item = project_activity_fact(
         started,
         context_id=CONTEXT,
         high_water=LogPosition(high_water),
-        facts=ExactFacts(terminal),
+        facts=ExactFacts(terminal, code_runs=(code_run,)),
     )
-    assert isinstance(item, DashboardWorkActivityStep)
+    assert isinstance(item, DashboardWorkActivityCodeRun)
     assert item.message_id == MessageId("started")
     assert item.recorded_at == OccurredAt(3)
-    if included:
-        assert item.terminal is not None
-        assert item.terminal.kind is ObservedStepTerminalKind.CANCELLED
-        assert item.terminal.source_seq == 5
-        outcome = await project_activity_fact(
-            terminal,
-            context_id=CONTEXT,
-            high_water=LogPosition(5),
-            facts=ExactFacts(work_ids=(WorkItemId("recorded-work"),)),
-        )
-        assert isinstance(outcome, DashboardWorkActivityStepOutcome)
-        assert outcome.recorded_at == OccurredAt(1)
-        assert outcome.source_seq == 5
-        assert outcome.terminal.kind is ObservedStepTerminalKind.CANCELLED
-        assert outcome.detail.step_id == step.step_id
-        assert outcome.work_item_ids == (WorkItemId("recorded-work"),)
-        assert (
-            outcome.associations.plans.availability
-            is DashboardWorkActivityAssociationAvailability.UNAVAILABLE
-        )
-    else:
+    if not included:
         assert item.terminal is None
+        return
+    assert item.terminal is not None
+    assert item.terminal.status is DashboardCodeRunStatus.CANCELLED
+    assert item.terminal.source_seq == 5
+    outcome = project_activity_fact(
+        terminal,
+        context_id=CONTEXT,
+        high_water=LogPosition(5),
+        facts=ExactFacts(
+            code_runs=(code_run,), work_ids=(WorkItemId("recorded-work"),)
+        ),
+    )
+    assert isinstance(outcome, DashboardWorkActivityCodeRunOutcome)
+    assert outcome.source_seq == 5
+    assert outcome.terminal.status is DashboardCodeRunStatus.CANCELLED
+    assert outcome.detail.code_run_id == "step"
+    assert outcome.work_item_ids == (WorkItemId("recorded-work"),)
 
 
 @pytest.mark.anyio
 async def test_creation_request_and_actual_event_facts_keep_distinct_exact_destinations() -> (
     None
 ):
-    source = TimerEventValue(
-        schedule_id=ScheduleId("timer"),
-        fired_at=OccurredAt(1),
-        fire_ordinal=FireOrdinal(1),
-    )
     creation = fact(
         CONTEXT_OPENED,
         ContextOpened(
@@ -570,8 +569,6 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
         EVENT_FIRED,
         EventFired(
             subscription_id=SubscriptionId("rule"),
-            source=source,
-            action=MsgActionSpec(text="Message action"),
         ),
         identity="fired",
     )
@@ -579,22 +576,22 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
         EVENT_SOURCE_CONDITION_FAILED,
         EventSourceConditionFailed(
             subscription_id=SubscriptionId("rule"),
-            source=source,
-            reason=ConditionRejection.EVALUATION_FAILED,
-            detail="Condition could not be evaluated",
         ),
         identity="rejected",
     )
-    creation_item = await project_activity_fact(
+    creation_item = project_activity_fact(
         creation, context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
     )
-    request_item = await project_activity_fact(
-        request(), context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
+    request_item = project_activity_fact(
+        _posted(2, _asked()),
+        context_id=CONTEXT,
+        high_water=LogPosition(2),
+        facts=ExactFacts(messages=(_asked(),)),
     )
-    fired_item = await project_activity_fact(
+    fired_item = project_activity_fact(
         fired, context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
     )
-    rejected_item = await project_activity_fact(
+    rejected_item = project_activity_fact(
         rejected, context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
     )
     assert isinstance(creation_item, DashboardWorkActivityCreation)
@@ -614,57 +611,68 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
     )
 
 
-class _AnsweredFacts(ExactFacts):
+class _HandledFacts(ExactFacts):
+    def __init__(self, handling: InteractionRequestLifecycleView) -> None:
+        super().__init__(messages=(_asked(),))
+        self.handling = handling
+
     def request_handling(
-        self, message_id: MessageId, run_id: RunId
-    ) -> InteractionRequestLifecycleState:
-        assert (message_id, run_id) == (MessageId("request"), RunId("run"))
-        return InteractionRequestLifecycleState.ANSWERED
+        self, message_id: MessageId, content: InteractionRequestContent
+    ) -> InteractionRequestLifecycleView:
+        assert (message_id, content) == (MessageId("request"), _asked().content)
+        return self.handling
 
 
 @pytest.mark.anyio
-async def test_current_request_handling_comes_from_the_reader_when_it_is_exposed() -> (
-    None
-):
-    item = await project_activity_fact(
-        request(), context_id=CONTEXT, high_water=LogPosition(2), facts=_AnsweredFacts()
+@pytest.mark.parametrize(
+    ("handling", "possibly_delivered"),
+    [
+        (
+            InteractionRequestLifecycleView(
+                state=InteractionRequestLifecycleState.ANSWERED
+            ),
+            False,
+        ),
+        (
+            InteractionRequestLifecycleView(
+                state=InteractionRequestLifecycleState.DELIVERY_FAILED,
+                error=InteractionDeliveryErrorView(
+                    category="timeout", detail="no answer", possibly_delivered=True
+                ),
+            ),
+            True,
+        ),
+    ],
+    ids=("answered", "unconfirmed"),
+)
+async def test_current_request_handling_comes_from_the_reader_when_it_is_exposed(
+    handling: InteractionRequestLifecycleView, possibly_delivered: bool
+) -> None:
+    item = project_activity_fact(
+        _posted(2, _asked()),
+        context_id=CONTEXT,
+        high_water=LogPosition(2),
+        facts=_HandledFacts(handling),
     )
     assert isinstance(item, DashboardWorkActivityInteractionRequest)
-    assert item.current_handling is InteractionRequestLifecycleState.ANSWERED
+    assert item.current_handling is handling.state
+    assert item.possibly_delivered is possibly_delivered
 
 
 @pytest.mark.anyio
 async def test_secret_answer_summary_only_states_whether_information_was_provided() -> (
     None
 ):
-    parent = request()
-    parent_payload = parent[2].data
-    assert isinstance(parent_payload, MessagePosted)
-    secret_request = InteractionRequestContent(
-        kind=MessageContentKind.INTERACTION_REQUEST,
-        context_id=CONTEXT,
-        run_id=RunId("run"),
-        request=CollectSecretRequest(
+    asked = _asked(
+        CollectSecretRequest(
             intent=InteractionIntent.COLLECT_SECRET,
             title="Credential needed",
             body="Provide credential",
             fields=(SecretField(key="credential", label="Credential"),),
-        ),
+        )
     )
-    typed_parent = (
-        parent[0],
-        parent[1],
-        Message(
-            meta=parent[2].meta,
-            data=parent_payload.model_copy(update={"content": secret_request}),
-        ),
-    )
-    posted = response()
-    response_payload = posted[2].data
-    assert isinstance(response_payload, MessagePosted)
-    secret_response = InteractionResponseContent(
-        kind=MessageContentKind.INTERACTION_RESPONSE,
-        response=CollectSecretResponse(
+    answered = _answered(
+        CollectSecretResponse(
             intent=InteractionIntent.COLLECT_SECRET,
             answers=(
                 SecretReferenceAnswer(
@@ -675,21 +683,13 @@ async def test_secret_answer_summary_only_states_whether_information_was_provide
             ),
             scope=OwnerScopeKind.CONTEXT,
             comment="private comment",
-        ),
+        )
     )
-    typed_response = (
-        posted[0],
-        posted[1],
-        Message(
-            meta=posted[2].meta,
-            data=response_payload.model_copy(update={"content": secret_response}),
-        ),
-    )
-    item = await project_activity_fact(
-        typed_response,
+    item = project_activity_fact(
+        _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),
-        facts=ExactFacts(typed_parent),
+        facts=ExactFacts(_posted(2, asked), messages=(asked, answered)),
     )
     assert isinstance(item, DashboardWorkActivityInteractionResponse)
     assert item.summary.model_dump(mode="json") == DashboardWorkActivitySecretSummary(
@@ -699,7 +699,7 @@ async def test_secret_answer_summary_only_states_whether_information_was_provide
 
 @pytest.mark.anyio
 async def test_submitted_result_retains_its_single_work_item_association() -> None:
-    submitted = await project_activity_fact(
+    submitted = project_activity_fact(
         result(1, "submission"),
         context_id=CONTEXT,
         high_water=LogPosition(1),
@@ -723,69 +723,11 @@ async def test_submitted_result_retains_its_single_work_item_association() -> No
 async def test_invalid_activity_schema_is_refused() -> None:
     original = result(1, "first")
     with pytest.raises(ValueError):
-        await project_activity_fact(
+        project_activity_fact(
             (original[0], SchemaVersion(0), original[2]),
             context_id=CONTEXT,
             high_water=LogPosition(2),
             facts=ExactFacts(),
-        )
-
-
-@pytest.mark.anyio
-async def test_terminal_execution_with_another_runtime_origin_is_refused() -> None:
-    started = fact(
-        STEP_STARTED,
-        StepStarted(
-            step=StepProjection(
-                context_id=CONTEXT,
-                run_id=RunId("run"),
-                step_id=StepId("step"),
-                seq=StepSeq(0),
-                attempt=AttemptOrdinal(1),
-                started_message_id=MessageId("started"),
-                started_at=OccurredAt(1),
-                inbox_message_ids=(),
-            )
-        ),
-        identity="started",
-    )
-    execution = StepExecutionRecord(
-        execution_ms=0.0,
-        runtime_context=runtime_context(
-            context_id=CONTEXT, run_id=RunId("foreign-run"), step_id=StepId("step")
-        ),
-        canonical_code="pass",
-        intent_summary="Foreign summary",
-        execution_result=None,
-        text_output=StepTextOutput(),
-    )
-    terminal = fact(
-        STEP_EXIT_RECORDED,
-        StepExitRecorded(
-            context_id=CONTEXT,
-            run_id=RunId("run"),
-            step_id=StepId("step"),
-            attempt=AttemptOrdinal(1),
-            terminal=StepTerminal(
-                kind=StepTerminalKind.CANCELLED,
-                output=None,
-                error=None,
-                cancellation_reason=CancellationReason.USER_REQUESTED,
-                cancellation_mode=CancellationMode.HARD,
-            ),
-            execution=execution,
-            transition=RunContinue(),
-            phase=RunPhase.CANCELLED,
-        ),
-        identity=str(derive_step_terminal_message_id(MessageId("started"))),
-        seq=2,
-    )
-    with pytest.raises(ValueError):
-        await project_activity_fact(
-            started,
-            context_id=CONTEXT,
-            high_water=LogPosition(2),
-            facts=ExactFacts(terminal),
         )
 
 
@@ -804,7 +746,7 @@ async def test_a_work_change_names_its_plan_item_by_its_recorded_goal() -> None:
         identity="done",
         seq=5,
     )
-    item = await project_activity_fact(
+    item = project_activity_fact(
         completed,
         context_id=CONTEXT,
         high_water=LogPosition(5),
@@ -812,82 +754,6 @@ async def test_a_work_change_names_its_plan_item_by_its_recorded_goal() -> None:
     )
     assert isinstance(item, DashboardWorkActivityWorkChange)
     assert item.goal == "Write the report"
-    assert item.wait is None
-
-
-@pytest.mark.anyio
-async def test_a_wait_and_its_resolution_state_what_was_awaited() -> None:
-    awaited = SubscriptionId("event:file")
-    source = FileEventSource(paths=("trigger.txt",))
-    registered = _work_fact(
-        parse_message_name("work.wait.registered"),
-        WorkWaitRegistered(
-            run_id=RunId("run"),
-            work_item_id=WORK,
-            wait=MessageWorkWait(
-                matches=(
-                    MessageMatch(reply_to=MessageId("request")),
-                    subscription_handle_match(str(awaited)),
-                ),
-                deadline_at=OccurredAt(90),
-            ),
-        ),
-        identity="registered",
-        seq=6,
-    )
-    resolved = _work_fact(
-        parse_message_name("work.wait.resolved"),
-        WorkWaitResolved(
-            work_item_id=WORK,
-            registration_id=MessageId("registered"),
-            resolution_ids=(MessageId("answer"),),
-        ),
-        identity="resolved",
-        seq=9,
-    )
-    facts = ExactFacts(request(), registered, sources={awaited: source})
-    expected = (
-        DashboardWorkActivityWaitAnswer(
-            request_kind=InteractionIntent.COLLECT_INPUT,
-            request_message_id=MessageId("request"),
-            title="Input needed",
-        ),
-        DashboardWorkActivityWaitEvent(
-            event_id=awaited, source_kind=EventSourceKind.FILE, source=source
-        ),
-    )
-    for positioned in (registered, resolved):
-        item = await project_activity_fact(
-            positioned, context_id=CONTEXT, high_water=LogPosition(9), facts=facts
-        )
-        assert isinstance(item, DashboardWorkActivityWorkChange)
-        assert item.wait is not None
-        assert item.wait.subjects == expected
-        assert (item.wait.registered_at, item.wait.deadline_at) == (6, 90)
-
-
-@pytest.mark.anyio
-async def test_a_resolution_whose_registration_is_beyond_the_page_states_no_wait() -> (
-    None
-):
-    resolved = _work_fact(
-        parse_message_name("work.wait.resolved"),
-        WorkWaitResolved(
-            work_item_id=WORK,
-            registration_id=MessageId("registered"),
-            resolution_ids=(MessageId("answer"),),
-        ),
-        identity="resolved",
-        seq=9,
-    )
-    item = await project_activity_fact(
-        resolved,
-        context_id=CONTEXT,
-        high_water=LogPosition(9),
-        facts=ExactFacts(goals={WORK: "Write the report"}),
-    )
-    assert isinstance(item, DashboardWorkActivityWorkChange)
-    assert (item.goal, item.wait) == ("Write the report", None)
 
 
 @pytest.mark.anyio
@@ -901,18 +767,11 @@ async def test_foreign_creation_does_not_publish_an_owner_fact() -> None:
         ),
     )
     assert (
-        await project_activity_fact(
+        project_activity_fact(
             foreign, context_id=CONTEXT, high_water=LogPosition(1), facts=ExactFacts()
         )
         is None
     )
-
-
-def _with_content(positioned: PositionedMessage, content: object) -> PositionedMessage:
-    position, version, message = positioned
-    assert isinstance(message.data, MessagePosted)
-    data = message.data.model_copy(update={"content": content})
-    return position, version, message.model_copy(update={"data": data})
 
 
 _OPTIONS = (
@@ -980,26 +839,12 @@ async def test_a_choice_response_states_the_option_the_person_chose(
     expected: DashboardWorkActivityChooseOneSummary
     | DashboardWorkActivityChooseManySummary,
 ) -> None:
-    posted_request = _with_content(
-        request(),
-        InteractionRequestContent(
-            kind=MessageContentKind.INTERACTION_REQUEST,
-            context_id=CONTEXT,
-            run_id=RunId("run"),
-            request=request_model,
-        ),
-    )
-    posted_response = _with_content(
-        response(),
-        InteractionResponseContent(
-            kind=MessageContentKind.INTERACTION_RESPONSE, response=response_model
-        ),
-    )
-    item = await project_activity_fact(
-        posted_response,
+    asked, answered = _asked(request_model), _answered(response_model)
+    item = project_activity_fact(
+        _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),
-        facts=ExactFacts(posted_request),
+        facts=ExactFacts(_posted(2, asked), messages=(asked, answered)),
     )
     assert isinstance(item, DashboardWorkActivityInteractionResponse)
     assert item.summary == expected

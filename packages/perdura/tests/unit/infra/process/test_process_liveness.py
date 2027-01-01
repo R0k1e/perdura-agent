@@ -9,7 +9,7 @@ import sys
 import anyio
 import psutil
 import pytest
-from helpers.controlled_child_process import controlled_child_process
+from helpers.controlled_child_process import controlled_child_process, earlier_process
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 from perdura.infra.process.process_liveness import (
@@ -48,9 +48,7 @@ async def test_a_wall_clock_adjustment_does_not_replace_a_live_process(
         assert psutil.Process(child.identity.pid).create_time() == before + 120.0
         assert capture_process_identity(child.identity.pid) == child.identity
         assert process_identity_still_alive(child.identity)
-        stale = ProcessIdentity(
-            pid=child.identity.pid, create_time=child.identity.create_time - 1.0
-        )
+        stale = earlier_process(child.identity)
         assert not process_identity_still_alive(stale)
         await child.release()
         assert not process_identity_still_alive(child.identity)
@@ -101,17 +99,17 @@ async def test_cancelling_an_exit_observation_preserves_the_live_process() -> No
 
 
 @pytest.mark.anyio
-async def test_a_stale_create_time_reads_as_a_reused_pid_not_the_same_process() -> None:
+async def test_an_earlier_start_reads_as_a_reused_pid_not_the_same_process() -> None:
     """A real pid-reuse race cannot be forced deterministically in a test.
 
-    What a genuine reuse produces -- a live pid whose current create_time no
+    What a genuine reuse produces -- a live pid whose current start no
     longer matches what was captured at spawn -- is exercised directly here
     instead, since that mismatch is the only signal process_identity_still_alive
     has to detect reuse with.
     """
     async with controlled_child_process() as child:
         current = child.identity
-        stale = ProcessIdentity(pid=current.pid, create_time=current.create_time - 1.0)
+        stale = earlier_process(current)
         assert not process_identity_still_alive(stale)
         assert process_identity_still_alive(current)
 

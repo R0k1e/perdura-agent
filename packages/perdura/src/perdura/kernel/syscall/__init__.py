@@ -3,7 +3,6 @@
 from perdura.abi.execution.syscall import (
     OperationPhase,
     OperationRecord,
-    OperationState,
     RecordedSyscallCancelled,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
@@ -16,14 +15,13 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
-from perdura.kernel.syscall.outcome_lookup import lookup_recorded_outcome
+from perdura.kernel.syscall.outcome_lookup import recorded_outcome
 from perdura.primitive.identities import OperationId
 
 __all__ = [
     "OperationId",
     "OperationPhase",
     "OperationRecord",
-    "OperationState",
     "RecordedSyscallCancelled",
     "RecordedSyscallFailure",
     "RecordedSyscallOutcome",
@@ -35,5 +33,5 @@ __all__ = [
     "SyscallName",
     "SyscallRequest",
     "SyscallResult",
-    "lookup_recorded_outcome",
+    "recorded_outcome",
 ]

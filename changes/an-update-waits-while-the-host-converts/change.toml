@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "an-update-waits-while-the-host-converts"
+
+[change.source]
+kind = "human_direction"
+summary = "An update stops the new version after 600 seconds and goes back, also while it converts a very large Instance, and shows nothing meanwhile. The start page of the desktop does not show either that a conversion runs."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Ordered by the coordinating Agent on 2026-12-27, who approved this scope. The repository owner has not confirmed it separately."
+
+[change.contract]
+version = 1
+approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An update waits for the new version as long as it lives and makes progress."
+acceptance = ["The whole check has no limit of time.", "A Host that ends fails or confirms the update at once.", "A Host that says nothing for as long as the whole check could take before is stopped, and the message says so.", "The progress of backup and conversion is shown."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The start page of the desktop shows how far a conversion is."
+acceptance = ["The line stands there only while the Host converts.", "It is small, and an ordinary start shows none."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and wording"]
+requires_confirmation = ["Any relaxed expectation", "Any new limit"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Mark the progress of an upgrade once in the log, let the update and the start page read it, and test both."

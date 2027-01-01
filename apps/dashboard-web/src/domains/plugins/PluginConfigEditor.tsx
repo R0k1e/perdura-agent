@@ -1,4 +1,4 @@
-import { Cluster, Grid, Text } from "@/primitives/StyleUtilities";
+import { Cluster, Grid } from "@/primitives/StyleUtilities";
 import { useState } from "react";
 import type {
   JsonObjectOutput,
@@ -14,20 +14,10 @@ import type { SelectOption } from "@/primitives/Select";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { localizedText, t } from "@/infra/i18n";
 import type { PluginConfigViewOutput } from "./pluginRouteQueries";
-import { PluginConfigForm } from "./PluginConfigForm";
+import { PluginConfigField, PluginConfigForm } from "./PluginConfigForm";
 import { PluginIMConfigurationEditor } from "./PluginIMConfigurationEditor";
-import {
-  PluginConfigOriginNote,
-  PluginInheritedConfigEntry,
-  PluginRemovedConfigEntry,
-} from "./PluginConfigEntry";
-import {
-  pluginConfigEntries,
-  pluginConfigEntryGroups,
-  pluginConfigValueOrigin,
-  pluginConfigWithField,
-  type PluginConfigOriginView,
-} from "./pluginConfigOrigin";
+import { PluginAncestorEntries, PluginConfigFieldOrigin, usePluginConfigEntries } from "./PluginConfigEntry";
+import { pluginConfigWithField } from "./pluginConfigOrigin";
 
 /**
  * What one editor submits: the payload this scope sets itself, and the inherited
@@ -45,20 +35,6 @@ export type PluginConfigSaveHandler = (
   draft: PluginConfigDraft,
   secretInputs?: readonly PluginConfigSecretInput[],
 ) => Promise<void>;
-
-/** The view as the operator has it now, so origin follows an unsaved edit. */
-export function pluginConfigDraftView(
-  view: PluginConfigViewOutput,
-  values: JsonObjectOutput,
-  removals: readonly PluginConfigEntryRemovalOutput[],
-): PluginConfigOriginView {
-  return {
-    inheritance_units: view.inheritance_units,
-    inherited_sources: view.inherited_sources,
-    local_values: values,
-    removals,
-  };
-}
 
 export function PluginConfigEditor({
   busy,
@@ -158,8 +134,7 @@ function GenericEditor({
     >
       {fields.length === 0 ? <p className="status-note">{t("plugins.detail.noConfigurableFields")}</p> : null}
       {fields.map((field) => (
-        <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field" key={field.name}>
-          <span>{localizedText(field.label)}</span>
+        <PluginConfigField key={field.name} label={localizedText(field.label)}>
           {field.format === "boolean" ? (
             <CheckboxControl
               aria-required={view.required.some((candidate) => candidate.name === field.name)}
@@ -182,14 +157,8 @@ function GenericEditor({
             />
           )}
           <small>{localizedText(field.description)}</small>
-          <PluginConfigOriginNote
-            origin={pluginConfigValueOrigin(
-              pluginConfigDraftView(view, draftPresence, view.removals),
-              field.name,
-              null,
-            )}
-          />
-        </Grid>
+          <PluginConfigFieldOrigin field={field.name} values={draftPresence} view={view} />
+        </PluginConfigField>
       ))}
     </PluginConfigForm>
   );
@@ -215,10 +184,9 @@ function BrowserEditor({
       hasFields
       onSubmit={() => onSave({ removals: view.removals, values })}
     >
-      <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
-        <span>{t("plugins.detail.browserBackend")}</span>
+      <PluginConfigField label={t("plugins.detail.browserBackend")}>
         <input className="field" readOnly value="Playwright Chromium" />
-      </Grid>
+      </PluginConfigField>
       <Cluster as="label" wrap="nowrap" gap="tight" className="perdura-text-metadata plugin-config-check">
         <CheckboxControl
           checked={headless}
@@ -228,13 +196,7 @@ function BrowserEditor({
           )}
         />
         <span>{t("plugins.detail.browserHeadless")}</span>
-        <PluginConfigOriginNote
-          origin={pluginConfigValueOrigin(
-            pluginConfigDraftView(view, values, view.removals),
-            "headless",
-            null,
-          )}
-        />
+        <PluginConfigFieldOrigin field="headless" values={values} view={view} />
       </Cluster>
     </PluginConfigForm>
   );
@@ -282,32 +244,9 @@ function McpEditor({
   onSave: PluginConfigSaveHandler;
   view: Extract<PluginConfigViewOutput, { editor_kind: "mcp" }>;
 }) {
-  const [servers, setServers] = useState<readonly MCPServerConfigOutput[]>(() =>
-    pluginConfigEntries(view.local_values, MCP_SERVERS_FIELD, MCP_SERVER_IDENTITY)
-      .map((entry) => entry as unknown as MCPServerConfigOutput),
-  );
-  const [removals, setRemovals] = useState<readonly PluginConfigEntryRemovalOutput[]>(
-    view.removals,
-  );
+  const list = usePluginConfigEntries<MCPServerConfigOutput>(view, "servers", view.values.servers);
+  const { entries: servers, setEntries: setServers, update: updateServer } = list;
   const [collectionError, setCollectionError] = useState<string | null>(null);
-  const localValues = pluginConfigWithField(
-    { ...view.local_values },
-    MCP_SERVERS_FIELD,
-    servers,
-  );
-  const groups = pluginConfigEntryGroups(
-    pluginConfigDraftView(view, localValues, removals),
-    view.values.servers as unknown as readonly Record<string, unknown>[],
-    MCP_SERVERS_FIELD,
-  );
-  function updateServer(
-    index: number,
-    update: (server: MCPServerConfigOutput) => MCPServerConfigOutput,
-  ): void {
-    setServers((current) => current.map((server, candidateIndex) =>
-      candidateIndex === index ? update(server) : server,
-    ));
-  }
   return (
     <PluginConfigForm
       busy={busy}
@@ -315,10 +254,10 @@ function McpEditor({
       hasFields
       onSubmit={() => {
         validateMcpServers(servers);
-        return onSave({ removals, values: localValues });
+        return onSave(list.draft);
       }}
     >
-      {servers.length === 0 && groups.inherited.length === 0 && groups.removed.length === 0
+      {list.empty
         ? <p className="status-note">{t("plugins.detail.noMcpServers")}</p>
         : null}
       {servers.map((server, index) => (
@@ -329,8 +268,7 @@ function McpEditor({
           key={`mcp-server-${index}`}
         >
           <legend>{server.name}</legend>
-          <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
-            <span>{t("plugins.detail.mcpName")}</span>
+          <PluginConfigField label={t("plugins.detail.mcpName")}>
             <input
               className="field"
               name={`mcp-server-name-${index}`}
@@ -340,9 +278,8 @@ function McpEditor({
               }))}
               value={server.name}
             />
-          </Grid>
-          <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
-            <span>{t("plugins.detail.mcpTransport")}</span>
+          </PluginConfigField>
+          <PluginConfigField label={t("plugins.detail.mcpTransport")}>
             <Select
               // MCP_TRANSPORTS is a fixed, always non-empty constant and
               // `server.transport` always resolves to one of its members, so
@@ -357,15 +294,14 @@ function McpEditor({
               placeholder={t("plugins.detail.mcpTransport")}
               value={server.transport}
             />
-          </Grid>
+          </PluginConfigField>
           {(server.transport === "stdio" ? ([
             ["command", t("plugins.detail.mcpCommand"), server.command],
             ["cwd", "Working directory", server.cwd],
           ] as const) : ([
             ["url", "URL", server.url],
           ] as const)).map(([key, label, value]) => (
-            <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field" key={key}>
-              <span>{label}</span>
+            <PluginConfigField key={key} label={label}>
               <input
                 className="field"
                 onChange={(event) => updateServer(index, (candidate) => ({
@@ -374,10 +310,9 @@ function McpEditor({
                 }))}
                 value={value ?? ""}
               />
-            </Grid>
+            </PluginConfigField>
           ))}
-          {server.transport !== "stdio" ? null : <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
-            <span>{t("plugins.detail.arguments")}</span>
+          {server.transport !== "stdio" ? null : <PluginConfigField label={t("plugins.detail.arguments")}>
             <textarea
               className="field field--area"
               onChange={(event) => updateServer(index, (candidate) => ({
@@ -386,9 +321,8 @@ function McpEditor({
               }))}
               value={server.args.join("\n")}
             />
-          </Grid>}
-          <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
-            <span>{t("plugins.detail.connectTimeout")}</span>
+          </PluginConfigField>}
+          <PluginConfigField label={t("plugins.detail.connectTimeout")}>
             <input
               className="field"
               min="0"
@@ -399,7 +333,7 @@ function McpEditor({
               type="number"
               value={server.connect_timeout_ms}
             />
-          </Grid>
+          </PluginConfigField>
           <McpKeyValueEditor
             fieldName="env"
             label="Environment"
@@ -432,36 +366,10 @@ function McpEditor({
           </Button>
         </Grid>
       ))}
-      {groups.inherited.map(({ entry, scope, contextOrigin }) => (
-        <PluginInheritedConfigEntry
-          entry={entry}
-          entryKey={String(entry[MCP_SERVER_IDENTITY])}
-          fieldName={MCP_SERVERS_FIELD}
-          key={`inherited-${String(entry[MCP_SERVER_IDENTITY])}`}
-          onRemove={(removal) => setRemovals((current) => [...current, removal])}
-          scope={scope}
-          contextOrigin={contextOrigin}
-          summary={(server) => (
-            <Text as="p" role="supporting" className="plugin-capability-note">
-              {t("plugins.detail.mcpInheritedSummary", {
-                command: mcpServerCommand(server),
-                transport: String(server.transport ?? ""),
-              })}
-            </Text>
-          )}
-        />
-      ))}
-      {groups.removed.map((entryKey) => (
-        <PluginRemovedConfigEntry
-          entryKey={entryKey}
-          fieldName={MCP_SERVERS_FIELD}
-          key={`removed-${entryKey}`}
-          onRestore={(removal) => setRemovals((current) => current.filter(
-            (candidate) => candidate.entry_key !== removal.entry_key
-              || candidate.field_name !== removal.field_name,
-          ))}
-        />
-      ))}
+      <PluginAncestorEntries
+        list={list}
+        summary={(server) => t("plugins.detail.mcpInheritedSummary", { command: mcpServerCommand(server), transport: server.transport })}
+      />
       <Button
         onClick={() => setServers((current) => [
           ...current,
@@ -491,16 +399,8 @@ function McpEditor({
   );
 }
 
-const MCP_SERVERS_FIELD = "servers";
-const MCP_SERVER_IDENTITY = "name";
-
-function mcpServerCommand(server: Readonly<Record<string, unknown>>): string {
-  const command = server.command;
-  const args = server.args;
-  if (typeof command === "string") {
-    return [command, ...(Array.isArray(args) ? args.map(String) : [])].join(" ");
-  }
-  return String(server.url ?? "");
+function mcpServerCommand(server: MCPServerConfigOutput): string {
+  return server.command == null ? server.url ?? "" : [server.command, ...server.args].join(" ");
 }
 
 function WebSearchEditor({
@@ -518,7 +418,6 @@ function WebSearchEditor({
   const providers = Array.isArray(values.providers)
     ? (values.providers as readonly WebSearchProviderOutput[])
     : view.values.providers;
-  const apiSelected = providers.length === 0;
   const [secretInputs, setSecretInputs] = useState<
     Record<WebSearchSecretKey, string>
   >({
@@ -542,38 +441,22 @@ function WebSearchEditor({
       }}
     >
       <Grid columns="implicit" gap="normal" className="plugin-config-provider-list">
-        <Cluster as="label" wrap="nowrap" gap="tight" className="perdura-text-metadata plugin-config-check">
-          <RadioControl
-            checked={apiSelected}
-            name="web-search-route"
-            onChange={() => setValues(pluginConfigWithField(values, "providers", []))}
-            value="api"
-          />
-          <span>{t("plugins.detail.searchRouteApi")}</span>
-        </Cluster>
-        {WEB_SEARCH_KEYED_PROVIDERS.map((provider) => (
-          <Cluster as="label" wrap="nowrap" gap="tight" className="perdura-text-metadata plugin-config-check" key={provider}>
+        {WEB_SEARCH_ROUTES.map((route) => (
+          <Cluster as="label" wrap="nowrap" gap="tight" className="perdura-text-metadata plugin-config-check" key={route}>
             <RadioControl
-              checked={providers.length === 1 && providers[0] === provider}
+              checked={route === "api" ? providers.length === 0 : providers.length === 1 && providers[0] === route}
               name="web-search-route"
-              onChange={() => setValues(pluginConfigWithField(values, "providers", [provider]))}
-              value={provider}
+              onChange={() => setValues(pluginConfigWithField(values, "providers", route === "api" ? [] : [route]))}
+              value={route}
             />
-            <span>{provider}</span>
+            <span>{route === "api" ? t("plugins.detail.searchRouteApi") : route}</span>
           </Cluster>
         ))}
-        <PluginConfigOriginNote
-          origin={pluginConfigValueOrigin(
-            pluginConfigDraftView(view, values, view.removals),
-            "providers",
-            null,
-          )}
-        />
+        <PluginConfigFieldOrigin field="providers" values={values} view={view} />
       </Grid>
       <Grid columns="implicit" gap="normal" className="plugin-config-secret-list">
         {WEB_SEARCH_SECRET_FIELDS.map(({ key, label }) => (
-          <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field" key={key}>
-            <span>{label}</span>
+          <PluginConfigField key={key} label={label}>
             <input
               className="field"
               onChange={(event) => setSecretInputs({
@@ -586,7 +469,7 @@ function WebSearchEditor({
               type="password"
               value={secretInputs[key]}
             />
-          </Grid>
+          </PluginConfigField>
         ))}
       </Grid>
       <p className="status-note">
@@ -619,8 +502,7 @@ function McpKeyValueEditor({
       <strong>{label}</strong>
       {entries.map(([key, value], entryIndex) => (
         <div className="plugin-config-key-value" key={`${fieldName}-${entryIndex}`}>
-          <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
-            <span>{t("plugins.detail.mcpKey")}</span>
+          <PluginConfigField label={t("plugins.detail.mcpKey")}>
             <input
               className="field"
               name={`mcp-${fieldName}-key-${serverIndex}-${entryIndex}`}
@@ -639,9 +521,8 @@ function McpKeyValueEditor({
               }}
               value={key}
             />
-          </Grid>
-          <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
-            <span>{t("plugins.detail.mcpValueType")}</span>
+          </PluginConfigField>
+          <PluginConfigField label={t("plugins.detail.mcpValueType")}>
             <Select
               // The two kinds are a fixed, always non-empty set and
               // `value.kind` always resolves to one of them, so neither
@@ -661,9 +542,8 @@ function McpKeyValueEditor({
               placeholder={t("plugins.detail.mcpValueType")}
               value={value.kind}
             />
-          </Grid>
-          <Grid as="label" columns="implicit" gap="tight" className="plugin-config-field">
-            <span>{t("plugins.detail.mcpValue")}</span>
+          </PluginConfigField>
+          <PluginConfigField label={t("plugins.detail.mcpValue")}>
             <input
               className="field"
               name={`mcp-${fieldName}-value-${serverIndex}-${entryIndex}`}
@@ -675,7 +555,7 @@ function McpKeyValueEditor({
               })}
               value={value.kind === "opaque_secret_ref" ? value.name : value.value}
             />
-          </Grid>
+          </PluginConfigField>
           <Button
             aria-label={t("plugins.detail.mcpRemoveEntry", { key, label })}
             onClick={() => onChange(Object.fromEntries(
@@ -824,12 +704,7 @@ function parseGenericValue(
   return value;
 }
 
-const WEB_SEARCH_KEYED_PROVIDERS: readonly WebSearchProviderOutput[] = [
-  "tavily",
-  "brave",
-  "serpapi",
-  "jina",
-];
+const WEB_SEARCH_ROUTES: readonly ("api" | WebSearchProviderOutput)[] = ["api", "tavily", "brave", "serpapi", "jina"];
 
 function initialWebSearchValues(
   local: JsonObjectOutput,

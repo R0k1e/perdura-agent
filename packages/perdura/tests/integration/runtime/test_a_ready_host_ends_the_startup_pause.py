@@ -48,6 +48,3 @@ async def test_a_ready_host_resumes_collection(
             assert gc.isenabled()
     finally:
         listener.close()
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

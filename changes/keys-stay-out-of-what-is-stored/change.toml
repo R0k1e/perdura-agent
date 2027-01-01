@@ -1,0 +1,44 @@
+[change]
+schema_version = 2
+id = "keys-stay-out-of-what-is-stored"
+
+[change.source]
+kind = "human_direction"
+summary = "Audit every way a key or password passes through Perdura, verify where bytes remain on tip and v0.1.4, repair leaks outside the storage, upgrade and permission core at their entry points using existing masks, and guard the main ways on one Host."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized auditing where keys and passwords remain across Perdura using invented dummy keys and local fake servers, repairing faults outside the storage, upgrade and permission core at their entry points with existing masks, and adding a single-Host regression test."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Credentials passing through Telegram, Feishu, email, LiteLLM error mapping, remote-access CLI errors, and Dashboard pairing routes do not enter logs, errors, API responses, or diagnostic exports unmasked."
+acceptance = [
+  "Telegram verification, Bot API calls, and file downloads mask the bot token from HTTP and transport errors and rejection descriptions.",
+  "Feishu verification and adapter errors mask the app secret, encrypt key, and verification token.",
+  "Email credential masking covers SMTP/IMAP wire base64 credential encodings in SecretMask.",
+  "Remote-access command failures sanitize stdout/stderr before logging and storing reason details, and HTTP access logs redact Dashboard pairing_id path segments.",
+  "LiteLLM provider_error_from_exception masks ProviderError.summary against request credentials, and sanitize_diagnostic_text covers Telegram bot URLs, URL userinfo, Bearer tokens, and compound credential key names."
+]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A single-Host integration test exercises the main secret pathways and scans all retained bytes, failing without the repairs and passing with them."
+acceptance = [
+  "One integration test on a single Host verifies the scanner detects planted raw, URL-encoded, base64, JSON-escaped, and zlib-compressed SQLite secrets, then exercises the main secret ways and asserts zero unintended leaks.",
+  "Targeted tests and the static gate pass."
+]
+
+[change.contract.autonomy]
+allowed = ["Choose exact entry-point masking helpers using existing SecretMask and sanitize_diagnostic_text", "Place the single-Host leak regression test in packages/perdura/tests/integration/runtime/"]
+requires_confirmation = ["Any change to storage, upgrade, or permission core", "Any change to kernel/communication, infra/inbox/scheduler.py, HostApprovalGrants, app/interaction_use_cases.py, or app/task_permissions.py"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Add the single-Host secret retention test, observe it fail before repairs, apply entry-point masking repairs using SecretMask and sanitize_diagnostic_text, and validate with targeted tests and the static gate."

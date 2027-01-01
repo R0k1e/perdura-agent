@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "tests-answer-the-message-beside-a-reminder"
+
+[change.source]
+kind = "human_direction"
+summary = "An Agent is told when work it started in the background is done, and is reminded of the same open work once. Five test cases on Linux do not hold with that state: their scripts answer the reminder and not the message beside it, or they kill a process by the number it has inside its sandbox."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The repository owner decided that an Agent is told when work it started in the background is done. The coordinating Agent ordered the repair of the tests of that change. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "06f183633eed8dbe12880b24861752835f12c813" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test that writes to an Agent beside open work holds whether the reminder comes before the message or with it."
+acceptance = ["A message that waits beside a reminder leads the turn.", "A message written during the turn of a reminder gets a turn and an answer of its own.", "No expectation is relaxed and no time limit is lengthened."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "No test ends a process by the number that process reads inside its sandbox."
+acceptance = ["The test of a crashed code takes the process from the children of its own Host."]
+
+[change.contract.autonomy]
+allowed = ["Extend shared test helpers"]
+requires_confirmation = ["A change of product behaviour"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Order or name the answers of the scripts, and take the process to kill from the process tree."

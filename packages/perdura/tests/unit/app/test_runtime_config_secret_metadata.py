@@ -64,9 +64,7 @@ from returns.result import Success
 
 class RecordingSecretBackend(SecretOperationBackend):
     def __init__(self, root: Path) -> None:
-        super().__init__(
-            root / "receipts.json", LocalSecretBackend(root / "secrets.json")
-        )
+        super().__init__(LocalSecretBackend(root / "secrets.json"))
         self.value_reads: list[SecretBindingKey] = []
 
     def resolve(
@@ -84,9 +82,7 @@ def test_context_payload_and_mcp_catalog_read_only_actual_binding_metadata(
         owner_kind=SecretBindingOwnerKind.CONTEXT, owner_id="parent", name="api"
     )
     command = CommandId("seed-isolated-secret")
-    receipt = backend.set(command, key, "isolated-dummy-value")
-    assert receipt.revision is not None
-    backend.mark_committed(command)
+    revision = backend.set(command, key, "isolated-dummy-value")
     registry = builtin_registry()
     package = next(
         item
@@ -99,7 +95,7 @@ def test_context_payload_and_mcp_catalog_read_only_actual_binding_metadata(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -141,7 +137,7 @@ def test_context_payload_and_mcp_catalog_read_only_actual_binding_metadata(
                         SecretName("api"),
                     ),
                     name=SecretName("api"),
-                    revision=receipt.revision,
+                    revision=revision,
                 ),
             ),
         ),
@@ -151,13 +147,14 @@ def test_context_payload_and_mcp_catalog_read_only_actual_binding_metadata(
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
     )
     service = project_context_runtime_config(
         name,
         configuration=resolve_context(ContextLineage(nodes=(parent, child))),
         registry=registry,
         secret_backend=backend,
+        lineage=lambda: ContextLineage(nodes=(parent, child)),
     )
     assert service.read_plugin_config_payload()["servers"][0]["name"] == "server"
     bindings = service.read_secret_bindings()
@@ -209,7 +206,11 @@ async def test_configured_search_selects_only_actual_source_binding_metadata(
         plugin_registry=materializer.registry,
     )
     settings = SettingsUseCases(backend, config)
-    operator = ContextSettingsUseCases(runtime, config, settings=settings)
+    operator = ContextSettingsUseCases(
+        runtime,
+        config,
+        settings=settings,
+    )
     parent_id, child_id = ContextId("parent"), ContextId("leaf")
     bound = await plugins.binding(
         _call("search-bind-parent"),
@@ -436,12 +437,10 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
         key = SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.CONTEXT, owner_id=owner, name=secret_name
         )
-        receipt = backend.set(command, key, "isolated-metadata-value")
-        backend.mark_committed(command)
-        assert receipt.revision is not None
+        revision = backend.set(command, key, "isolated-metadata-value")
         return InstanceSecretBinding(
             name=SecretName(secret_name),
-            revision=receipt.revision,
+            revision=revision,
             binding_identity=derive_secret_binding_id(command, SecretName(secret_name)),
         )
 
@@ -452,7 +451,7 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
         context_id=ContextId("parent"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -469,7 +468,7 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
         context_id=ContextId("child"),
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             secret_bindings=(old,), disabled_secrets=(SecretName("disabled"),)
         ),
@@ -481,6 +480,7 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
             configuration=resolve_context(ContextLineage(nodes=(parent, record))),
             registry=registry,
             secret_backend=backend,
+            lineage=lambda: ContextLineage(nodes=(parent, record)),
         )
 
     binding("sibling", "sibling-private", "sibling-private-binding")
@@ -491,7 +491,6 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
     )
     private_command = CommandId("instance-private-binding")
     backend.set(private_command, private_key, "isolated-instance-value")
-    backend.mark_committed(private_command)
     first = projected(child)
     first_metadata = first.read_secret_bindings()
     assert set(first_metadata) == {"parent-visible", "visual-token"}
@@ -508,7 +507,7 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
     assert backend.value_reads == []
 
     rotated_command = CommandId("child-value-rotation")
-    rotated_receipt = backend.set(
+    rotated_revision = backend.set(
         rotated_command,
         SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.CONTEXT,
@@ -517,15 +516,13 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
         ),
         "isolated-rotated-value",
     )
-    backend.mark_committed(rotated_command)
-    assert rotated_receipt.revision is not None
     rotated = child.model_copy(
         update={
             "revision": 1,
             "declarations": child.declarations.model_copy(
                 update={
                     "secret_bindings": (
-                        old.model_copy(update={"revision": rotated_receipt.revision}),
+                        old.model_copy(update={"revision": rotated_revision}),
                     )
                 }
             ),

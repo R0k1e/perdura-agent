@@ -9,11 +9,9 @@ import { WorkFigures } from "@/domains/personal/ReceiptView";
 import { DenseWorkRow, WorkRowLabels } from "@/domains/personal/ReceiptDirectory";
 import { PendingDecisionPager } from "@/domains/personal/PendingDecisionPager";
 import { PendingDecision } from "@/domains/personal/PendingDecision";
-import { ResultsEmptyState } from "@/domains/personal/WorkCollections";
 import { WorkPageLayout, type WorkTab } from "@/domains/personal/WorkPageLayout";
 import { PluginCatalogToolbar } from "@/domains/plugins/PluginCatalogToolbar";
-import { PluginCatalogFiltersControl } from "@/domains/plugins/PluginCatalogFilters";
-import type { PluginCatalogFilters } from "@/domains/plugins/PluginsRouteFilterOptions";
+import type { PluginStatusFilter } from "@/domains/plugins/PluginsRouteFilterOptions";
 import {
   DashboardContextResultView, DashboardWorkActivityResultSubmission,
 } from "@/generated/ui/schemas";
@@ -24,12 +22,10 @@ import type { ApiClient } from "@/infra/platform/apiClient";
 import { ApiError } from "@/infra/platform/apiError";
 import { Button } from "@/primitives/Button";
 import {
-  ErrorState, FeedItem, FeedList, FilterToolbar, LayoutBadge, LayoutCard, LoadingState, PageHeader,
+  FeedList, FeedRow, LayoutCard, LoadingState, PageHeader,
   PageTabs, RowList, SectionHeading, StatStrip,
 } from "@/primitives/DashboardLayout";
-import { IdentityChip } from "@/primitives/IdentityChip";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
-import { SearchField } from "@/primitives/SearchField";
 import { SectionEmptyNote } from "@/primitives/SectionEmptyNote";
 import { SettingsRow } from "@/primitives/settingsDisplay";
 import { SplitSurface, SplitSurfacePane } from "@/primitives/SplitSurface";
@@ -68,25 +64,20 @@ const sourceLabel = "采购与仓储";
 const status = { tone: "attention", word: "待确认", reason: "需要核实付款条款" } as const;
 const submission = DashboardContextResultView.parse({
   context_id: "catalog", result_id: "catalog-comparison", title: longTitle, primary_resource_id: null,
-  version: 2, source_context_id: "catalog", source_run_id: null, work_item_id: "comparison",
+  version: 2, source_context_id: "catalog", source_inference_id: null, work_item_id: "comparison",
   resources: [{ resource_id: "comparison-report", name: "供应商报价对比.md", media_type: "text/markdown" }],
   committed_at: timestamp,
 });
-function ToolbarExample({ shared }: { shared: boolean }) {
+function ToolbarExample() {
   const [searchQuery, onSearchQueryChange] = useState("");
-  const [filters, onFiltersChange] = useState<PluginCatalogFilters>({ status: "all" });
-  const options = { statuses: [
+  const [status, onStatusChange] = useState<PluginStatusFilter>("all");
+  const options = [
     { id: "all", label: t("plugins.filters.all"), count: 12 },
     { id: "needs_attention", label: t("plugins.filters.needsAttention"), count: 2 },
     { id: "disabled", label: t("plugins.filters.disabled"), count: 3 },
-  ] } as const;
-  return shared ? <FilterToolbar label={t("plugins.filters.toolbarAria")} search={
-    <SearchField ariaLabel={t("plugins.catalog.searchAria")} clearAriaLabel={t("plugins.catalog.clearSearch")}
-      placeholder={t("plugins.catalog.searchPlaceholder")} value={searchQuery}
-      onChange={event => onSearchQueryChange(event.target.value)} onClear={() => onSearchQueryChange("")} />
-  }><PluginCatalogFiltersControl options={options} filters={filters} onFiltersChange={onFiltersChange} /></FilterToolbar>
-    : <PluginCatalogToolbar options={options} filters={filters} onFiltersChange={onFiltersChange}
-      searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} />;
+  ] as const;
+  return <PluginCatalogToolbar options={options} status={status} onStatusChange={onStatusChange}
+    searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} />;
 }
 
 function RequestExample() {
@@ -98,7 +89,7 @@ function RequestExample() {
 function WorkRowExample({ overview = false }: { overview?: boolean }) {
   return <div className="receipt-directory-table">
     <WorkRowLabels name={t(overview ? "personal.receiptDirectory.work" : "personal.homeNow.workspaces")} />
-    <RowList layout="divided"><DenseWorkRow title={overview ? submission.title : title} phrase={overview ? "已交付" : "等你回答 · 确认验收标准"}
+    <RowList><DenseWorkRow title={overview ? submission.title : title} phrase={overview ? "已交付" : "等你回答 · 确认验收标准"}
       tone={overview ? "done" : "attention"} elapsed={740} cost={{ value: "$0.08" }}
       messages={3} excerpt="已核对三家供应商的最新报价和配送范围。"
       results={[{ ...submission, unseen: true }]} connectionId="local" onOpen={act} /></RowList>
@@ -111,7 +102,7 @@ function ReceiptPeriodExample() {
   return <PageHeader title={t("personal.views.receipts")} actions={<BriefingCalendar value={dates} today={today} onChange={setDates} />}>
     <WorkFigures totals={[
       { key: "time", label: t("personal.receipt.total.activeTime"), value: "12 分 20 秒" },
-      { key: "steps", label: t("personal.receipt.total.steps"), value: "4" },
+      { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: "4" },
       { key: "cost", label: t("personal.receipt.total.cost"), value: "$0.08" },
     ]} />
   </PageHeader>;
@@ -134,7 +125,7 @@ function FeedExample({ shared }: { shared: boolean }) {
   const { lead, subject, meta } = activityLine(item);
   return <FeedList showOwners>
     <Text as="li" role="metadata" weight="semibold" className="records-day">{new Date(datetime).toLocaleDateString(getLocale(), { year: "numeric", month: "long", day: "numeric" })}</Text>
-    <FeedItem time={clock} owner={sourceLabel} onOpen={act}>{lead} <strong>{subject}</strong><span className="records-row-note">{meta}</span></FeedItem>
+    <li><FeedRow time={clock} owner={sourceLabel} onClick={act}>{lead} <strong>{subject}</strong><span className="records-row-note">{meta}</span></FeedRow></li>
   </FeedList>;
 }
 
@@ -183,20 +174,12 @@ function SettingsExample() {
   </>;
 }
 
-function EmptyExample({ shared }: { shared: boolean }) {
+function EmptyExample() {
   const props = { title: "暂无成果", body: "当前工作区没有符合筛选条件的成果。", action: <Button size="sm" variant="secondary" onClick={act}>清除筛选</Button> };
   return <>
-    {shared ? <SurfaceEmptyState icon={<Package aria-hidden="true" size={24} />} {...props} /> : <ResultsEmptyState {...props} />}
+    <SurfaceEmptyState icon={<Package aria-hidden="true" size={24} />} {...props} />
     <SectionEmptyNote statement="暂无待确认事项。" />
   </>;
-}
-
-function ChipsExample({ shared }: { shared: boolean }) {
-  return <div className="catalog-inline">
-    {shared ? <LayoutBadge>已归档</LayoutBadge> : <span className="chip chip--soft">已归档</span>}
-    {shared ? <LayoutBadge tone="waiting">待确认</LayoutBadge> : <span className="chip is-wait">待确认</span>}
-    <IdentityChip value="submission-comparison-2026-11-18" />
-  </div>;
 }
 
 function Pair({ title, source, original, shared }: { title: string; source: string; original: ReactNode; shared: ReactNode }) {
@@ -228,7 +211,7 @@ function LayoutCatalog() {
     <Pair title="页面标题" source="工作区与全局成果"
       original={<PageHead title={title} status={status} meta={[sourceLabel, "更新于 09:10"]} actions={open} />}
       shared={<PageHeader title={title} status={status} metadata={[sourceLabel, "更新于 09:10"]} actions={open} />} />
-    <Pair title="工具栏" source="插件目录" original={<ToolbarExample shared={false} />} shared={<ToolbarExample shared />} />
+    <Pair title="工具栏" source="插件目录" original={<ToolbarExample />} shared={<ToolbarExample />} />
     <Pair title="章节标题" source="工作区成果"
       original={<ProductSectionHeading title="近期成果" metadata="3 项" actions={open} />}
       shared={<SectionHeading title="近期成果" metadata="3 项" actions={open} />} />
@@ -248,16 +231,15 @@ function LayoutCatalog() {
     <Pair title="双栏与纵向堆叠" source="系统诊断"
       original={<SystemSplitExample />} shared={<SystemSplitExample />} />
     <Pair title="活动条目" source="活动记录" original={<FeedExample shared={false} />} shared={<FeedExample shared />} />
-    <Pair title="空状态" source="成果与工作区概览" original={<EmptyExample shared={false} />} shared={<EmptyExample shared />} />
+    <Specimen title="空状态 · 成果与工作区概览"><EmptyExample /></Specimen>
     <Pair title="加载状态" source="工作区页面与路由"
       original={<><WorkPageLoading title="成果" /><LoadingIndicator label="正在加载" layout="block" size="lg" /></>}
       shared={<><LoadingState title="成果" label={t("personal.loadingWorkPage", { page: "成果" })} /><LoadingIndicator label="正在加载" layout="block" size="lg" /></>} />
-    <Pair title="错误状态" source="工作区读取失败"
-      original={<FailureNote className="failure-note--scoped" failure={statement}><p className="failure-note__context">{context}</p><div className="failure-note__action">{retry}</div>{evidence}</FailureNote>}
-      shared={<ErrorState statement={statement} context={context} action={retry} evidence={evidence} />} />
+    <Specimen title="错误状态 · 工作区读取失败">
+      <FailureNote className="failure-note--scoped" failure={statement}><p className="failure-note__context">{context}</p><div className="failure-note__action">{retry}</div>{evidence}</FailureNote>
+    </Specimen>
     <Pair title="表单布局" source="设置" original={<SettingsExample />} shared={<SettingsExample />} />
     <Pair title="标签页" source="工作区导航" original={<TabsExample shared={false} />} shared={<TabsExample shared />} />
-    <Pair title="徽标与标识" source="胶囊样式与标识控件" original={<ChipsExample shared={false} />} shared={<ChipsExample shared />} />
   </main>;
 }
 

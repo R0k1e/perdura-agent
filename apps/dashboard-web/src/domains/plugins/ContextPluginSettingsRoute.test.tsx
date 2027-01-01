@@ -14,18 +14,18 @@ vi.mock("@/app/providers", () => ({ useAppServices: () => ({ api: createApiClien
 vi.mock("@/app/clientConnectionState", () => ({ useClientConnectionState: () => ({ activeConnection: { id: "remote" } }) }));
 vi.mock("@/app/useWorkspaceNavigation", () => ({ useWorkspaceNavigation: () => ({ openCenter, openContext: vi.fn() }) }));
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
-it.each([null, "recorded"])("explains an empty catalog for Context scope %s and offers only an authorized next action", async runId => {
+it.each([null, "recorded"])("explains an empty catalog for Context scope %s and offers only an authorized next action", async inferenceId => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async input => Response.json(String(input).endsWith("/plugins/catalog") ? { packages: [], bindings: { instance: [] } } : { context_id: "owner", run_id: runId, revision: 1, lineage: [{ context_id: "parent", revision: 2 }, { context_id: "owner", revision: 1 }], read_only: runId !== null, bindings: [] }))));
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async input => Response.json(String(input).endsWith("/plugins/catalog") ? { packages: [], bindings: { instance: [] } } : { context_id: "owner", inference_id: inferenceId, revision: 1, lineage: [{ context_id: "parent", revision: 2 }, { context_id: "owner", revision: 1 }], read_only: inferenceId !== null, bindings: [] }))));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", runId }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", inferenceId }} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".surface-empty-state")).not.toBeNull(), untilObserved); });
     const empty = container.querySelector(".surface-empty-state");
     expect(empty?.querySelector("strong")?.textContent).toBe(t("plugins.settings.noneAvailable"));
     const action = empty?.querySelector<HTMLButtonElement>("button");
-    if (runId === null) {
+    if (inferenceId === null) {
       expect(action?.textContent).toBe(t("plugins.settings.browseCatalog"));
       await act(async () => action?.click());
       expect(openCenter).toHaveBeenCalledExactlyOnceWith("settings", "push", { settingsSection: "plugins", pluginTarget: null });
@@ -36,12 +36,12 @@ it.each([null, "recorded"])("explains an empty catalog for Context scope %s and 
 const wikiFamily = { name: "wiki", latest_version: "1.0.0", versions: [{ version: "1.0.0", description: "Wiki", display_description: { en: "Wiki notes", "zh-CN": "知识库笔记" }, content_digest: "a".repeat(64), artifact_location: "catalog", components: [], removable: true, surfaces: [] }] };
 const wikiBinding = { name: "wiki", version: "1.0.0", content_digest: "a".repeat(64), binding_message_id: "b".repeat(64) };
 
-function workspaceFetch(runId: string | null, requests: { url: string; method: string; body: unknown }[]) {
+function workspaceFetch(inferenceId: string | null, requests: { url: string; method: string; body: unknown }[]) {
   return createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input), method = (init?.method ?? "GET").toUpperCase();
     requests.push({ url, method, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) });
     if (url.endsWith("/plugins/catalog")) return Response.json({ packages: [wikiFamily], bindings: { instance: [] } });
-    if (/\/contexts\/owner\/plugins(\?|$)/.test(url)) return Response.json({ context_id: "owner", run_id: runId, revision: 1, lineage: [{ context_id: "root", revision: 0 }, { context_id: "owner", revision: 1 }], read_only: runId !== null, bindings: [{ name: "wiki", binding: wikiBinding, local_binding: null, origin: { context_id: "root", revision: 0 }, disabled: false }] });
+    if (/\/contexts\/owner\/plugins(\?|$)/.test(url)) return Response.json({ context_id: "owner", inference_id: inferenceId, revision: 1, lineage: [{ context_id: "root", revision: 0 }, { context_id: "owner", revision: 1 }], read_only: inferenceId !== null, bindings: [{ name: "wiki", binding: wikiBinding, local_binding: null, origin: { context_id: "root", revision: 0 }, disabled: false }] });
     return new Response(null, { status: 404 });
   }));
 }
@@ -53,7 +53,7 @@ it("opens a workspace plugin with a way back, its state beside a switch, and tur
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".plugin-catalog-row[data-plugin-name='wiki']")).not.toBeNull(), untilObserved); });
     await act(async () => container.querySelector<HTMLButtonElement>(".plugin-catalog-row[data-plugin-name='wiki']")?.click());
     const detail = container.querySelector(".plugin-detail-pane");
@@ -82,7 +82,7 @@ it("shows a frozen run's plugin state without anything that changes it", async (
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", runId: "recorded" }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: "recorded" }} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".plugin-catalog-row[data-plugin-name='wiki']")).not.toBeNull(), untilObserved); });
     await act(async () => container.querySelector<HTMLButtonElement>(".plugin-catalog-row[data-plugin-name='wiki']")?.click());
     const header = container.querySelector(".plugin-detail-header");
@@ -99,13 +99,13 @@ it("offers a core plugin no switch and says it is always enabled, while another 
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith("/plugins/catalog")) return Response.json({ packages: [core, wikiFamily], bindings: { instance: [] } });
-    if (/\/contexts\/owner\/plugins(\?|$)/.test(url)) return Response.json({ context_id: "owner", run_id: null, revision: 1, lineage: [{ context_id: "root", revision: 0 }, { context_id: "owner", revision: 1 }], read_only: false, bindings: ["primitives", "wiki"].map((name) => ({ name, binding: { ...wikiBinding, name }, local_binding: null, origin: { context_id: "root", revision: 0 }, disabled: false })) });
+    if (/\/contexts\/owner\/plugins(\?|$)/.test(url)) return Response.json({ context_id: "owner", inference_id: null, revision: 1, lineage: [{ context_id: "root", revision: 0 }, { context_id: "owner", revision: 1 }], read_only: false, bindings: ["primitives", "wiki"].map((name) => ({ name, binding: { ...wikiBinding, name }, local_binding: null, origin: { context_id: "root", revision: 0 }, disabled: false })) });
     return new Response(null, { status: 404 });
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".plugin-catalog-row[data-plugin-name='primitives']")).not.toBeNull(), untilObserved); });
     await act(async () => container.querySelector<HTMLButtonElement>(".plugin-catalog-row[data-plugin-name='primitives']")?.click());
     const header = container.querySelector(".plugin-detail-header");
@@ -130,7 +130,7 @@ it("shows the backend's reason when disabling a plugin others depend on is refus
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", runId: null }} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><ContextPluginSettingsRoute target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} /></QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".plugin-catalog-row[data-plugin-name='wiki']")).not.toBeNull(), untilObserved); });
     await act(async () => container.querySelector<HTMLButtonElement>(".plugin-catalog-row[data-plugin-name='wiki']")?.click());
     await act(async () => container.querySelector<HTMLInputElement>("input[role='switch']")?.click());

@@ -34,7 +34,7 @@ function baseEvent(
   messageId: string,
   overrides: Partial<ChannelChatEventViewModel>,
 ): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: "",
     channel: "channel:operator",
@@ -45,7 +45,7 @@ function baseEvent(
     kind: "agent",
     messageId,
     messageKind: "message",
-    originatingStep: null,
+    originatingCodeRun: null,
     replyParent: null,
     replyToMessageId: null,
     senderAvatarLabel: "P",
@@ -85,7 +85,7 @@ const THREAD_EVENTS: ChannelChatEventViewModel[] = [
     ],
     body: "Change list attached.",
   }),
-  baseEvent("M5", { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  baseEvent("M5", { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     interactionLifecycle: {
       delivery_id: "",
       error: null,
@@ -107,7 +107,7 @@ const THREAD_EVENTS: ChannelChatEventViewModel[] = [
     messageKind: "request",
     tagLabel: "request",
   }),
-  baseEvent("M6", { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  baseEvent("M6", { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     interactionLifecycle: {
       delivery_id: "",
       error: null,
@@ -141,7 +141,7 @@ const THREAD_EVENTS: ChannelChatEventViewModel[] = [
     messageKind: "request",
     tagLabel: "request",
   }),
-  baseEvent("M7", { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  baseEvent("M7", { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     interactionLifecycle: {
       delivery_id: "",
       error: null,
@@ -176,8 +176,8 @@ const THREAD_EVENTS: ChannelChatEventViewModel[] = [
 const labels: WorkPageLabels = { progress: "Progress", applications: "Applications", files: "Files", triggers: "Triggers", settings: "Settings" };
 function conversationMarkup(reply: boolean) {
   const chat = createElement(ChannelChatSurface, {
-    composer: { target: { connectionId: "remote", contextId: "owner", channelId: "channel" }, canAttach: true, disabled: false, draftScope: "owner/channel", error: null, onSend: async () => undefined, placeholder: "Send a message", sending: false },
-    events: THREAD_EVENTS, emptyState: "No messages", heading: "Operator channel", historyExhausted: true, loading: false, resetKey: "native-layout", interactionContext: { contextId: "job-1", api: createApiClient("http://localhost") },
+    composer: { target: { connectionId: "remote", contextId: "owner", channelId: "channel" }, canAttach: true, disabled: false, draftScope: "owner/channel", error: null, onSend: async () => undefined, sending: false },
+    events: THREAD_EVENTS, emptyState: "No messages", historyExhausted: true, loading: false, resetKey: "native-layout", rows: { interactionContext: { contextId: "job-1", api: createApiClient("http://localhost") } },
     ...(reply ? { thread: { anchorMessageId: "message", events: THREAD_EVENTS, loading: false, error: null, onClose: () => undefined, onRetry: () => undefined } } : {}),
   });
   // The conversation in the chat column docked beside a workspace page.

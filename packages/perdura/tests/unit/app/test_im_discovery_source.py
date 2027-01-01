@@ -32,15 +32,11 @@ from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.persistence.instance.store_layout import instance_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_PROFILE,
-    REMOVE_GATEWAY_PROFILE,
     RegisterGatewayProfile,
-    RemoveGatewayProfile,
 )
 from perdura.kernel.instance.im_discovery_models import (
     IM_DISCOVERY_PROFILE_LIMIT,
@@ -49,6 +45,7 @@ from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRefused,
     im_discovery_source_key,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -56,13 +53,14 @@ from perdura.kernel.messaging.idempotency import (
     derive_resource_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
-from perdura.kernel.resource.models import ResourceScope, ResourceState
+from perdura.kernel.resource.models import ResourceRecord, ResourceScope
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
+    ResourceId,
 )
 
 
@@ -81,10 +79,10 @@ class _RegistrationControl:
 class _ResourceAccess:
     instance: InstanceLifecycle
 
-    def snapshot(self) -> ResourceState:
-        return self.instance.state.resources
+    async def find(self, resource_id: ResourceId) -> ResourceRecord | None:
+        return self.instance.state.resources.get(resource_id)
 
-    def writable(self) -> bool:
+    async def writable(self) -> bool:
         return True
 
     async def submit(self, command: Command) -> AppendReceipt:
@@ -134,13 +132,10 @@ class _Runtime:
         self.resources = _Resources(self.instance, self.root, self.control)
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance.state
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def read(self, context_id: ContextId, question: object) -> object:
         raise AssertionError("Instance-owned custody does not read a Context")
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
@@ -205,6 +200,7 @@ def _source(chat: str = "first-chat", *, attachment: bool = False):
     )
     envelope = NormalizedIngressEnvelope(
         profile=profile,
+        unreached_author=None,
         endpoint_id=im_session_endpoint_id(
             profile.platform, profile.connection_name, chat
         ),
@@ -253,10 +249,10 @@ async def test_discovery_resources_roundtrip_without_raw_and_freeze_redelivery_t
         service = IMDiscoverySource(runtime)
         retained = await service.retain(profile, event, envelope)
         assert retained is not None and retained.packet_resource_id is not None
-        restored = service.read(retained)
+        restored = await service.read(retained)
         assert restored == envelope
         assert restored.attachments[0].content == event.attachments[0].content
-        packet = runtime.resources.read(retained.packet_resource_id)
+        packet = await runtime.resources.read(retained.packet_resource_id)
         assert b"not retained as provider payload" not in packet
         duplicate = await service.retain(
             profile,
@@ -315,7 +311,7 @@ async def test_a_reserved_discovery_resumes_after_the_instance_restarts(
         )
         assert retained is not None
         assert retained.header == reserved.header
-        assert service.read(retained) == envelope
+        assert await service.read(retained) == envelope
 
 
 @pytest.mark.anyio
@@ -492,85 +488,6 @@ async def test_missing_source_without_a_terminal_receipt_is_not_silently_release
         assert runtime.state.gateways.im_discoveries == (retained,)
 
 
-async def _remove_profile(runtime: _Runtime, profile: GatewayProfile) -> None:
-    await runtime.submit_instance(
-        Command(
-            command_id=CommandId(f"remove:{profile.profile_id}"),
-            name=REMOVE_GATEWAY_PROFILE,
-            data=RemoveGatewayProfile(
-                profile_id=profile.profile_id,
-                message_id=MessageId(f"remove:{profile.profile_id}"),
-                occurred_at=OccurredAt(20),
-            ),
-        )
-    )
-
-
-@pytest.mark.anyio
-async def test_canonical_profile_removal_proves_a_late_source_release(
-    tmp_path: Path,
-) -> None:
-    profile, account, event, envelope = _source()
-
-    async def allow(requirements, *, reason):
-        pass
-
-    async with open_instance_administration(tmp_path) as instance:
-        runtime = _Runtime(instance, tmp_path)
-        await _register_profile(runtime, profile)
-        service = IMDiscoverySource(runtime, authorize_discard=allow)
-        retained = await service.retain(profile, event, envelope)
-        assert retained is not None
-        command, receipt = _context_commit(retained)
-        await _remove_profile(runtime, profile)
-        assert runtime.state.gateways.im_discoveries == ()
-        await service.consume(
-            retained, ContextId("receiving-context"), command, receipt
-        )
-        await service.discard(retained, account)
-        assert runtime.state.gateways.im_discoveries == ()
-
-
-@pytest.mark.anyio
-async def test_another_retired_profile_cannot_hide_a_missing_source(
-    tmp_path: Path,
-) -> None:
-    profile, account, event, envelope = _source()
-    other = profile.model_copy(
-        update={
-            "profile_id": gateway_profile_id(profile.owner, profile.platform, "other"),
-            "connection_name": "other",
-        }
-    )
-
-    async def allow(requirements, *, reason):
-        pass
-
-    async with open_instance_administration(tmp_path) as instance:
-        runtime = _Runtime(instance, tmp_path)
-        await _register_profile(runtime, profile)
-        await _register_profile(runtime, other)
-        service = IMDiscoverySource(runtime, authorize_discard=allow)
-        retained = await service.retain(profile, event, envelope)
-        assert retained is not None
-        await _remove_profile(runtime, other)
-        missing = retained.model_copy(
-            update={
-                "header": retained.header.model_copy(update={"source_key": "missing"})
-            }
-        )
-        command, receipt = _context_commit(missing)
-        with pytest.raises(IMDiscoveryRefused) as failure:
-            await service.consume(
-                missing, ContextId("receiving-context"), command, receipt
-            )
-        assert failure.value.kind is IMDiscoveryRefusalKind.SOURCE_ENDED
-        with pytest.raises(IMDiscoveryRefused) as failure:
-            await service.discard(missing, account)
-        assert failure.value.kind is IMDiscoveryRefusalKind.SOURCE_ENDED
-        assert runtime.state.gateways.im_discoveries == (retained,)
-
-
 @pytest.mark.anyio
 async def test_partial_attachment_registration_resumes_only_with_original_bytes(
     tmp_path: Path,
@@ -609,13 +526,13 @@ async def test_partial_attachment_registration_resumes_only_with_original_bytes(
             if resource.resource_id not in before
         }
         assert set(prefix) == set(expected_ids[:2])
-        assert runtime.resources.read(expected_ids[1]) == attachments[0].content
-        expected_bytes = len(runtime.resources.read(expected_ids[0])) + sum(
+        assert await runtime.resources.read(expected_ids[1]) == attachments[0].content
+        expected_bytes = len(await runtime.resources.read(expected_ids[0])) + sum(
             len(attachment.content) for attachment in attachments
         )
         assert reserved.header.reserved_bytes == expected_bytes
         with pytest.raises(ValueError):
-            service.read(reserved)
+            await service.read(reserved)
 
     async with open_instance_administration(tmp_path) as instance:
         runtime = _Runtime(instance, tmp_path)
@@ -635,7 +552,7 @@ async def test_partial_attachment_registration_resumes_only_with_original_bytes(
             == expected_bytes
         )
         with pytest.raises(ValueError):
-            service.read(reserved)
+            await service.read(reserved)
         # The reservation contains digests and capacity, not the missing bytes.
         # Resume only by redelivering the original event's complete attachment data.
         retained = await service.retain(profile, event, envelope)
@@ -653,4 +570,4 @@ async def test_partial_attachment_registration_resumes_only_with_original_bytes(
         assert sum(resource.size for resource in final.values()) == expected_bytes
         assert runtime.state.gateways.im_discoveries == (retained,)
         assert retained.header.reserved_bytes == expected_bytes
-        assert service.read(retained) == envelope
+        assert await service.read(retained) == envelope

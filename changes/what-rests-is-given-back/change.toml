@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "what-rests-is-given-back"
+
+[change.source]
+kind = "human_direction"
+summary = "A Host whose twenty Agents rest keeps 17 code processes with 1206 MiB for 15 minutes, because only their number is limited. When a process is closed early to make room, the shell, browser and MCP sessions its code opened are timed by nothing any more: with a limit of 5 seconds and one place, a shell was still open and usable after 50 seconds."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27: resting processes hold at most 512 MiB together, the one resting longest ends first, and they take no place of the running ones; what rests for 15 minutes ends, processes and sessions alike, by one rule in one place; a session outlives a change of process, and one with a running command does not rest. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The code processes of resting Contexts hold at most 512 MiB together and take no place from Contexts at work."
+acceptance = ["Beyond the limit the process that rested longest ends first.", "A process between two CodeRuns of one turn keeps its place and its names.", "Another Context gets the place of a resting process while that process lives on.", "After an early end the next code reads which names could not be saved."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A process and the sessions its code opened end by one rule once their Context has rested for 15 minutes."
+acceptance = ["A session is usable after its process ended early.", "A session whose process ended early closes in time, and its next use raises ResourceClosed.", "A session with a running command stays open past the limit."]
+
+[change.contract.autonomy]
+allowed = ["Add the memory limit as a setting of the residency configuration", "Update the documents that describe the reclaim of idle processes"]
+requires_confirmation = ["Dropping the 15 minutes for processes", "Any new notice to the Agent"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Give the pool places for processes at work and a memory limit for resting ones, read once when a process comes to rest."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Let the code lane time the rest of its Context with and without a process, and close the sessions the drivers list."

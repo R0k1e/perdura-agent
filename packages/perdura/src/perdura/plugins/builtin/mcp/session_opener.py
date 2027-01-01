@@ -21,6 +21,7 @@ from perdura.plugins.builtin.mcp.codex_app_server import (
     CodexAppServerSession,
     default_codex_executable_args,
 )
+from perdura.plugins.builtin.mcp.session_credentials import SessionCredentials
 from perdura.plugins.builtin.mcp.sessions import (
     ExternalToolCallResult,
     ExternalToolSession,
@@ -106,10 +107,12 @@ async def open_external_tool_session(
     *,
     host_cli_executor: HostCliExecutorPort | None = None,
     authorize: Callable[[], Awaitable[None]] | None = None,
+    credentials: SessionCredentials | None = None,
 ) -> AsyncIterator[ExternalToolSession]:
     """Open exactly one concrete session behind the shared MCP worker seam.
 
-    `authorize` guards the network traffic of a remote transport.
+    `authorize` guards the network traffic of a remote transport, and
+    `credentials` renews the token it sends.
     """
 
     stack = AsyncExitStack()
@@ -120,6 +123,7 @@ async def open_external_tool_session(
                     config,
                     host_cli_executor=host_cli_executor,
                     authorize=authorize,
+                    credentials=credentials,
                 )
             )
             session = await stack.enter_async_context(

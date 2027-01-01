@@ -18,10 +18,10 @@ vi.mock("@/app/useConnectionApi", async () => { const { createApiClient } = awai
 it.each([false, true])("converges local multi-query read failures into one notice with retained data=%s", async (retained) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const submission = { context_id: "healthy", source_context_id: null, source_run_id: null, result_id: "report", title: "Healthy report", primary_resource_id: null, resources: [{ resource_id: "report-resource", name: "report.md" }], work_item_id: "work", version: 1, committed_at: 1 };
+  const submission = { context_id: "healthy", source_context_id: null, source_inference_id: null, result_id: "report", title: "Healthy report", primary_resource_id: null, resources: [{ resource_id: "report-resource", name: "report.md" }], work_item_id: "work", version: 1, committed_at: 1 };
   if (retained) {
-    client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 1, items: [{ context_id: "healthy", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Healthy workspace", goal: "Read evidence", lifecycle: "open", revision: 1 }] });
-    client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 1, sources: [], pending_requests: [], alerts: [], failed_runs: [], submissions: [{ ...submission, title: "Latest attention report", unseen: true }] });
+    client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 1, items: [{ context_id: "healthy", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Healthy workspace", instructions: "Read evidence", lifecycle: "open", revision: 1 }] });
+    client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 1, sources: [], pending_requests: [], alerts: [], failed_inferences: [], submissions: [{ ...submission, title: "Latest attention report", unseen: true }] });
 
   }
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
@@ -49,23 +49,23 @@ it("lists a workspace waiting on a timer in the block its filter counts, with th
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const unnamed = "abcdef0123456789".repeat(4);
   const workspace = (title: string, extra: Partial<DashboardContextDirectoryItemViewOutput> = {}): DashboardContextDirectoryItemViewOutput => ({
-    context_id: title, title: `${title} desk`, goal: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
+    context_id: title, title: `${title} desk`, instructions: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
   });
-  const run = { context_id: "Timer", run_id: unnamed, name: unnamed, admitted_at: 20, phase: "waiting" as const };
+  const run = { context_id: "Timer", inference_id: unnamed, name: unnamed, admitted_at: 20, phase: "waiting" as const };
   const items = [
     workspace("Quiet"),
     workspace("Delivery"),
-    workspace("Timer", { latest_run: run, next_timer_fire_at: 300 }),
-    workspace("Active", { latest_run: { ...run, phase: "running" } }),
-    workspace("Failed", { latest_run: { ...run, phase: "failed" }, failed_run_count: 1 }),
+    workspace("Timer", { latest_inference: run, next_timer_fire_at: 300 }),
+    workspace("Active", { latest_inference: { ...run, phase: "running" } }),
+    workspace("Failed", { latest_inference: { ...run, phase: "failed" }, failed_inference_count: 1 }),
     workspace("Approval", { pending_request_count: 1 }),
   ];
-  const totals = { active_seconds: 10, step_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
+  const totals = { active_seconds: 10, code_run_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
   client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 20, items, home: [{
     context_id: "Timer", updated_at: 20, totals, working: false, work: null,
     triggers: [{ event_id: "timer", source_message_id: "registered", next_fire_at: 300, source: { kind: "timer", schedule: "every", seconds: 60, max_fires: 9 } }],
   }] });
-  client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 20, sources: items, pending_requests: [], alerts: [], failed_runs: [], submissions: [{
+  client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 20, sources: items, pending_requests: [], alerts: [], failed_inferences: [], submissions: [{
     context_id: "Delivery", result_id: "file-version", title: "Recent report", committed_at: 20, version: 1, unseen: true,
     resources: [{ resource_id: "file", name: "report.md" }],
   }] });
@@ -91,7 +91,7 @@ it("lists a workspace waiting on a timer in the block its filter counts, with th
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find(button => button.textContent?.startsWith(t("personal.receiptDirectory.states.all")))?.click());
     expect(container.textContent).not.toContain(unnamed);
     await act(async () => container.querySelector<HTMLButtonElement>("[data-home-block=next] li button")?.click());
-    expect(open).toHaveBeenCalledWith({ connectionId: "local", contextId: "Timer", runId: null }, "triggers");
+    expect(open).toHaveBeenCalledWith({ connectionId: "local", contextId: "Timer", inferenceId: null }, "triggers");
   } finally { await act(async () => root.unmount()); client.clear(); }
 });
 
@@ -101,30 +101,30 @@ it.each([[Locale.EN, "Telegram", "飞书"], [Locale.ZH_CN, "飞书", "Telegram"]
   setLocale(locale);
   const container = document.createElement("div"), root = createRoot(container);
   try {
-    await act(async () => root.render(<WorkspaceShellStoreProvider><FirstUseExamples target={{ connectionId: "local", contextId: "personal", runId: null }} /></WorkspaceShellStoreProvider>));
+    await act(async () => root.render(<WorkspaceShellStoreProvider><FirstUseExamples target={{ connectionId: "local", contextId: "personal", inferenceId: null }} /></WorkspaceShellStoreProvider>));
     const prompts = [...container.querySelectorAll(".chat-starter-prompt")].map(node => node.textContent ?? "");
     expect(prompts.filter(prompt => prompt.includes(named))).toHaveLength(1);
     expect(prompts.filter(prompt => prompt.includes(other))).toHaveLength(0);
   } finally { await act(async () => root.unmount()); setLocale(previousLocale); }
 });
 
-it("lists a workspace whose work failed as waiting for the person, counted as attention counts it, with its held timer not scheduled", async () => {
+it("lists a workspace whose work failed as waiting for the person, counted as attention counts it", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const failedRun = { context_id: "Recurring", run_id: "failed", name: "Tick", admitted_at: 30, phase: "failed" as const, failure_cause: "model_request_failed" as const };
+  const failedRun = { context_id: "Recurring", inference_id: "failed", name: "Tick", admitted_at: 30, phase: "failed" as const, failure_cause: "model_request_failed" as const };
   const workspace = (title: string, extra: Partial<DashboardContextDirectoryItemViewOutput> = {}): DashboardContextDirectoryItemViewOutput => ({
-    context_id: title, title: `${title} desk`, goal: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
+    context_id: title, title: `${title} desk`, instructions: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
   });
   const items = [
     workspace("Quiet"),
-    workspace("Recurring", { latest_run: failedRun, failed_run_count: 1, next_timer_fire_at: 300, firings_held_until: "retry" }),
+    workspace("Recurring", { latest_inference: failedRun, failed_inference_count: 1, next_timer_fire_at: 300 }),
   ];
-  const totals = { active_seconds: 10, step_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
+  const totals = { active_seconds: 10, code_run_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
   client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 40, items, home: [{
     context_id: "Recurring", updated_at: 30, totals, working: false, work: null,
     triggers: [{ event_id: "tick", source_message_id: "registered", next_fire_at: 300, source: { kind: "timer", schedule: "every", seconds: 45, max_fires: null } }],
   }] });
-  client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 40, sources: items, pending_requests: [], alerts: [], failed_runs: [failedRun], submissions: [] });
+  client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 40, sources: items, pending_requests: [], alerts: [], failed_inferences: [failedRun], submissions: [] });
   const container = document.createElement("div"), root = createRoot(container);
   const open = vi.fn();
   try {
@@ -132,13 +132,11 @@ it("lists a workspace whose work failed as waiting for the person, counted as at
     await vi.waitFor(() => expect(container.querySelector("[data-home-block=waiting]")?.textContent).toContain("Recurring desk"), untilObserved);
     const waiting = container.querySelector("[data-home-block=waiting]");
     expect(waiting?.querySelector(".status-dot")?.classList.contains("is-danger")).toBe(true);
-    expect(waiting?.textContent).toContain(t("personal.agentLine.firingsHeldRetry"));
     expect(container.querySelector("[data-home-block=idle]")?.textContent).not.toContain("Recurring desk");
-    expect(container.querySelector("[data-home-block=next]")).toBeNull();
     const chip = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.startsWith(t("personal.receiptDirectory.states.waitingOnYou")));
     expect(chip?.textContent).toBe(`${t("personal.receiptDirectory.states.waitingOnYou")} 1`);
     await act(async () => waiting?.querySelector<HTMLButtonElement>("li button")?.click());
-    expect(open).toHaveBeenCalledWith({ connectionId: "local", contextId: "Recurring", runId: null }, "progress");
+    expect(open).toHaveBeenCalledWith({ connectionId: "local", contextId: "Recurring", inferenceId: null }, "progress");
   } finally { await act(async () => root.unmount()); client.clear(); }
 });
 
@@ -148,14 +146,14 @@ it.each([Locale.EN, Locale.ZH_CN])("lists a paused workspace as paused in %s, no
   setLocale(locale);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const workspace = (title: string, extra: Partial<DashboardContextDirectoryItemViewOutput> = {}): DashboardContextDirectoryItemViewOutput => ({
-    context_id: title, title: `${title} desk`, goal: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
+    context_id: title, title: `${title} desk`, instructions: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
   });
   const items = [
     workspace("Quiet"),
-    workspace("Held", { paused: true, latest_run: { context_id: "Held", run_id: "parked", name: "Watch", admitted_at: 30, phase: "waiting" as const } }),
+    workspace("Held", { paused: true, latest_inference: { context_id: "Held", inference_id: "parked", name: "Watch", admitted_at: 30, phase: "waiting" as const } }),
   ];
   client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 40, items, home: [] });
-  client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 40, sources: items, pending_requests: [], alerts: [], failed_runs: [], submissions: [] });
+  client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 40, sources: items, pending_requests: [], alerts: [], failed_inferences: [], submissions: [] });
   const container = document.createElement("div"), root = createRoot(container);
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><PersonalHomeRoute onNavigate={vi.fn()} /></WorkspaceShellStoreProvider></QueryClientProvider>));
@@ -174,15 +172,15 @@ it("reads a Chinese interval schedule naturally under Next", async () => {
   setLocale(Locale.ZH_CN);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const items: DashboardContextDirectoryItemViewOutput[] = [{
-    context_id: "Ticker", title: "定时器", goal: "每 45 秒提醒", revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false,
-    latest_run: { context_id: "Ticker", run_id: "tick", name: "Tick", admitted_at: 20, phase: "waiting" }, next_timer_fire_at: 300,
+    context_id: "Ticker", title: "定时器", instructions: "每 45 秒提醒", revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false,
+    latest_inference: { context_id: "Ticker", inference_id: "tick", name: "Tick", admitted_at: 20, phase: "waiting" }, next_timer_fire_at: 300,
   }];
-  const totals = { active_seconds: 1, step_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
+  const totals = { active_seconds: 1, code_run_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
   client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 20, items, home: [{
     context_id: "Ticker", updated_at: 20, totals, working: false, work: null,
     triggers: [{ event_id: "tick", source_message_id: "registered", next_fire_at: 300, source: { kind: "timer", schedule: "every", seconds: 45, max_fires: null } }],
   }] });
-  client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 20, sources: items, pending_requests: [], alerts: [], failed_runs: [], submissions: [] });
+  client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 20, sources: items, pending_requests: [], alerts: [], failed_inferences: [], submissions: [] });
   const container = document.createElement("div"), root = createRoot(container);
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><PersonalHomeRoute onNavigate={vi.fn()} /></WorkspaceShellStoreProvider></QueryClientProvider>));

@@ -1,0 +1,564 @@
+"""Post a Message: its row, its sends, and what its arrival changes.
+
+A Message is written once, in the transaction that decides it may be posted.
+The same transaction requests its sends to external recipients, records it as
+an input when it asks this Context to act, gives that input to code that
+awaits it, ends the waits it answers and appends it to the model context.
+"""
+
+from __future__ import annotations
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.channel import OperationCommunicationOrigin
+from perdura.abi.plugin.endpoint import (
+    DASHBOARD_PLATFORM,
+    EndpointKind,
+    ImportedSpeakerRole,
+    context_endpoint_id,
+    imported_speaker_endpoint_id,
+)
+from perdura.kernel.communication.channel_commands import AddChannelMember
+from perdura.kernel.communication.channel_records import CommunicationTransitionError
+from perdura.kernel.communication.channel_rows import (
+    add_member,
+    channel_members,
+    channel_row,
+    endpoint_row,
+    is_member,
+    message_row,
+    register_endpoint,
+    state_communication,
+)
+from perdura.kernel.communication.endpoint_commands import RegisterEndpoint
+from perdura.kernel.communication.history_import_commands import (
+    IMPORT_CHANNEL_HISTORY,
+    IMPORTED_SPEAKER_NAMES,
+    ImportChannelHistory,
+    imported_author,
+)
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    DirectDeliveryTarget,
+    PostCommunicationMessage,
+    arrived_post,
+    post_content,
+)
+from perdura.kernel.communication.messages import (
+    DeliveryTargetKind,
+    EmailDeliveryTarget,
+    HostControlDeliveryBinding,
+    ImDeliveryTarget,
+    MessagePosted,
+    PreparedAccountDeliveryBinding,
+)
+from perdura.kernel.communication.models import (
+    CommunicationEndpoint,
+    ContextEndpointDescriptor,
+    ImEndpointDescriptor,
+    ImportedEndpointDescriptor,
+    InteractionRequestContent,
+    InteractionResponseContent,
+    MessageAddressing,
+    PostedCommunicationMessage,
+)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.events.subscription_reads import sound_subscription
+from perdura.kernel.context.message_entry import message_reference
+from perdura.kernel.context.message_migrations import context_message_version
+from perdura.kernel.context.rows import (
+    MESSAGE,
+    RESOURCE,
+    WORK_ITEM,
+    ContextTransaction,
+)
+from perdura.kernel.context.section_rows import append_to_tail
+from perdura.kernel.context.work.records import WorkWaitKind
+from perdura.kernel.delivery.models import OutboundDelivery
+from perdura.kernel.delivery.requests import send_request
+from perdura.kernel.inbox.claims import receive_input
+from perdura.kernel.inbox.request_source import RequestSource, RequestSourceKind
+from perdura.kernel.messaging.row_commands import (
+    RowCommand,
+    command_content,
+    row_command,
+)
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.resource.errors import ResourceNotRegistered
+from perdura.kernel.resource.models import ResourceScope
+from perdura.kernel.syscall.messages import SYSCALL_REQUESTED, SyscallRequested
+from perdura.primitive.identities import CommandName, EndpointId, MessageId
+
+
+def response_to(
+    rows: RowReader, request_message_id: MessageId
+) -> PostedCommunicationMessage | None:
+    """The one interaction response to a card, None while it is open."""
+
+    for reply in rows.where(MESSAGE, "reply_to", str(request_message_id)):
+        if isinstance(reply.content, InteractionResponseContent):
+            return reply
+    return None
+
+
+def write_post(
+    tx: ContextTransaction,
+    data: PostCommunicationMessage,
+    *,
+    sends: bool = True,
+    caused_by: MessageId | None = None,
+) -> None:
+    """Post one Message, and do in this transaction what its arrival causes.
+
+    A delegated task is posted without sends: only the Agent it is for reads it.
+    """
+
+    message = data.message
+    members = channel_members(tx, message.channel_id)
+    if data.expected_members is not None and data.expected_members != tuple(
+        sorted(member.endpoint_id for member in members)
+    ):
+        raise ValueError("Prepared Channel membership changed before message commit")
+    _write_message(tx, message, members, caused_by=caused_by)
+    for attachment in message.attachments:
+        if tx.get(RESOURCE, str(attachment.resource_id)) is None:
+            raise ResourceNotRegistered(
+                resource_id=attachment.resource_id,
+                scope=ResourceScope.CONTEXT.value,
+                location="validate_registered_context_resources",
+                context=(
+                    f"sender_endpoint_id={message.sender_endpoint_id!r} resource_ids="
+                    f"{tuple(item.resource_id for item in message.attachments)!r}"
+                ),
+            )
+    if sends:
+        _request_sends(tx, data, members)
+
+
+def _write_message(
+    tx: ContextTransaction,
+    message: PostedCommunicationMessage,
+    members: tuple[CommunicationEndpoint, ...],
+    *,
+    caused_by: MessageId | None = None,
+) -> None:
+    _require_postable(tx, message, members)
+    tx.put(message)
+    position = tx.fact(
+        message.message_id,
+        MESSAGE_POSTED,
+        MessagePosted(channel_id=message.channel_id),
+        at=message.occurred_at,
+        source=EndpointMessageSource(
+            kind=MessageSourceKind.ENDPOINT, endpoint_id=message.sender_endpoint_id
+        ),
+        caused_by=caused_by,
+        reply_to=message.reply_to,
+    )
+    own = context_endpoint_id(tx.context.context_id)
+    if (
+        not isinstance(message.content, InteractionRequestContent)
+        and message.addressing is MessageAddressing.DIRECTED
+        and message.sender_endpoint_id != own
+        and any(member.endpoint_id == own for member in members)
+    ):
+        receive_input(
+            tx,
+            tx.facts[-1],
+            position=position,
+            schema_version=context_message_version(MESSAGE_POSTED),
+            goes_on_from=RequestSource(
+                kind=RequestSourceKind.MESSAGE, key=str(message.message_id)
+            ),
+            channel_id=message.channel_id,
+        )
+    record_arrival(tx, message)
+
+
+def record_arrival(tx: ContextTransaction, posted: PostedCommunicationMessage) -> None:
+    """End the Work waits a Message answers, and show it to the model."""
+
+    if posted.reply_to is not None and posted.sender_endpoint_id != context_endpoint_id(
+        tx.context.context_id
+    ):
+        for item in tx.where(WORK_ITEM, *WORK_ITEM.unfinished):
+            wait = item.waiting_for
+            if (
+                wait is not None
+                and wait.kind is WorkWaitKind.MESSAGE
+                and wait.target_id == posted.reply_to
+            ):
+                tx.put(item.model_copy(update={"waiting_for": None}))
+    append_to_tail(tx, message_reference(tx.context, posted))
+
+
+def _require_postable(
+    tx: ContextTransaction,
+    message: PostedCommunicationMessage,
+    members: tuple[CommunicationEndpoint, ...],
+) -> None:
+    content = message.content
+    if tx.get(MESSAGE, str(message.message_id)) is not None:
+        raise CommunicationTransitionError(
+            "reduce_communication: duplicate Message identity; "
+            f"message_id={message.message_id!r}"
+        )
+    if not channel_row(tx, message.channel_id).is_open:
+        raise CommunicationTransitionError(
+            "reduce_communication: posting requires open channel; "
+            f"channel_id={message.channel_id!r}"
+        )
+    if not is_member(tx, message.channel_id, message.sender_endpoint_id):
+        raise CommunicationTransitionError(
+            "reduce_communication: sender membership required; "
+            f"channel_id={message.channel_id!r} "
+            f"sender_endpoint_id={message.sender_endpoint_id!r}"
+        )
+    parent = None if message.reply_to is None else message_row(tx, message.reply_to)
+    if parent is not None and parent.channel_id != message.channel_id:
+        raise CommunicationTransitionError(
+            "reduce_communication: reply parent must belong to same channel; "
+            f"parent_channel_id={parent.channel_id!r} "
+            f"channel_id={message.channel_id!r}"
+        )
+    if isinstance(content, InteractionResponseContent):
+        _require_answers(tx, message, content, parent)
+    if isinstance(content, InteractionRequestContent):
+        if message.sender_endpoint_id != context_endpoint_id(content.context_id):
+            raise CommunicationTransitionError(
+                "reduce_communication: interaction request requires its owning Context "
+                "Endpoint; "
+                f"sender_endpoint_id={message.sender_endpoint_id!r} "
+                f"context_id={content.context_id!r}"
+            )
+        if not any(
+            isinstance(descriptor := member.descriptor, ImEndpointDescriptor)
+            and descriptor.owner_context_id == content.context_id
+            for member in members
+        ):
+            raise CommunicationTransitionError(
+                "Interaction request requires a human IM member owned by its Context"
+            )
+
+
+def _require_answers(
+    tx: ContextTransaction,
+    message: PostedCommunicationMessage,
+    content: InteractionResponseContent,
+    card: PostedCommunicationMessage | None,
+) -> None:
+    if card is None or not isinstance(card.content, InteractionRequestContent):
+        raise CommunicationTransitionError(
+            "reduce_communication: interaction response reply parent must be "
+            f"an interaction request; reply_to={message.reply_to!r}"
+        )
+    if response_to(tx, card.message_id) is not None:
+        raise CommunicationTransitionError(
+            "reduce_communication: interaction request already resolved; "
+            f"reply_to={card.message_id!r}"
+        )
+    if content.response.intent is not card.content.request.intent:
+        raise CommunicationTransitionError(
+            "reduce_communication: interaction response intent mismatch; "
+            f"request_intent={card.content.request.intent.value!r} "
+            f"response_intent={content.response.intent.value!r}"
+        )
+    sender = endpoint_row(tx, message.sender_endpoint_id).endpoint.descriptor
+    if (
+        not isinstance(sender, ImEndpointDescriptor)
+        or sender.owner_context_id != card.content.context_id
+    ):
+        raise CommunicationTransitionError(
+            "reduce_communication: interaction response requires an authorized "
+            "IM Endpoint owned by the request Context; "
+            f"sender_endpoint_id={message.sender_endpoint_id!r} "
+            f"context_id={card.content.context_id!r}"
+        )
+
+
+def require_post_source(tx: ContextTransaction, data: PostCommunicationMessage) -> None:
+    """Refuse a Message whose stated author cannot post it now.
+
+    An authoring Step, or an Operation of one, no longer exists in a Context:
+    the conversion ended them, so a Message that names one of this Context is
+    refused.
+    """
+
+    context = tx.context
+    if (
+        context.lifecycle is not ContextLifecycle.OPEN
+        or context.opened_message_id is None
+    ):
+        raise ContextCommandRefused("Context does not admit new communication")
+    sender = endpoint_row(tx, data.message.sender_endpoint_id).endpoint.descriptor
+    origin, content = data.message.origin, data.message.content
+    if origin is not None:
+        if (
+            not isinstance(sender, ContextEndpointDescriptor)
+            or sender.context_id != origin.context_id
+        ):
+            raise ContextCommandRefused(
+                "Communication provenance must match its actual registered sending Context"
+            )
+        held = isinstance(origin, OperationCommunicationOrigin)
+        if origin.context_id == context.context_id:
+            raise ContextCommandRefused(
+                "Permission request has no exact live originating operation"
+                if held
+                else "Communication requires its exact active originating Step"
+            )
+        if held:
+            raise ContextCommandRefused(
+                "Operation permission requests belong to their actual Context"
+            )
+    if not isinstance(content, InteractionRequestContent):
+        return
+    if content.run_id is not None:
+        raise ContextCommandRefused(
+            "Interaction request requires an available Run in its owning Context"
+        )
+    # A card is sent by the Context it belongs to, with no execution behind it.
+    own = (
+        origin is None
+        and content.context_id == context.context_id
+        and isinstance(sender, ContextEndpointDescriptor)
+        and sender.context_id == context.context_id
+    )
+    if content.subscription_id is not None:
+        subscription = sound_subscription(tx, content.subscription_id)
+        if not own or subscription is None or subscription.cancelled:
+            raise ContextCommandRefused(
+                "A subscription's approval requires its active subscription"
+            )
+    elif not own:
+        raise ContextCommandRefused("A CodeRun's card is sent by its own Context")
+
+
+def _request_sends(
+    tx: ContextTransaction,
+    data: PostCommunicationMessage,
+    members: tuple[CommunicationEndpoint, ...],
+) -> None:
+    """Request every send of this Message in the commit that posts it."""
+
+    if data.message.code_run_id is not None:
+        _require_checked_accounts(data, members)
+    targets = (
+        _direct_targets(tx, data, members)
+        if data.delivery_targets
+        else tuple(
+            target
+            for member in members
+            if member.endpoint_id != data.message.sender_endpoint_id
+            and (target := _im_target(member)) is not None
+        )
+    )
+    if len({target.endpoint_id for target in targets}) != len(targets):
+        raise ValueError(
+            "A Message goes to each recipient once; "
+            f"message_id={data.message.message_id!r} send_count={len(targets)}"
+        )
+    for target in targets:
+        if _reads_the_message_itself(target):
+            continue
+        send = send_request(
+            tx.context.context_id,
+            data.message.message_id,
+            OutboundDelivery(
+                endpoint_id=target.endpoint_id,
+                provider_target=target.provider_target,
+                activation=data.greets_for,
+            ),
+            at=data.message.occurred_at,
+        )
+        state_communication(
+            tx,
+            send.request_message_id,
+            SYSCALL_REQUESTED,
+            SyscallRequested.of(send),
+            at=send.requested_at,
+            caused_by=data.message.message_id,
+        )
+        tx.put(send)
+
+
+def _reads_the_message_itself(target: DirectDeliveryTarget) -> bool:
+    """A Dashboard shows the stored Message, so nothing is sent to it."""
+
+    return (
+        isinstance(target.provider_target, ImDeliveryTarget)
+        and target.provider_target.provider == DASHBOARD_PLATFORM
+    )
+
+
+def _direct_targets(
+    tx: ContextTransaction,
+    data: PostCommunicationMessage,
+    members: tuple[CommunicationEndpoint, ...],
+) -> tuple[DirectDeliveryTarget, ...]:
+    joined = {member.endpoint_id for member in members}
+
+    def require(endpoint_id: EndpointId, named: str) -> None:
+        endpoint_row(tx, endpoint_id)
+        if endpoint_id not in joined:
+            raise ValueError(
+                f"plan_provider_deliveries: {named} must belong to the target "
+                f"Channel; channel_id={data.message.channel_id!r} endpoint_id={endpoint_id!r}"
+            )
+
+    for target in data.delivery_targets:
+        require(target.endpoint_id, "delivery endpoint")
+        envelope = target.provider_target
+        if isinstance(envelope, EmailDeliveryTarget):
+            for endpoint_id in (
+                *envelope.to_endpoint_ids,
+                *envelope.cc_endpoint_ids,
+                *envelope.bcc_endpoint_ids,
+                *envelope.reply_to_endpoint_ids,
+            ):
+                require(endpoint_id, "direct target endpoint")
+    return data.delivery_targets
+
+
+def _im_target(member: CommunicationEndpoint) -> DirectDeliveryTarget | None:
+    descriptor = member.descriptor
+    if not isinstance(descriptor, ImEndpointDescriptor) or (
+        descriptor.setup_person and descriptor.session is None
+    ):
+        return None
+    return DirectDeliveryTarget(
+        endpoint_id=member.endpoint_id,
+        provider_target=ImDeliveryTarget(
+            kind=DeliveryTargetKind.IM,
+            binding=HostControlDeliveryBinding(),
+            provider=descriptor.platform,
+            chat_id=descriptor.session or descriptor.connection,
+            profile_id=descriptor.profile_id,
+            profile_owner=descriptor.profile_owner,
+        ),
+    )
+
+
+def _require_checked_accounts(
+    data: PostCommunicationMessage, members: tuple[CommunicationEndpoint, ...]
+) -> None:
+    """Refuse code's post to an external chat whose account nobody checked.
+
+    The Host itself posts on a Channel without naming an account; code never
+    does, so a missing target means the caller skipped the permission check.
+    """
+
+    checked = {
+        target.endpoint_id
+        for target in data.delivery_targets
+        if isinstance(target.provider_target, ImDeliveryTarget)
+        and isinstance(target.provider_target.binding, PreparedAccountDeliveryBinding)
+    }
+    if any(
+        member.endpoint_id != data.message.sender_endpoint_id
+        and member.endpoint_id not in checked
+        and isinstance(member.descriptor, ImEndpointDescriptor)
+        and member.descriptor.platform != DASHBOARD_PLATFORM
+        for member in members
+    ):
+        raise PermissionError(
+            "A CodeRun's message to an external chat requires its checked account"
+        )
+
+
+def post_message(tx: ContextTransaction, data: PostCommunicationMessage) -> None:
+    require_post_source(tx, data)
+    write_post(tx, data)
+
+
+def import_channel_history(tx: ContextTransaction, data: ImportChannelHistory) -> None:
+    """Add a transcript from outside: its two speakers, and what each said.
+
+    An imported Message asks nobody to act, so it is no input and goes out to
+    nobody.
+    """
+
+    channel_row(tx, data.channel_id)
+    speakers = {
+        role: imported_speaker_endpoint_id(data.source, data.conversation, role)
+        for role in (ImportedSpeakerRole.USER, ImportedSpeakerRole.ASSISTANT)
+    }
+    fact_ids = iter(data.fact_message_ids)
+    for role, endpoint_id in speakers.items():
+        register_endpoint(
+            tx,
+            RegisterEndpoint(
+                endpoint=CommunicationEndpoint(
+                    endpoint_id=endpoint_id,
+                    descriptor=ImportedEndpointDescriptor(
+                        kind=EndpointKind.IMPORTED,
+                        source=data.source,
+                        conversation=data.conversation,
+                        role=role,
+                        name=IMPORTED_SPEAKER_NAMES[role],
+                    ),
+                ),
+                message_id=next(fact_ids),
+                occurred_at=data.occurred_at,
+            ),
+        )
+    for endpoint_id in speakers.values():
+        add_member(
+            tx,
+            AddChannelMember(
+                channel_id=data.channel_id,
+                endpoint_id=endpoint_id,
+                message_id=next(fact_ids),
+                occurred_at=data.occurred_at,
+            ),
+        )
+    members = channel_members(tx, data.channel_id)
+    for item, message_id in zip(data.messages, fact_ids, strict=True):
+        _write_message(
+            tx,
+            arrived_post(
+                message_id,
+                channel_id=data.channel_id,
+                sender=speakers[item.role],
+                says=item.content,
+                at=data.occurred_at,
+                unreached_author=imported_author(item.role, data.conversation),
+                addressing=MessageAddressing.AMBIENT,
+            ).message,
+            members,
+        )
+
+
+def _posted_content(data: PostCommunicationMessage) -> object:
+    content = post_content(data)
+    return {
+        name: item
+        for name, item in content.items()
+        if name not in {"message_id", "occurred_at"}
+    }
+
+
+def _imported_content(data: ImportChannelHistory) -> object:
+    content = command_content(data)
+    if not isinstance(content, dict):
+        raise TypeError("A Command's content is an object")
+    return {name: item for name, item in content.items() if name != "fact_message_ids"}
+
+
+MESSAGE_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
+    POST_MESSAGE: row_command(PostCommunicationMessage, post_message, _posted_content),
+    IMPORT_CHANNEL_HISTORY: row_command(
+        ImportChannelHistory, import_channel_history, _imported_content
+    ),
+}
+
+
+__all__ = [
+    "MESSAGE_COMMANDS",
+    "post_message",
+    "record_arrival",
+    "require_post_source",
+    "response_to",
+    "write_post",
+]

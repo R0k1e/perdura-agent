@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
-from typing import Protocol, Self
+from functools import partial
+from typing import NamedTuple, Protocol, Self
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -18,6 +19,7 @@ from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
     ContextPermissionObject,
     PermissionConfiguration,
+    PermissionDecider,
     PermissionObject,
     PluginBindingPermissionObject,
 )
@@ -28,6 +30,7 @@ from perdura.app.application_boundary import (
     BoundaryProblem,
     IdempotencyConflictBoundaryError,
     MutationCallContext,
+    ValidationBoundaryError,
     authorize_operator_call,
     boundary_result,
     boundary_result_passthrough,
@@ -38,15 +41,25 @@ from perdura.app.config.scoped_settings_document import (
     build_context_settings_document,
     context_settings_intent,
 )
-from perdura.app.context_permission_rules import materialize_permission_rules
-from perdura.app.execution.sandbox_capability import (
-    resolve_execution_policy_patch,
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_permission_rules import (
+    materialize_permission_rules,
+    rule_without_effect,
 )
+from perdura.app.context_row_reads import OperatorRowReads
+from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import (
     InstanceSettingsRuntime,
     SettingsConfig,
     SettingsUseCases,
 )
+from perdura.app.task_permissions import (
+    TaskPermissionRevocation,
+    TaskPermissionsListing,
+    read_task_permissions,
+    revoke_context_task_permission,
+)
+from perdura.app.unavailable_contexts import unavailable_context
 from perdura.contracts.config.sections.secrets import SecretLocatorView
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
@@ -62,14 +75,19 @@ from perdura.contracts.dashboard.scopes import (
     ConfigValueSource,
     DashboardScopedSettingsDocumentView,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.permissions import rule_applies_to_context
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.permissions import (
+    rule_applies_to_context,
+)
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.context.rows import CHANNEL, addressed_inference
 from perdura.kernel.context.security_commands import (
     ChangeContextPermissions,
     ChangeContextResourceGrants,
@@ -80,18 +98,18 @@ from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_intent_digest,
     derive_message_id,
-    derive_secret_binding_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -99,11 +117,12 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.primitive.identities import (
+    ChannelId,
     CommandId,
     CommandName,
     ContextId,
+    InferenceAddress,
     MessageId,
-    RunId,
     RuntimeComponentId,
     SecretName,
 )
@@ -111,14 +130,56 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from returns.result import Failure, Result
 
 
-class ContextSettingsRuntime(InstanceSettingsRuntime, Protocol):
+class _PermissionsAsked(NamedTuple):
+    now: ContextNow
+    goal_epoch: int
+
+
+def _permissions_asked(
+    rows: ContextRows, *, inference_id: InferenceAddress | None
+) -> _PermissionsAsked:
+    """The Context, and the goal whose rules hold: its own or an Inference's."""
+
+    now = context_now(rows)
+    admission = (
+        None if inference_id is None else addressed_inference(rows, inference_id)
+    )
+    return _PermissionsAsked(
+        now=now,
+        goal_epoch=now.record.permission_goal_epoch
+        if admission is None
+        else admission.permission_goal_epoch,
+    )
+
+
+class _KnownObjects(NamedTuple):
+    now: ContextNow
+    open_channels: tuple[ChannelId, ...]
+
+
+def _known_objects(rows: ContextRows) -> _KnownObjects:
+    return _KnownObjects(
+        now=context_now(rows),
+        open_channels=tuple(
+            channel.definition.channel_id
+            for channel in rows.all(CHANNEL)
+            if channel.is_open
+        ),
+    )
+
+
+class ContextSettingsRuntime(InstanceSettingsRuntime, OperatorRowReads, Protocol):
     async def pending_requests(
-        self, call: BoundaryCallContext, state: ContextState
+        self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]: ...
 
     async def snapshot_directory(
         self, call_context: BoundaryCallContext
     ) -> ContextDirectory: ...
+
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None: ...
 
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
@@ -131,20 +192,20 @@ class ContextSettingsRuntime(InstanceSettingsRuntime, Protocol):
         context_id: ContextId,
         command_id: CommandId,
     ) -> CommandCommitReceipt | None: ...
-    async def snapshot(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
 
     async def read_configuration(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
     async def read_configuration_held(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
-    async def lineage_for_held(self, state: ContextState) -> ContextLineage: ...
+    async def lineage_for_held(self, state: ContextNow) -> ContextLineage: ...
 
 
 class ContextSettingsApplicationService(Protocol):
@@ -156,7 +217,7 @@ class ContextSettingsApplicationService(Protocol):
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]: ...
     async def patch(
         self,
@@ -184,7 +245,7 @@ class ContextSettingsApplicationService(Protocol):
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextPermissionsView, BoundaryError]: ...
     async def patch_permissions(
         self,
@@ -192,6 +253,15 @@ class ContextSettingsApplicationService(Protocol):
         context_id: ContextId,
         request: ContextPermissionsPatchRequest,
     ) -> Result[DashboardContextPermissionsView, BoundaryError]: ...
+    async def list_task_permissions(
+        self, call: BoundaryCallContext
+    ) -> Result[TaskPermissionsListing, BoundaryError]: ...
+    async def revoke_task_permission(
+        self,
+        call: MutationCallContext,
+        context_id: ContextId,
+        entry: AlwaysAllowEntry,
+    ) -> Result[TaskPermissionRevocation, BoundaryError]: ...
 
 
 class ContextSettingsUseCases:
@@ -210,16 +280,16 @@ class ContextSettingsUseCases:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]:
         async def operation() -> DashboardScopedSettingsDocumentView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                state = await self._runtime.now(call, context_id)
                 configuration = await self._runtime.read_configuration_held(
-                    state, run_id
+                    state, inference_id
                 )
                 lineage = await self._runtime.lineage_for_held(state)
-                read_only = run_id is not None or any(
+                read_only = inference_id is not None or any(
                     node.lifecycle is not ContextLifecycle.OPEN
                     for node in lineage.nodes
                 )
@@ -246,7 +316,7 @@ class ContextSettingsUseCases:
             return build_context_settings_document(
                 configuration=configuration,
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
                 read_only=read_only,
                 provider_options_catalog=self._config.provider_options_catalog(),
                 instance_model_ids=tuple(
@@ -276,21 +346,6 @@ class ContextSettingsUseCases:
         ]:
             authorize_operator_call(call.call)
             values, fields = context_settings_intent(request.patch)
-            policy = resolve_execution_policy_patch(
-                request.patch.execution, capabilities=call.call.capabilities
-            )
-            if policy is not None:
-                changes = values.model_dump(mode="python")
-                selected = set(fields)
-                for field in policy.stated:
-                    if field.value not in ExecutionSettings.model_fields:
-                        raise ValueError("Policy contains a non-setting declaration")
-                    changes[field.value] = getattr(policy, field.value)
-                    selected.add(field.value)
-                values, fields = (
-                    ExecutionSettings.model_validate(changes),
-                    tuple(sorted(selected)),
-                )
             if values.default_model_id is not None and values.default_model_id not in {
                 str(item.model_id) for item in self._runtime.state.settings.models
             }:
@@ -301,7 +356,7 @@ class ContextSettingsUseCases:
                 call.idempotency_key, CHANGE_CONTEXT_SETTINGS
             )
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.now(call.call, context_id)
                 receipt = await self._runtime.read_command_receipt(
                     call.call, context_id, command_id
                 )
@@ -343,8 +398,9 @@ class ContextSettingsUseCases:
                 raise ValueError("Secret binding requires a non-empty name")
             command_name = CommandName("context.change_secret")
             command_id = derive_ingress_command_id(call.idempotency_key, command_name)
-            async with self._runtime.hold():
-                state = await self._runtime.snapshot(call.call, context_id)
+
+            async def attempt(values: SecretValues) -> None:
+                state = await self._runtime.now(call.call, context_id)
                 receipt = await self._runtime.read_command_receipt(
                     call.call, context_id, command_id
                 )
@@ -352,37 +408,19 @@ class ContextSettingsUseCases:
                     await self._runtime.require_context_access_held(context_id)
                     if state.record.revision != request.expected_revision:
                         raise ContextCommandRefused("Context secret revision is stale")
-                prepared = ()
                 binding = None
                 if request.decision is SecretLocalDecision.BIND:
                     if request.value is None:
                         raise ValueError("Secret bind is missing its value")
-                    prepared = await self._settings.prepare_context_secret_batch(
-                        context_id=context_id,
-                        command_id=command_id,
-                        fields=(
-                            (str(canonical_name), request.value.get_secret_value()),
-                        ),
-                        binding_identities=(
-                            (
-                                canonical_name,
-                                next(
-                                    (
-                                        item.binding_identity
-                                        for item in state.record.declarations.secret_bindings
-                                        if item.name == canonical_name
-                                    ),
-                                    derive_secret_binding_id(
-                                        command_id, canonical_name
-                                    ),
-                                ),
-                            ),
-                        ),
+                    (prepared,) = values.bind_context(
+                        state.record,
+                        command_id,
+                        (str(canonical_name), request.value.get_secret_value()),
                     )
                     binding = InstanceSecretBinding(
                         name=canonical_name,
-                        revision=prepared[0].revision,
-                        binding_identity=prepared[0].binding_identity,
+                        revision=prepared.revision,
+                        binding_identity=prepared.binding_identity,
                     )
                 await self._runtime.submit(
                     call,
@@ -402,7 +440,12 @@ class ContextSettingsUseCases:
                         ),
                     ),
                 )
-                await self._settings.finalize_secret_batch(prepared)
+                if binding is not None:
+                    values.committed_context(
+                        (await self._runtime.now(call.call, context_id)).record
+                    )
+
+            await self._settings.write_context_secrets(self._runtime.hold, attempt)
             return await self.read(call.call, context_id)
 
         return await boundary_result_passthrough(operation)
@@ -414,7 +457,7 @@ class ContextSettingsUseCases:
     ) -> Result[DashboardContextResourceGrantsView, BoundaryError]:
         async def operation() -> DashboardContextResourceGrantsView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                state = await self._runtime.now(call, context_id)
                 lineage = await self._runtime.lineage_for_held(state)
                 return DashboardContextResourceGrantsView(
                     context_id=state.record.context_id,
@@ -440,7 +483,7 @@ class ContextSettingsUseCases:
             command_name = CommandName("context.change_resource_grants")
             command_id = derive_ingress_command_id(call.idempotency_key, command_name)
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.now(call.call, context_id)
                 await self._runtime.submit(
                     call,
                     context_id,
@@ -465,28 +508,27 @@ class ContextSettingsUseCases:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> Result[DashboardContextPermissionsView, BoundaryError]:
         async def operation() -> DashboardContextPermissionsView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                state, goal_epoch = await self._runtime.read(
+                    call,
+                    context_id,
+                    partial(_permissions_asked, inference_id=inference_id),
+                )
                 configuration = await self._runtime.read_configuration_held(
-                    state, run_id
+                    state, inference_id
                 )
                 lineage = await self._runtime.lineage_for_held(state)
-                goal_epoch = (
-                    state.record.permission_goal_epoch
-                    if run_id is None
-                    else state.run(run_id).permission_goal_epoch
-                )
-                read_only = run_id is not None or any(
+                read_only = inference_id is not None or any(
                     node.lifecycle is not ContextLifecycle.OPEN
                     for node in lineage.nodes
                 )
             leaf = configuration.permission_scopes[-1]
             return DashboardContextPermissionsView(
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
                 revision=leaf.origin.revision,
                 read_only=read_only,
                 lineage=configuration.lineage,
@@ -515,8 +557,9 @@ class ContextSettingsUseCases:
     ) -> Result[DashboardPermissionObjectCatalogView, BoundaryError]:
         async def operation() -> DashboardPermissionObjectCatalogView:
             authorize_operator_call(call)
-            state = await self._runtime.snapshot(call, context_id)
-            pending = await self._runtime.pending_requests(call, state)
+            known = await self._runtime.read(call, context_id, _known_objects)
+            state = known.now
+            pending = await self._runtime.pending_requests(call, context_id)
             objects: list[PermissionObject] = [
                 AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID)
             ]
@@ -533,34 +576,35 @@ class ContextSettingsUseCases:
                         for permission in content.request.permissions
                         for requirement in permission.requirements
                     )
+            unavailable: list[PublicUnavailableContext] = []
             directory = await self._runtime.snapshot_directory(call)
             for entry in directory.entries:
                 if entry.phase is not ContextProvisioningPhase.READY:
                     continue
                 target_id = entry.intent.context_id
-                target = (
-                    state
-                    if target_id == context_id
-                    else await self._runtime.snapshot(call, target_id)
-                )
                 objects.append(
                     ContextPermissionObject(
                         instance_id=LOCAL_INSTANCE_ID, context_id=target_id
                     )
                 )
+                try:
+                    target, resolved = (
+                        (known, configuration)
+                        if target_id == context_id
+                        else await self._target(call, target_id)
+                    )
+                except ContextRuntimeUnavailableError as error:
+                    unavailable.append(
+                        await unavailable_context(self._runtime, call, entry, error)
+                    )
+                    continue
                 objects.extend(
                     ChannelPermissionObject(
                         instance_id=LOCAL_INSTANCE_ID,
                         context_id=target_id,
-                        channel_id=channel.definition.channel_id,
+                        channel_id=channel_id,
                     )
-                    for channel in target.communication.channels
-                    if channel.is_open
-                )
-                resolved = (
-                    configuration
-                    if target_id == context_id
-                    else await self._runtime.read_configuration(target)
+                    for channel_id in target.open_channels
                 )
                 objects.extend(
                     PluginBindingPermissionObject(
@@ -571,14 +615,25 @@ class ContextSettingsUseCases:
                     for plugin in resolved.plugins
                     if plugin.binding is not None
                 )
-            unique = {object.model_dump_json(): object for object in objects}
+            unique = {
+                object.model_dump_json(): object
+                for object in objects
+                if object.decided_by is not PermissionDecider.SANDBOX_MODE
+            }
             return DashboardPermissionObjectCatalogView(
                 context_id=context_id,
                 revision=state.record.revision,
                 objects=tuple(unique.values()),
+                unavailable=tuple(unavailable),
             )
 
         return await boundary_result(operation)
+
+    async def _target(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> tuple[_KnownObjects, ResolvedContext]:
+        known = await self._runtime.read(call, context_id, _known_objects)
+        return known, await self._runtime.read_configuration(known.now)
 
     async def patch_permissions(
         self,
@@ -588,6 +643,11 @@ class ContextSettingsUseCases:
     ) -> Result[DashboardContextPermissionsView, BoundaryError]:
         async def operation() -> Result[DashboardContextPermissionsView, BoundaryError]:
             authorize_operator_call(call.call)
+            refusal = rule_without_effect(request.permissions)
+            if refusal is not None:
+                return Failure(
+                    ValidationBoundaryError(problem=BoundaryProblem(message=refusal))
+                )
             command_name = CommandName("context.change_permissions")
             command_id = derive_ingress_command_id(call.idempotency_key, command_name)
             message_id = derive_message_id(command_id, 0)
@@ -595,15 +655,20 @@ class ContextSettingsUseCases:
                 "context-permission-edit", request.model_dump_json()
             )
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call.call, context_id)
+                state = await self._runtime.now(call.call, context_id)
                 prior = await self._runtime.read_command_receipt(
                     call.call, context_id, command_id
                 )
                 if prior is not None:
+                    stored_id = stored_message_id(command_id, prior.receipt.message_ids)
+                    if stored_id is None:
+                        raise RuntimeError(
+                            "Permission edit receipt does not identify its canonical fact"
+                        )
+                    message_id = stored_id
                     positioned = await self._runtime.get_message(context_id, message_id)
                     if (
-                        message_id not in prior.receipt.message_ids
-                        or positioned is None
+                        positioned is None
                         or positioned[2].meta.id != message_id
                         or not isinstance(positioned[2].data, ContextPermissionsChanged)
                         or positioned[2].data.context_id != context_id
@@ -652,6 +717,23 @@ class ContextSettingsUseCases:
             return await self.permissions(call.call, context_id)
 
         return await boundary_result_passthrough(operation)
+
+    async def list_task_permissions(
+        self, call: BoundaryCallContext
+    ) -> Result[TaskPermissionsListing, BoundaryError]:
+        return await boundary_result(lambda: read_task_permissions(self._runtime, call))
+
+    async def revoke_task_permission(
+        self,
+        call: MutationCallContext,
+        context_id: ContextId,
+        entry: AlwaysAllowEntry,
+    ) -> Result[TaskPermissionRevocation, BoundaryError]:
+        return await boundary_result(
+            lambda: revoke_context_task_permission(
+                self._runtime, call, context_id, entry
+            )
+        )
 
 
 def _source() -> RuntimeMessageSource:

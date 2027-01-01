@@ -3,40 +3,47 @@
 from __future__ import annotations
 
 import pytest
+from helpers.context_directory import (
+    acknowledge_context_ready,
+    admit_context_intent,
+    mark_contexts_deleted,
+    mark_contexts_deleting,
+)
 from helpers.context_execution import responsible_descriptor
+from helpers.instance_rows import InstanceDesk, instance_rows, run_command
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
-    acknowledge_context_ready,
-    admit_context_intent,
     deletion_subtree,
-    mark_contexts_deleted,
-    mark_contexts_deleting,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     ACKNOWLEDGE_CONTEXT,
     CONTEXT_READY,
     AcknowledgeContext,
     ContextReadyAcknowledged,
     ProvisionContext,
 )
-from perdura.kernel.instance.definition_core import core_command_definitions
-from perdura.kernel.instance.definitions import instance_message_definitions
+from perdura.kernel.instance.definitions import INSTANCE_COMMANDS
 from perdura.kernel.instance.settings_models import InstanceSettingsState
-from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
+from perdura.kernel.messaging.command import Command
+from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
+)
+from perdura.primitive.object_identity import (
+    ObjectKind,
+    is_short_object_id,
+    short_id_from_digest,
 )
 from pydantic import ValidationError
 
@@ -53,7 +60,7 @@ def root_intent() -> ContextProvisioningIntent:
         layer=AgentRole.PERSONAL,
         operation_id=OperationId("provision-root"),
         title="Personal",
-        goal="Coordinate work",
+        instructions="Coordinate work",
     )
 
 
@@ -71,15 +78,13 @@ def test_root_is_an_ordinary_context_identity_and_not_implicitly_ready() -> None
     )
     assert ready.entries[0].phase is ContextProvisioningPhase.READY
     assert ready.entries[0].opened_message_id == MessageId("root-opened")
-    assert (
+    with pytest.raises(ValueError, match="committed acknowledgement"):
         acknowledge_context_ready(
             ready,
             ContextId("personal"),
             MessageId("root-intent"),
             MessageId("root-opened"),
         )
-        == ready
-    )
     with pytest.raises(ValueError, match="another opened Message"):
         acknowledge_context_ready(
             ready,
@@ -94,14 +99,12 @@ def test_provision_retry_keeps_identity_but_changed_input_conflicts() -> None:
     directory = admit_context_intent(
         ContextDirectory(), intent, MessageId("root-intent")
     )
-    assert (
+    with pytest.raises(ValueError, match="already has a committed intent"):
         admit_context_intent(directory, intent, MessageId("retry-envelope"))
-        == directory
-    )
     with pytest.raises(ValueError):
         admit_context_intent(
             directory,
-            intent.model_copy(update={"goal": "Changed"}),
+            intent.model_copy(update={"instructions": "Changed"}),
             MessageId("another"),
         )
 
@@ -118,7 +121,7 @@ def test_child_requires_an_acknowledged_parent_and_never_name_merges() -> None:
         layer=AgentRole.WORKSPACE,
         operation_id=OperationId("child-op"),
         title="Same name",
-        goal="First",
+        instructions="First",
     )
     with pytest.raises(ValueError):
         admit_context_intent(directory, child, MessageId("child-intent"))
@@ -158,7 +161,7 @@ def test_only_a_workspace_of_personal_records_an_existing_folder() -> None:
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         operation_id=OperationId("workspace-op"),
-        goal="Work in place",
+        instructions="Work in place",
         workspace_folder=folder,
     )
     directory = acknowledge_context_ready(
@@ -222,21 +225,12 @@ def test_a_second_parentless_context_cannot_replace_the_personal_root() -> None:
         admit_context_intent(directory, another, MessageId("another-intent"))
 
 
-def test_instance_registry_commits_intent_and_readiness_through_one_catalog() -> None:
-    state = InstanceState(settings=InstanceSettingsState())
-    definitions = {
-        str(definition.name): definition for definition in core_command_definitions()
-    }
-    messages = {
-        str(definition.name): definition
-        for definition in instance_message_definitions()
-    }
+def test_intent_and_readiness_each_state_one_fact() -> None:
+    state = instance_rows(settings=InstanceSettingsState())
     command = ProvisionContext(
         intent=root_intent(), message_id=MessageId("intent"), occurred_at=OccurredAt(1)
     )
-    (fact,) = definitions["instance.provision_context"].decision(command, state)
-    state = messages[str(fact.meta.name)].reducer(state, fact)
-    assert isinstance(state, InstanceState)
+    state, (fact,) = run_command(state, command)
     assert state.contexts.entries[0].provisioning_message_id == fact.meta.id
     ack = AcknowledgeContext(
         context_id=root_intent().context_id,
@@ -245,7 +239,7 @@ def test_instance_registry_commits_intent_and_readiness_through_one_catalog() ->
         message_id=MessageId("ack"),
         occurred_at=OccurredAt(2),
     )
-    (acknowledged,) = definitions["instance.acknowledge_context"].decision(ack, state)
+    state, (acknowledged,) = run_command(state, ack)
     assert acknowledged.meta.id == ack.message_id
     assert acknowledged.meta.at == ack.occurred_at
     assert acknowledged.meta.name == CONTEXT_READY
@@ -256,13 +250,9 @@ def test_instance_registry_commits_intent_and_readiness_through_one_catalog() ->
         provisioning_message_id=ack.provisioning_message_id,
         opened_message_id=ack.opened_message_id,
     )
-    state = messages[str(acknowledged.meta.name)].reducer(state, acknowledged)
-    assert isinstance(state, InstanceState)
     assert state.contexts.entries[0].phase is ContextProvisioningPhase.READY
     with pytest.raises(ValueError, match="committed acknowledgement"):
-        definitions[str(ACKNOWLEDGE_CONTEXT)].decision(ack, state)
-    with pytest.raises(ValueError, match="expected exact model type"):
-        messages[str(CONTEXT_READY)].reducer(state, fact)
+        run_command(state, ack)
 
 
 @pytest.mark.parametrize(
@@ -271,10 +261,7 @@ def test_instance_registry_commits_intent_and_readiness_through_one_catalog() ->
 def test_acknowledgement_fingerprint_retains_each_identity_and_ignores_envelope(
     field: str,
 ) -> None:
-    registry = CommandDefinitionRegistry()
-    for definition in core_command_definitions():
-        registry.register(definition)
-    registry.close()
+    fingerprint = INSTANCE_COMMANDS[ACKNOWLEDGE_CONTEXT].fingerprint
     acknowledgement = AcknowledgeContext(
         context_id=ContextId("personal"),
         provisioning_message_id=MessageId("intent"),
@@ -290,25 +277,25 @@ def test_acknowledgement_fingerprint_retains_each_identity_and_ignores_envelope(
     changed = AcknowledgeContext.model_validate(
         {**acknowledgement.model_dump(mode="python"), field: "different"}
     )
-    assert registry.fingerprint(command) != registry.fingerprint(
+    assert fingerprint(command) != fingerprint(
         command.model_copy(update={"data": changed})
     )
     retry = acknowledgement.model_copy(
         update={"message_id": MessageId("retry"), "occurred_at": OccurredAt(99)}
     )
-    assert registry.fingerprint(command) == registry.fingerprint(
+    assert fingerprint(command) == fingerprint(
         command.model_copy(update={"data": retry})
     )
 
 
 @pytest.mark.parametrize("field", ("context_id", "provisioning_message_id"))
-def test_readiness_decision_refuses_unknown_or_foreign_intent_without_mutation(
+def test_readiness_refuses_unknown_or_foreign_intent_without_mutation(
     field: str,
 ) -> None:
     directory = admit_context_intent(
         ContextDirectory(), root_intent(), MessageId("intent")
     )
-    state = InstanceState(settings=InstanceSettingsState(), contexts=directory)
+    state = instance_rows(settings=InstanceSettingsState(), contexts=directory)
     command = AcknowledgeContext.model_validate(
         {
             "context_id": "personal",
@@ -319,14 +306,12 @@ def test_readiness_decision_refuses_unknown_or_foreign_intent_without_mutation(
             field: "unknown",
         }
     )
-    definition = next(
-        item for item in core_command_definitions() if item.name == ACKNOWLEDGE_CONTEXT
-    )
+    desk = InstanceDesk(state)
     expected_error = LookupError if field == "context_id" else ValueError
     with pytest.raises(expected_error):
-        definition.decision(command, state)
-    assert state.contexts == directory
-    assert state.contexts.entries[0].phase is ContextProvisioningPhase.INTENT
+        desk.run(command)
+    assert desk.rows.contexts == directory
+    assert desk.rows.contexts.entries[0].phase is ContextProvisioningPhase.INTENT
 
 
 @pytest.mark.parametrize(
@@ -379,7 +364,7 @@ def test_acknowledgement_preserves_every_entry_and_changes_only_readiness_eviden
             layer=AgentRole.WORKSPACE,
             operation_id=OperationId(f"provision:{owner}"),
             title="Work",
-            goal="Retain metadata",
+            instructions="Retain metadata",
             initial_responsible=responsible_descriptor(owner),
             initial_declarations=ContextDeclarations(),
             parent_endpoint=root.initial_responsible,
@@ -420,7 +405,7 @@ def test_recovered_directory_refuses_cycles_without_a_path_to_its_root() -> None
                 layer=AgentRole.WORKSPACE,
                 operation_id=OperationId(owner),
                 title=owner,
-                goal="",
+                instructions="",
             ),
             provisioning_message_id=MessageId(owner),
         )
@@ -444,7 +429,7 @@ def _child(
         layer=layer,
         operation_id=OperationId(f"{context_id}-op"),
         title=f"Child {context_id}",
-        goal=f"Goal of {context_id}",
+        instructions=f"Goal of {context_id}",
     )
 
 
@@ -484,7 +469,8 @@ def test_a_subtree_is_marked_deleting_then_kept_only_as_identity_tombstones() ->
         ContextId("c"): ContextProvisioningPhase.DELETING,
         ContextId("s"): ContextProvisioningPhase.READY,
     }
-    assert mark_contexts_deleting(deleting, subtree) is deleting
+    with pytest.raises(ValueError, match="already marked deleting"):
+        mark_contexts_deleting(deleting, subtree)
     deleted = mark_contexts_deleted(deleting, subtree, OccurredAt(42))
     assert tuple(entry.intent.context_id for entry in deleted.entries) == (
         ContextId("personal"),
@@ -542,3 +528,90 @@ def test_a_deleted_context_is_never_provisioned_again() -> None:
     )
     with pytest.raises(ValueError):
         admit_context_intent(deleted, retried, MessageId("retried-intent"))
+
+
+def _personal_directory() -> ContextDirectory:
+    return admit_context_intent(
+        ContextDirectory(), root_intent(), MessageId("root-intent")
+    )
+
+
+def _workspace_intent(
+    context_id: ContextId, operation_id: OperationId
+) -> ContextProvisioningIntent:
+    return ContextProvisioningIntent(
+        initial_responsible=responsible_descriptor(context_id),
+        initial_declarations=ContextDeclarations(),
+        parent_endpoint=responsible_descriptor(ContextId("personal")),
+        context_id=context_id,
+        parent_context_id=ContextId("personal"),
+        layer=AgentRole.WORKSPACE,
+        operation_id=operation_id,
+        title="Workspace",
+        instructions="Work",
+    )
+
+
+def _ready_personal_directory() -> ContextDirectory:
+    return acknowledge_context_ready(
+        _personal_directory(),
+        ContextId("personal"),
+        MessageId("root-intent"),
+        MessageId("root-opened"),
+    )
+
+
+def test_new_contexts_take_the_short_form_and_a_retry_returns_the_same_one() -> None:
+    digest = sha256_hex("create workspace one")
+    source = (None, None, OperationId(digest))
+    directory = _ready_personal_directory()
+
+    minted = directory.mint_context_id(digest, source)
+    assert is_short_object_id(minted, ObjectKind.AGENT)
+    directory = admit_context_intent(
+        directory,
+        _workspace_intent(minted, OperationId(digest)),
+        MessageId("workspace-intent"),
+    )
+
+    assert directory.mint_context_id(digest, source) == minted
+    assert directory.context_for_source(source) == minted
+
+
+def test_a_prefix_collision_with_another_operation_extends_deterministically() -> None:
+    first_digest = sha256_hex("first operation")
+    second_digest = sha256_hex("second operation")
+    taken = ContextId(short_id_from_digest(ObjectKind.AGENT, second_digest))
+    directory = admit_context_intent(
+        _ready_personal_directory(),
+        _workspace_intent(taken, OperationId(first_digest)),
+        MessageId("workspace-intent"),
+    )
+
+    minted = directory.mint_context_id(
+        second_digest, (None, None, OperationId(second_digest))
+    )
+
+    assert minted != taken
+    assert minted == short_id_from_digest(ObjectKind.AGENT, second_digest, 13)
+    assert directory.entry(taken) is not None
+    admit_context_intent(
+        directory,
+        _workspace_intent(minted, OperationId(second_digest)),
+        MessageId("second-intent"),
+    )
+
+
+def test_a_context_stored_with_a_long_identity_is_returned_not_duplicated() -> None:
+    digest = sha256_hex("created before the upgrade")
+    long_identity = ContextId(digest)
+    directory = admit_context_intent(
+        _ready_personal_directory(),
+        _workspace_intent(long_identity, OperationId(digest)),
+        MessageId("workspace-intent"),
+    )
+
+    minted = directory.mint_context_id(digest, (None, None, OperationId(digest)))
+
+    assert minted == long_identity
+    assert len(directory.entries) == 2

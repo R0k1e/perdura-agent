@@ -64,11 +64,8 @@ class _ProtocolModel(BaseModel):
 
 
 def context_creation_request(task: str, spec: JsonObject) -> ContextCreateRequest:
-    creation_spec = dict(spec)
-    goal = creation_spec.pop("goal", task)
-    arguments = creation_spec.pop("args", {})
     return ContextCreateRequest.model_validate(
-        {"goal": goal, "args": arguments, "spec": creation_spec}
+        {"instructions": task, "spec": dict(spec)}
     )
 
 

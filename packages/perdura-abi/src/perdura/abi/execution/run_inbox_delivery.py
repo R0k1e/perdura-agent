@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from enum import StrEnum, unique
 
+from pydantic import BaseModel, ConfigDict, Field
+
 
 @unique
 class RunInboxDeliveryPhase(StrEnum):
@@ -19,4 +21,33 @@ class RunInboxDeliveryPhase(StrEnum):
     CONSUMED = "consumed"
 
 
-__all__ = ["RunInboxDeliveryPhase"]
+class InputClaimKind(StrEnum):
+    """Which consumer took one Inbox input, in the order they are asked."""
+
+    # A coroutine awaiting it: a reply, a card answer or a delegated result.
+    CODE = "code"
+    # A subscription whose source is this Agent's messages.
+    SUBSCRIPTION = "subscription"
+    # The router passed it on to the Agent its reply chain names.
+    ROUTED = "routed"
+    # The admitted model request is the one consumer of its input.
+    INFERENCE = "inference"
+    # A Run recorded before native execution, which read it then.
+    RUN = "run"
+
+
+class InputClaim(BaseModel):
+    """The one consumer that claimed an input, recorded with the claim.
+
+    ``consumer_id`` is the awaiting Operation, the subscription, or the Agent
+    the input was routed to, the admitted Inference identity, or the Run that
+    read it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: InputClaimKind
+    consumer_id: str = Field(min_length=1)
+
+
+__all__ = ["InputClaim", "InputClaimKind", "RunInboxDeliveryPhase"]

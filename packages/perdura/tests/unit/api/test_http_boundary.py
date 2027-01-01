@@ -14,6 +14,8 @@ from perdura.api.http.boundary import (
     request_call_context,
     request_validation_problem_response,
 )
+from perdura.api.http.dashboard.settings import router as settings_router
+from perdura.api.http.deps import get_application_services
 from perdura.app.application_boundary import BoundarySourcePlane
 from perdura.contracts.public.problem import RemoteProblemEnvelope
 from pydantic import BaseModel, Field
@@ -285,6 +287,36 @@ def test_nested_dependency_validation_preserves_declared_aliases_and_redacts_pri
         ("body", "requestPayload", "recordList", 0, "itemCount"),
         ("body", "requestPayload", "recordList", 0, "privateMap", "*"),
     }
+
+
+@pytest.mark.parametrize(
+    ("patch", "named"),
+    [
+        ({"execution": {"seed": "x"}}, "body.execution.seed (int_parsing)"),
+        ({"profile": {"user_timezone": 1}}, "body.profile.user_timezone (string_type)"),
+        (
+            {"diagnostics": {"trace_enabled": "x"}},
+            "body.diagnostics.trace_enabled (bool_parsing)",
+        ),
+    ],
+)
+def test_a_refused_settings_patch_names_the_field(
+    patch: dict[str, object], named: str
+) -> None:
+    app = FastAPI()
+    app.include_router(settings_router)
+    app.dependency_overrides[get_application_services] = lambda: None
+    app.add_exception_handler(
+        RequestValidationError, request_validation_problem_response
+    )
+    with TestClient(app, headers={"X-Request-ID": "settings-patch"}) as client:
+        response = client.patch(
+            "/ui-api/v1/settings/instance",
+            json=patch,
+            headers={"Idempotency-Key": "settings-patch"},
+        )
+    assert response.status_code == 400, response.text
+    assert named in response.json()["detail"]["message"]
 
 
 def test_validation_projection_handles_shared_and_cyclic_dependency_metadata() -> None:

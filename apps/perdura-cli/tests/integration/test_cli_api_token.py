@@ -31,7 +31,7 @@ async def test_owner_can_locate_and_rotate_the_instance_api_token(
 ) -> None:
     instance = tmp_path / "instance"
 
-    async def command(operation: str) -> dict[str, str]:
+    async def command(operation: str) -> str:
         completed = await anyio.run_process(
             [
                 sys.executable,
@@ -46,10 +46,10 @@ async def test_owner_can_locate_and_rotate_the_instance_api_token(
             check=False,
         )
         assert completed.returncode == 0, completed.stderr.decode()
-        return json.loads(completed.stdout)
+        return completed.stdout.decode()
 
     located = await command("path")
-    path = Path(located["path"])
+    path = Path(json.loads(located)["path"])
     first = path.read_text().strip()
     app = create_test_http_app(instance)
     async with app.router.lifespan_context(app), serve_http_app(app) as origin:
@@ -67,7 +67,7 @@ async def test_owner_can_locate_and_rotate_the_instance_api_token(
     assert len(first) >= 32
     assert len(second) >= 32
     assert first != second
-    assert located == rotated == {"path": str(path)}
+    assert json.loads(located) == json.loads(rotated) == {"path": str(path)}
 
 
 @local_launch_effect(
@@ -115,8 +115,7 @@ async def test_remote_cli_sends_the_owner_token_only_in_authorization(
 
     assert request.method == "POST"
     creation = ContextCreateRequest.model_validate_json(request.payload)
-    assert creation.goal == "Read a file"
-    assert creation.args.root == {}
+    assert creation.instructions == "Read a file"
     assert creation.spec.model_id == "test-model"
     assert creation.spec.mcp_servers == []
     assert dict(request.headers)["authorization"] == f"Bearer {token}"
@@ -145,9 +144,6 @@ async def test_remote_session_without_an_owner_credential_has_a_structured_error
     output = json.loads(completed.stdout)
     assert output["kind"] == "error"
     assert output["code"] == "invalid_state"
-
-
-pytestmark = pytest.mark.contract_family("cli.public")
 
 
 @local_launch_effect(

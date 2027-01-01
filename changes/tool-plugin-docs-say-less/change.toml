@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "tool-plugin-docs-say-less"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the Agent-visible surface review of the architecture consolidation plan approved 2026-12-23/24 (tool plugin chunk): shell, MCP, file, wiki, web and browser docs say less, and their calls need fewer setup steps."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized simplifying the tool plugins' Agent-visible calls and text as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "b053b2eca0946725cab4a7927d4469ecf46e8d39" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "One shell command needs one call: shell.spawn runs it in a default session, while explicit sessions remain for state kept across CodeRuns and for concurrency."
+acceptance = ["Two first commands started at once both run, and cd persists to the next command of the same CodeRun.", "A later CodeRun can run a command without opening a session."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "wiki.write(path, content) writes or replaces a document and its index row, deriving a title and description; show of a positional name of an existing file shows the file; mcp.connect takes connect_id."
+acceptance = ["A second write to the same path replaces the document.", "A positional string that names no file is still shown as a value."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The shell, MCP, show, wiki, web and browser catalog and man text states how to call, without coaching or repeated prose."
+acceptance = ["The rendered catalog entries of these plugins are shorter than at the approved base."]
+
+[change.contract.autonomy]
+allowed = ["Choose wording and helper names", "Make minimal call-site changes outside the tool plugins that the new calls require, and report them"]
+requires_confirmation = ["A change to a Permission requirement", "A new storage format"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Edit the tool plugins and their tests, reconcile the Agent-visible surface page, and measure the rendered catalog."

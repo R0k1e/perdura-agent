@@ -6,9 +6,13 @@ from typing import Protocol
 
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.plugin.email import EmailBinding, EmailEvent
+from perdura.abi.plugin.email import (
+    EmailBinding,
+    EmailEvent,
+)
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
+    InboundEventRefused,
     gateway_profile_id,
 )
 from perdura.app.gateway_ingress_use_cases import (
@@ -16,14 +20,22 @@ from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_email_event,
 )
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.communication.queries import context_operator_channel
+from perdura.app.refused_inputs import RefusedInputs
+from perdura.app.source_supervision import state_source_failure
+from perdura.kernel.communication.channel_rows import operator_channel
+from perdura.kernel.context.events.source_failure import (
+    SourceHandling,
+    SourceIdentity,
+    SourceKind,
+)
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ChannelId, ContextId
 
 
-class EmailIngressRuntime(CommunicationIngressRuntime, Protocol):
+class EmailIngressRuntime(CommunicationIngressRuntime, ContextReads, Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
 
 class EmailInboundService:
@@ -37,8 +49,14 @@ class EmailInboundService:
     already lives, outbound included.
     """
 
-    def __init__(self, runtime: EmailIngressRuntime) -> None:
+    def __init__(
+        self,
+        runtime: EmailIngressRuntime,
+        *,
+        refused_inputs: RefusedInputs | None = None,
+    ) -> None:
         self._runtime = runtime
+        self._refused_inputs = refused_inputs
 
     async def deliver(
         self,
@@ -47,7 +65,7 @@ class EmailInboundService:
         connection_name: str,
         event: EmailEvent,
     ) -> bool:
-        """Commit one watched message, or record why it went nowhere."""
+        """Commit one watched message, or tell its Context why it cannot."""
 
         connections = tuple(
             connection
@@ -67,24 +85,69 @@ class EmailInboundService:
         if destination is None:
             return False
         context_id, channel_id = destination
-        envelope = normalize_email_event(
-            GatewayProfile(
-                profile_id=gateway_profile_id(
-                    connection.owner, "email", connection_name
-                ),
-                owner=connection.owner,
-                platform="email",
-                connection_name=connection_name,
-            ),
-            event,
-            occurred_at=self._runtime.command_time(),
+        profile = GatewayProfile(
+            profile_id=gateway_profile_id(connection.owner, "email", connection_name),
+            owner=connection.owner,
+            platform="email",
+            connection_name=connection_name,
         )
-        await CommunicationIngressService(self._runtime, goal_grants=None).ingest_bound(
-            envelope,
-            context_id=context_id,
-            channel_id=channel_id,
-        )
+        try:
+            envelope = normalize_email_event(
+                profile,
+                event,
+                occurred_at=self._runtime.command_time(),
+            )
+            await CommunicationIngressService(
+                self._runtime,
+                approval_grants=None,
+                always_allow=None,
+                refused_inputs=self._refused_inputs,
+            ).ingest_bound(
+                envelope,
+                context_id=context_id,
+                channel_id=channel_id,
+            )
+        except InboundEventRefused as refusal:
+            logger.warning("[email-ingress] mail refused: {}", refusal.detail)
+            if not refusal.stated:
+                await self._state_refusal(
+                    profile,
+                    context_id,
+                    event,
+                    reason=str(refusal.__cause__ or refusal.detail),
+                )
         return True
+
+    async def _state_refusal(
+        self,
+        profile: GatewayProfile,
+        context_id: ContextId,
+        event: EmailEvent,
+        *,
+        reason: str,
+    ) -> None:
+        sender = (
+            event.raw_headers.get("From")
+            if event.sender is None
+            else event.sender.address
+        )
+        await state_source_failure(
+            self._runtime,
+            context_id=context_id,
+            source=SourceIdentity(kind=SourceKind.EMAIL, name=profile.connection_name),
+            handling=SourceHandling.ITEM_REFUSED,
+            occurrence="\0".join(
+                (
+                    str(profile.profile_id),
+                    event.folder,
+                    event.uidvalidity,
+                    event.imap_uid,
+                )
+            ),
+            item=f"imap_uid {event.imap_uid} in {event.folder}, from "
+            f"{sender or 'a sender that cannot be read'}, subject {event.subject!r}",
+            reason=f"It was not taken in and stays in the mailbox: {reason}",
+        )
 
     def _binding(self, connection_id: str, folder: str) -> EmailBinding | None:
         matches = tuple(
@@ -111,11 +174,15 @@ class EmailInboundService:
         context_id = binding.owner_context_id
         if context_id not in self._runtime.context_ids():
             raise RuntimeError("Inbound Email owning Context is unavailable")
-        state = await self._runtime.snapshot(context_id)
-        if state.record.lifecycle is not ContextLifecycle.OPEN:
+        is_open, channel = await self._runtime.read(
+            context_id,
+            lambda rows: (
+                rows.context.lifecycle is ContextLifecycle.OPEN,
+                operator_channel(rows, context_id),
+            ),
+        )
+        if not is_open:
             return None
-        communication = state.communication
-        channel = context_operator_channel(communication, binding.owner_context_id)
         if channel is None:
             raise RuntimeError("Inbound Email owning Context has no operator channel")
         return context_id, channel.definition.channel_id

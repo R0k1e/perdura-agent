@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-trajectory"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member makes trajectories hold native work and the Dashboard show a native provider retry."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "4d1b6e8ad2c7a1c62b1ba65d29bcd8d6fe9b4b25" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A trajectory export of native work holds its inferences, CodeRuns, settlements and full usage, and an export of old work keeps its Steps."
+acceptance = ["The exported usage equals the total the Dashboard shows for the same work.", "An Instance with both kinds of work exports both."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The Dashboard shows that a native inference is retrying its provider."
+acceptance = ["The progress of a native inference names the retry while it waits, and clears it afterwards."]
+
+[change.contract.autonomy]
+allowed = ["Add export files and extend the existing export and diagnostics owners"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-003"]
+action = "Export native work through a scripted provider and compare it with the recorded requests and the Dashboard totals."

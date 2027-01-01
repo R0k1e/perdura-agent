@@ -37,7 +37,7 @@ class ProcessBoundaryGuarantee(StrEnum):
     PROCESS_LIFECYCLE = "process_lifecycle"
     PYTHON_CONFINEMENT = "python_confinement"
     RESOURCE_LIMITS = "resource_limits"
-    ZMQ_HANDSHAKE_TIMEOUT = "zmq_handshake_timeout"
+    HANDSHAKE_TIMEOUT = "handshake_timeout"
     FILESYSTEM_ISOLATION = "filesystem_isolation"
     PRIVATE_TMP = "private_tmp"
     USER_NAMESPACE = "user_namespace"
@@ -62,22 +62,6 @@ class ProcessBoundaryGuarantee(StrEnum):
     # no external route exists; a platform can prove that one and not this one,
     # and the absence is reported rather than described as isolation.
     ISOLATED_TASK_NETWORK = "isolated_task_network"
-
-
-class LandlockApplicationOutcome(StrEnum):
-    """Boot-handshake report of one sandbox subprocess's Landlock outcome.
-
-    Live sandboxes never attempt a ruleset and report ``NOT_APPLICABLE``.
-    ``APPLIED`` and ``FAILED`` remain so the Host can decode boot-state from
-    older builds that still applied Landlock ABI 1. ``UNKNOWN`` is a missing
-    field from an older build or a process that crashed before handshake.
-    This value is diagnostic; it does not upgrade file-enforcement strength.
-    """
-
-    APPLIED = "applied"
-    FAILED = "failed"
-    NOT_APPLICABLE = "not_applicable"
-    UNKNOWN = "unknown"
 
 
 class FileEnforcementStrength(StrEnum):
@@ -176,7 +160,6 @@ def resolve_run_file_enforcement_strength(
 
 __all__ = [
     "FileEnforcementStrength",
-    "LandlockApplicationOutcome",
     "ProcessBoundaryDegradation",
     "ProcessBoundaryDegradationCode",
     "ProcessBoundaryGuarantee",

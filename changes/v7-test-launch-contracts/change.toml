@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-test-launch-contracts"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member gives every test that starts executable Python its launch contract, so the full validation of the v7 batch can pass."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "fa2c075c8245f7ae513059b6fd5f64ddd6d30a53" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every test that starts executable Python states its owning launch contract."
+acceptance = ["The local-gate-environment check of just static passes on the test branch."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and their helpers"]
+requires_confirmation = ["Changing product code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add the launch contract to each test the check names, as the existing tests state it."

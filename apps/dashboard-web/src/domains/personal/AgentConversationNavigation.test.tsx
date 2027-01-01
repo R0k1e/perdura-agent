@@ -23,7 +23,7 @@ it("consumes a located external Message and can locate that same Message again",
   vi.stubGlobal("EventSource", EventSourceStub);
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => Response.json(String(input).endsWith("/seen") ? { channel_id: "recorded-channel", last_seen_info_message_id: "same-recorded-message" } : String(input).endsWith("/channels") ? [{ channel_id: "recorded-channel", created_at: 1, is_default: true }] : { messages: [], has_more: false, next_cursor: null, stream_cursor: "1" }));
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
-  const target = { connectionId: "native", contextId: "owner", runId: null };
+  const target = { connectionId: "native", contextId: "owner", inferenceId: null };
   function View() {
     const [sequence, setSequence] = useState(1);
     const request: ConversationRequest = { target, sequence, focus: { kind: "message", channelId: "recorded-channel", messageId: "same-recorded-message" } };

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from functools import partial
+
 import pytest
-from helpers.long_context_history import long_context
+from helpers.histories_on_rows import upgraded_model_calls
 from helpers.mock_provider import execute_python_completion
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
@@ -24,17 +27,17 @@ from perdura.abi.plugin.provider import (
     ProviderErrorCode,
     UsageMetrics,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.request_rows import recorded_requests
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.usage import (
-    context_inference_totals,
-    iter_inference_usage,
-    run_inference_totals,
+    RecordedRequest,
+    spend_of,
     total_usage,
 )
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
@@ -49,7 +52,6 @@ from perdura.primitive.operation_identity import (
 _CONTEXT_ID = ContextId("long-context")
 _RUN_ID = RunId("run-0")
 _OTHER_RUN_ID = RunId("run-1")
-_BASE_STATE = long_context(runs=2, steps_per_run=4, messages_per_run=0).state
 
 
 def _completion(*, input_tokens: int, cost: float, basis: CostBasis) -> ModelCompletion:
@@ -79,6 +81,7 @@ def _operation(
     failure_usage: UsageMetrics | None = None,
     prior_attempts: tuple[ProviderAttempt, ...] = (),
     provider_called: bool = False,
+    code: str = "provider_failure",
 ) -> NativeOperationRecord:
     completion = _completion(input_tokens=input_tokens, cost=cost, basis=basis)
     step_id = StepId(f"{run_id}:step-{index}")
@@ -113,7 +116,7 @@ def _operation(
             if outcome is OperationOutcome.SUCCEEDED
             else SyscallError(
                 category=SyscallErrorCategory.EXTERNAL,
-                code=SyscallErrorCode("provider_failure"),
+                code=SyscallErrorCode(code),
                 developer=DeveloperDiagnostic(summary="inference failed"),
                 agent_sentence="inference failed",
                 details=None,
@@ -125,13 +128,33 @@ def _operation(
     )
 
 
-def _state(*operations: NativeOperationRecord) -> ContextState:
-    snapshot = _BASE_STATE.model_dump(mode="python")
-    snapshot["operations"] = NativeOperationState(operations=operations)
-    return ContextState.model_validate(snapshot)
-
-
 _BILLED = UsageMetrics(input_tokens=100, output_tokens=10, total_tokens=110)
+
+
+def _requests(
+    operations: tuple[NativeOperationRecord, ...],
+    inference_id: InferenceAddress | None = None,
+) -> tuple[RecordedRequest, ...]:
+    """The model requests the rows hold once this released work is upgraded."""
+
+    return upgraded_model_calls(*operations).ask(
+        partial(recorded_requests, inference_id=inference_id)
+    )
+
+
+def _state(*operations: NativeOperationRecord) -> tuple[NativeOperationRecord, ...]:
+    return operations
+
+
+def _measured(requests: Iterable[RecordedRequest]) -> UsageMetrics:
+    return total_usage(
+        tuple(
+            call.usage
+            for request in requests
+            for call in request.calls
+            if call.usage is not None
+        )
+    )
 
 
 def test_every_settled_inference_counts_what_its_provider_calls_measured() -> None:
@@ -151,50 +174,47 @@ def test_every_settled_inference_counts_what_its_provider_calls_measured() -> No
         _operation(3, name="fs.read"),
     )
 
-    records = tuple(iter_inference_usage(state, _CONTEXT_ID))
+    requests = _requests(state)
 
-    assert tuple(record.operation.operation_id for record in records) == (
-        tuple(
-            OperationId(
-                derive_operation_id(
-                    step_id=f"{_RUN_ID}:step-{index}",
-                    operation_ordinal=DECISION_OPERATION_ORDINAL,
-                )
-            )
-            for index in range(3)
-        )
-    )
-    assert tuple(record.provider_calls for record in records) == (1, 3, 0)
-    assert records[1].completion is None
-    assert records[1].attempt_usage == _BILLED
-    assert records[2].usage == UsageMetrics()
-    total = total_usage(tuple(record.usage for record in records))
+    assert {request.inference_id for request in requests} == {str(_RUN_ID)}
+    assert tuple(len(request.calls) for request in requests) == (1, 3, 0)
+    assert all(call.failed for call in requests[1].calls)
+    assert requests[1].calls[-1].usage == _BILLED
+    assert _measured(requests[2:]) == UsageMetrics()
+    total = _measured(requests)
     assert total.input_tokens == 400
     assert total.output_tokens == 40
 
 
-def test_a_run_counts_its_provider_calls_and_its_settled_steps() -> None:
-    state = _state(
-        _operation(0),
-        _operation(
-            1,
-            outcome=OperationOutcome.FAILED,
-            failure_usage=_BILLED,
-            prior_attempts=(ProviderAttempt(code=ProviderErrorCode.TIMEOUT),),
-            provider_called=True,
-        ),
-        _operation(0, run_id=_OTHER_RUN_ID),
+def test_a_context_counts_its_failed_calls_and_states_them_apart() -> None:
+    requests = _requests(
+        _state(
+            _operation(0),
+            _operation(
+                1,
+                outcome=OperationOutcome.FAILED,
+                failure_usage=_BILLED,
+                prior_attempts=(ProviderAttempt(code=ProviderErrorCode.TIMEOUT),),
+                provider_called=True,
+                code=ProviderErrorCode.EMPTY_COMPLETION.value,
+            ),
+            _operation(0, run_id=_OTHER_RUN_ID),
+        )
     )
 
-    totals = run_inference_totals(state, _CONTEXT_ID, _RUN_ID)
-    context_totals = context_inference_totals(state, _CONTEXT_ID)
+    spend = spend_of(call for request in requests for call in request.calls)
 
-    assert totals.request_count == 3
-    assert totals.usage.input_tokens == 200
-    assert totals.step_count == 4
-    assert context_totals.request_count == 4
-    assert context_totals.usage.input_tokens == 300
-    assert context_totals.step_count == 7
+    assert spend.model_calls == 4
+    assert spend.usage.input_tokens == 300
+    assert spend.unmeasured_calls == 1
+    assert spend.failed.call_count == 2
+    assert spend.failed.unmeasured_call_count == 1
+    assert spend.failed.input_tokens == 100
+    reasons = {row.reason: row.call_count for row in spend.failed.by_reason}
+    assert reasons == {
+        ProviderErrorCode.TIMEOUT: 1,
+        ProviderErrorCode.EMPTY_COMPLETION: 1,
+    }
 
 
 def test_a_retried_prompt_is_measured_once_for_the_characters_per_token_ratio() -> None:
@@ -217,10 +237,12 @@ def test_a_retried_prompt_is_measured_once_for_the_characters_per_token_ratio() 
         }
     )
 
-    (record,) = tuple(iter_inference_usage(_state(retried), _CONTEXT_ID))
+    (request,) = _requests(_state(retried))
 
-    assert record.attempt_usage == completion.usage
-    assert record.usage.input_tokens == 2 * (completion.usage.input_tokens or 0)
+    assert request.calls[-1].usage == completion.usage
+    assert _measured((request,)).input_tokens == 2 * (
+        completion.usage.input_tokens or 0
+    )
 
 
 def test_usage_is_attributed_to_the_run_that_spent_it() -> None:
@@ -229,12 +251,7 @@ def test_usage_is_attributed_to_the_run_that_spent_it() -> None:
         _operation(0, run_id=_OTHER_RUN_ID, input_tokens=700),
     )
 
-    own = total_usage(
-        tuple(
-            record.usage
-            for record in iter_inference_usage(state, _CONTEXT_ID, run_id=_RUN_ID)
-        )
-    )
+    own = _measured(_requests(state, InferenceAddress(str(_RUN_ID))))
 
     assert own.input_tokens == 100
 
@@ -245,12 +262,7 @@ def test_a_run_reports_the_cost_its_inferences_recorded() -> None:
         _operation(1, cost=0.25, basis=CostBasis.ESTIMATED),
     )
 
-    total = total_usage(
-        tuple(
-            record.usage
-            for record in iter_inference_usage(state, _CONTEXT_ID, run_id=_RUN_ID)
-        )
-    )
+    total = _measured(_requests(state, InferenceAddress(str(_RUN_ID))))
 
     assert total.total_cost == 0.75
     assert total.cost_basis is CostBasis.ESTIMATED
@@ -291,10 +303,10 @@ def test_usage_scenario_001_recorded_step_usage_round_trips_none_not_zero() -> N
     )
     state = _state(operation)
 
-    records = tuple(iter_inference_usage(state, _CONTEXT_ID))
-
-    assert len(records) == 1
-    recorded_usage = records[0].usage
+    (request,) = _requests(state)
+    (call,) = request.calls
+    recorded_usage = call.usage
+    assert recorded_usage is not None
     assert recorded_usage.input_tokens is None
     assert recorded_usage.output_tokens is None
     assert recorded_usage.total_tokens is None

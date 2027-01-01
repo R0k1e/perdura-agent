@@ -1,4 +1,4 @@
-"""A listing row has ten fields and no message text, and the Agent is told so.
+"""A listing row has eleven fields and no message text, and the Agent is told so.
 
 Scenarios:
 - EXCERPT-001: the field set of the summary, the handle that copies it, and the
@@ -19,8 +19,6 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.email.connect_handle import EmailConnectHandle
 from perdura.plugins.builtin.email.tool import EmailHandle, EmailMessageHandle
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
-
 _ROW_FIELDS = {
     "imap_uid",
     "rfc_message_id",
@@ -32,6 +30,7 @@ _ROW_FIELDS = {
     "received_at",
     "unread",
     "has_attachments",
+    "unreadable",
 }
 # What a handle is besides the row it copies: who owns it, and its own bookkeeping.
 _HANDLE_IDENTITY_FIELDS = {
@@ -57,7 +56,7 @@ def _tool_docs_snapshot() -> ToolDocsSnapshot:
     return registry.build_tool_docs_snapshot()
 
 
-def test_the_summary_declares_exactly_the_ten_fields_of_a_row() -> None:
+def test_the_summary_declares_exactly_the_eleven_fields_of_a_row() -> None:
     assert set(EmailMessageSummary.model_fields) == _ROW_FIELDS
 
 

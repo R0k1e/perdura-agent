@@ -17,12 +17,12 @@ export function WorkLocation({ target, focus, label, onOpenDirectory, onNavigate
   onNavigate: (target: ContextTarget, page: ContextPage) => void;
 }) {
   const { api } = useConnectionApi(target.connectionId);
-  const live = { ...target, runId: null };
+  const live = { ...target, inferenceId: null };
   const detail = useContextDetailQuery(api, live);
   const crumbs: LocationCrumb[] = [{ label, onOpen: onOpenDirectory }];
-  if (target.runId !== null || focus?.kind === "work_item") crumbs.push({ label: viewWorkspaceTitle(detail.data), onOpen: () => {
-    if (target.runId !== null && readWorkspaceHistoryState()?.runPageFromPreview) window.history.back();
-    else onNavigate(live, target.runId === null ? "progress" : "records");
+  if (target.inferenceId !== null || focus?.kind === "work_item") crumbs.push({ label: viewWorkspaceTitle(detail.data), onOpen: () => {
+    if (target.inferenceId !== null && readWorkspaceHistoryState()?.inferencePageFromPreview) window.history.back();
+    else onNavigate(live, target.inferenceId === null ? "progress" : "records");
   } });
   return <LocationPath crumbs={crumbs} />;
 }

@@ -1,0 +1,83 @@
+[change]
+schema_version = 2
+id = "the-shown-tail-starts-where-publication-set-it"
+
+[change.source]
+kind = "agent_direction"
+summary = "A backlog after publication shifts the visible tail between requests and can exceed the input limit."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "dfbe1348b8d32c7fb4d3cbb13125888bede5e68f" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each Maintenance ending fixes a new visible tail. Publication alone refreshes the frozen beginning and retires entries shown on its page."
+acceptance = ["Compare requests across a restart and successive pages at 8000 and 64000 tokens.", "Check the input limit, continued answers and backlog clearance.", "Exercise a refused page followed by new work, and current state growing beside sealed blocks.", "Compare the visible message and retained steps throughout a long task with a large input."]
+
+[change.contract.autonomy]
+allowed = ["Update Maintenance scheduling, tests and architecture for this outcome"]
+requires_confirmation = ["A change to third-party Plugin interfaces"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the moving prefix and verify that each publication leaves room for growth."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001"]
+action = "Verify that a refusal leaves room for new work and that growing state fits beside the sealed tail."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001"]
+action = "Measure the room left by a large input and preserve the newest steps while its work continues."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-001"]
+action = "Reserve room for each message before selecting tail entries and check concurrent inputs and upgraded conversations."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-001"]
+action = "Check that a continued request carries the newest work beside the message after a refused page."
+
+
+[[change.execution.steps]]
+id = "STEP-006"
+requirements = ["REQ-001"]
+action = "Select the visible tail within the room left by other sections and check both endings, continued steps, and sealed additions across windows."
+
+
+[[change.execution.steps]]
+id = "STEP-007"
+requirements = ["REQ-001"]
+action = "Check the first request after each Maintenance ending, including crowded inputs, long instructions, the room for edits and a visible reply when the model cannot fit the request."
+
+[[change.execution.steps]]
+id = "STEP-008"
+requirements = ["REQ-001"]
+action = "Keep the frozen beginning on Maintenance pages, identify each input channel and compare state rows between snapshots across restarts and both Maintenance outcomes."
+
+[[change.execution.steps]]
+id = "STEP-009"
+requirements = ["REQ-001"]
+action = "Show final failures through attention, completion and the message's delivery, including work continued after Maintenance. Check the receiving Context and its delegator across restarts."
+
+[[change.execution.steps]]
+id = "STEP-010"
+requirements = ["REQ-001"]
+action = "Send contributed state by section changes and show the status counts of flat Handle containers."
+
+
+[[change.execution.steps]]
+id = "STEP-011"
+requirements = ["REQ-001"]
+action = "Keep the texts and images code shows in sealed blocks, charge the image size, name what to show again and check provider refusals across restarts."

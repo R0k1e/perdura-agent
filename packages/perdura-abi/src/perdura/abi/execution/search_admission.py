@@ -1,8 +1,9 @@
-"""Host-private source facts for an admitted native search operation.
+"""Which service a search was admitted for, private to the Host.
 
-These facts never belong to a public Handle identity or an Agent projection.
-They contain immutable native references, not credentials or provider arguments.
-The Host reconstructs them from current records before accepting a submission.
+It never belongs to a public Handle identity or an Agent projection. It holds
+immutable references, no credential and no argument of the provider. The Host
+builds it again from the current records whenever the search asks for its key,
+and refuses the key when the two differ.
 """
 
 from __future__ import annotations
@@ -11,8 +12,16 @@ from enum import StrEnum
 from typing import Annotated, Literal, Self
 
 from perdura.abi.plugin.ownership import IMProfileOwner, PluginBinding
-from perdura.abi.plugin.permission import ServicePermissionObject
+from perdura.abi.plugin.permission import (
+    PUBLIC_PERMISSION_DISCLOSURE,
+    PermissionDisclosure,
+    PermissionDisclosureContext,
+    PermissionLevel,
+    PermissionRequirement,
+    ServicePermissionObject,
+)
 from perdura.abi.plugin.provider_search import WebSearchProvider
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.primitive.identities import MessageId
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -42,6 +51,25 @@ class _SearchAdmission(BaseModel):
     service: ServicePermissionObject
     bindings: tuple[SecretBindingMetadata, ...]
     implementation: SearchImplementationPin
+
+    @property
+    def requirements(self) -> tuple[PermissionRequirement, ...]:
+        """The service and each secret it is asked with."""
+
+        return tuple(
+            PermissionRequirement(object=target, level=PermissionLevel.READ)
+            for target in (
+                self.service,
+                *(
+                    secret_binding_object(self.service.instance_id, binding)
+                    for binding in self.bindings
+                ),
+            )
+        )
+
+    @property
+    def disclosure(self) -> PermissionDisclosureContext:
+        return PUBLIC_PERMISSION_DISCLOSURE
 
     @field_validator("bindings")
     @classmethod
@@ -76,6 +104,12 @@ class ModelSearchAdmission(_SearchAdmission):
     model_id: str = Field(min_length=1)
     definition_message_id: MessageId = Field(min_length=1)
     provider_name: str = Field(min_length=1)
+
+    @property
+    def disclosure(self) -> PermissionDisclosureContext:
+        return PermissionDisclosureContext(
+            kind=PermissionDisclosure.MODEL_CONFIGURATION, model_id=self.model_id
+        )
 
     @model_validator(mode="after")
     def _require_provider_source(self) -> Self:

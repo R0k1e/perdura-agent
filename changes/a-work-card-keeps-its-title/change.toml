@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-work-card-keeps-its-title"
+
+[change.source]
+kind = "human_direction"
+summary = "On a card of the Work page whose Agent waits to try its model again, the status runs over the right edge and the title is not visible."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Ordered by the coordinating Agent on 2026-12-27, who approved this scope. The repository owner has not confirmed it separately."
+
+[change.contract]
+version = 1
+approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Work card shows its title and keeps every status inside its edges."
+acceptance = ["The title stays visible beside or above the longest status.", "The status is readable in full.", "A short status stays on the line of the title."]
+
+[change.contract.autonomy]
+allowed = ["Choose the layout of the title line"]
+requires_confirmation = ["Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Let a long status go under the title, measure it in the layout test, and look at light, dark and narrow captures."

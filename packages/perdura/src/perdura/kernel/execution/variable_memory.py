@@ -201,7 +201,7 @@ def _safe_getsizeof(value: object) -> int:
     try:
         return sys.getsizeof(value)
     except Exception:
-        return 0
+        return object.__sizeof__(value)
 
 
 def _memory_attribute(value: object, name: str) -> object | None:

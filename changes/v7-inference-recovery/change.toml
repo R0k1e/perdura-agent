@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-inference-recovery"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member lets a native inference recover from a malformed answer, record every model request and stay within its context."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "579b09f24decd9a7f6864376293b28b241af7bae" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A model answer that cannot run, such as code with a syntax error, invalid arguments, several calls or a cut answer, is returned to the model as the tool result and corrected within the same inference, bounded by the existing no-progress limit."
+acceptance = ["Code with a syntax error is followed by a corrected call in the same inference, and repeated invalid answers stop with a stated cause."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every model request records its usage once, including failed and rejected ones."
+acceptance = ["The recorded total of an inference with one failed and one accepted request equals the sum the provider reported."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An inference that would exceed the context budget, or that the provider refuses for its size, ends cleanly and Maintenance runs before the work continues."
+acceptance = ["Repeated large outputs lead to Maintenance and then to the original work going on, without a lost input or a repeated effect."]
+
+[change.contract.autonomy]
+allowed = ["Reuse the existing prompt element layer, usage records and Maintenance owners, and delete what they replace"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Write the failing test for each gap against the native path first, then extend the existing owner."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Prove the outcome through the Host with a scripted provider and record the request it received."

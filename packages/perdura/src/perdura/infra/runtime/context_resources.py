@@ -11,11 +11,12 @@ from perdura.app.resource_use_cases import ResourceApplicationService, prepare_r
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.kernel.context.rows import RESOURCE
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.resource.models import ResourceRecord, ResourceScope, ResourceState
+from perdura.kernel.resource.models import ResourceRecord, ResourceScope
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, ResourceId
 
 
 @dataclass(frozen=True)
@@ -26,11 +27,13 @@ class ContextResourceCommandAccess:
     context_id: ContextId
     deadline: Callable[[], LocalDeadline]
 
-    def snapshot(self) -> ResourceState:
-        return self.contexts.resident_state(self.context_id).resources
+    async def find(self, resource_id: ResourceId) -> ResourceRecord | None:
+        return await self.contexts.read(
+            self.context_id, lambda rows: rows.get(RESOURCE, str(resource_id))
+        )
 
-    def writable(self) -> bool:
-        record = self.contexts.resident_state(self.context_id).record
+    async def writable(self) -> bool:
+        record = (await self.contexts.now(self.context_id)).record
         return (
             record.opened_message_id is not None
             and record.lifecycle is ContextLifecycle.OPEN

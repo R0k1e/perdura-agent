@@ -5,12 +5,15 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import httpx
 import pytest
 from anyio.from_thread import BlockingPortal, start_blocking_portal
 from fastapi import FastAPI
+from helpers import http_sdk_lane_app
+from helpers.held_contexts import HeldContext
 from helpers.http_sdk_lane_app import (
     BASE_URL,
     LaneHost,
@@ -23,9 +26,11 @@ from helpers.queued_inference import QueuedInferenceServer
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import SERVED_APP_CLIENT_TIMEOUT_SECONDS
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.tool.availability import AgentRole
 from perdura.contracts.dashboard.contexts import DashboardContextDirectoryView
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.kernel.context.models import ContextRecord
 from perdura.primitive.identities import ContextId, LogPosition
 from perdura.sdk import Client
 
@@ -35,6 +40,33 @@ def host_loop() -> Iterator[BlockingPortal]:
     """The lane's own loop thread, as `worker_host_lane` gives it one."""
     with start_blocking_portal(backend="asyncio") as portal:
         yield portal
+
+
+class _IdleRuntime:
+    """The Application of a fake Host that serves HTTP only.
+
+    It has no Personal Context, and each Context it archived owns no work.
+    """
+
+    state = SimpleNamespace(contexts=SimpleNamespace(personal_context_id=None))
+
+    async def read(self, context_id: ContextId, question):
+        idle = ContextRecord(
+            context_id=context_id,
+            parent_context_id=None,
+            layer=AgentRole.WORKSPACE,
+            instructions="",
+        )
+        return HeldContext(idle).ask(question)
+
+
+@pytest.fixture(autouse=True)
+def http_only_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        http_sdk_lane_app,
+        "application_services",
+        lambda host: SimpleNamespace(runtime=_IdleRuntime()),
+    )
 
 
 @pytest.fixture
@@ -331,7 +363,7 @@ async def test_a_finished_test_leaves_its_contexts_closed(
         started = await first.http.post(
             "/api/v1/contexts",
             json={
-                "goal": "Return a short acknowledgement",
+                "instructions": "Return a short acknowledgement",
                 "spec": {"model_id": "gpt-4o-mini", "mcp_servers": []},
             },
             headers=headers("lane-settlement-create", "lane-settlement-create"),
@@ -412,7 +444,7 @@ async def test_cleanup_waits_for_children_before_parent_and_preserves_personal_r
                     "parent_context_id": parent,
                     "layer": layer,
                     "title": context_id,
-                    "goal": "",
+                    "instructions": "",
                     "lifecycle": "open",
                     "revision": 0,
                     "availability": "available",

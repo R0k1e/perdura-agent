@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+from os import utime
 from pathlib import Path
 
 from perdura.abi.plugin.resource import ResourceDigest
-from perdura.kernel.resource.errors import ResourceCorrupt
+from perdura.kernel.resource.errors import ResourceContentLost, ResourceCorrupt
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
@@ -44,9 +45,16 @@ class ContentAddressedResourceStore:
         self,
         records: tuple[ResourceRecord, ...],
         *,
-        history_digests: tuple[ResourceDigest, ...] = (),
+        indexed_digests: frozenset[ResourceDigest] = frozenset(),
+        put_before: float | None = None,
     ) -> None:
-        """Discard interrupted preparation before this owner accepts writes."""
+        """Discard interrupted preparation before this owner accepts writes.
+
+        Bytes are committed when a Resource record or the Context value index
+        names them; any other content file was put by a write whose fact never
+        committed. `put_before` spares a file put since then, for a store whose
+        writers may put bytes before its owner opens.
+        """
 
         if any(
             path.is_symlink()
@@ -54,7 +62,7 @@ class ContentAddressedResourceStore:
         ):
             return
         retained = frozenset(str(record.locator) for record in records) | frozenset(
-            str(canonical_resource_locator(digest)) for digest in history_digests
+            str(canonical_resource_locator(digest)) for digest in indexed_digests
         )
         content = self._root / "sha256"
         if content.is_symlink() or not content.is_dir():
@@ -68,6 +76,8 @@ class ContentAddressedResourceStore:
                 continue
             for path in directory.iterdir():
                 if path.is_symlink() or not path.is_file():
+                    continue
+                if put_before is not None and path.stat().st_mtime >= put_before:
                     continue
                 temporary = re.fullmatch(
                     rf"\.({directory.name}[0-9a-f]{{62}})\.[a-z0-9_]{{8}}\.tmp",
@@ -95,6 +105,8 @@ class ContentAddressedResourceStore:
                 size=ByteCount(len(data)),
                 location=locator,
             )
+            # Put again, so it is as young as the fact that is about to name it.
+            utime(target)
             sync_published_file(target)
             return ContentWriteResult(
                 digest=digest,
@@ -147,11 +159,31 @@ class ContentAddressedResourceStore:
         try:
             with target.open("rb") as body:
                 data = body.read(size + 1)
+        except FileNotFoundError as error:
+            raise ResourceContentLost(locator) from error
         except OSError as error:
             raise ResourceCorrupt(
                 f"Cannot read historical Resource content; locator={locator!r}"
             ) from error
         self._verify_bytes(data, digest=digest, size=size, location=locator)
+        return data
+
+    def read_content(self, digest: ResourceDigest) -> bytes | None:
+        """The verified bytes of one digest, or None when the store lacks them."""
+
+        locator = canonical_resource_locator(digest)
+        target = self.resolve_content_path(locator)
+        try:
+            data = target.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise ResourceCorrupt(
+                f"Cannot read stored content; locator={locator!r}"
+            ) from error
+        self._verify_bytes(
+            data, digest=digest, size=ByteCount(len(data)), location=locator
+        )
         return data
 
     def resolve_content_path(self, locator: ResourceStoreLocator) -> Path:

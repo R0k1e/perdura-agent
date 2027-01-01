@@ -72,6 +72,16 @@ If the running Host predates `perdura stop`, use **Ctrl+C** in the terminal that
 started it. The update also repairs a missing or incompatible Dashboard at the
 current revision. Once the Host is ready, reload the Dashboard page.
 
+A new version that stores your data in a new format first backs it up, however
+you installed it, and tells you where. `perdura status` shows the backup;
+`perdura update --rollback` returns to it, without what was done since, and
+`perdura update --remove-backup` removes it. The backup holds your stored
+conversations, settings, values and secrets, so keep it as safe as the instance.
+Files in workspaces are not in it; they stay where they are. Neither are secrets
+you keep in the system keyring. If something could
+not be read, Perdura still starts and names what the backup lacks. The backup
+needs about as much free disk space as the stored data.
+
 ## 6. Uninstall
 With Perdura stopped, run the command below. It prints what it will remove and what it keeps before it removes anything, then each removal as it happens; add `--keep-data` to keep your instance.
 ```bash

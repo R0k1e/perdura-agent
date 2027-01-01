@@ -1,4 +1,4 @@
-import { Cluster, Grid, Inline } from "@/primitives/StyleUtilities";
+import { Cluster, Grid, Inline, Text } from "@/primitives/StyleUtilities";
 import { Lock } from "@phosphor-icons/react";
 import type { ReactElement } from "react";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
@@ -174,6 +174,11 @@ export function PluginCapabilitiesSection({
         ) : null}
         {!detailQuery.isLoading && !detailQuery.isError && detail !== undefined ? (
           <>
+            {detail.warnings.map((warning) => (
+              <Text key={warning} role="supporting" className="plugin-warning">
+                {warning}
+              </Text>
+            ))}
             {surfaces.includes("port") || ports.ports.length > 0 ? (
               <PortSurfaceSection
                 configuration={configuration}

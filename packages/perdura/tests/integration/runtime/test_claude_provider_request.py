@@ -24,7 +24,6 @@ from perdura.abi.execution.network import (
     NetworkHttpRequestHead,
     TaskEgressUpstreamProxy,
 )
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import INSTANCE_CONFIGURATION_CHAIN
 from perdura.abi.plugin.provider import (
@@ -43,11 +42,15 @@ from perdura.abi.plugin.provider import (
     fingerprint_prompt_cache_prefix,
     fingerprint_prompt_cache_retained_tail,
 )
+from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
 from perdura.abi.plugin.provider_search import ProviderSearchRequest
+from perdura.app.code_run_submission import (
+    ModelAnswerRejected,
+    require_finished_answer,
+)
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.execution.output_limit_code import salvage_output_limit_code
-from perdura.infra.runtime.inference.output_processor import OutputProcessor
 from perdura.infra.runtime.inference.registry import (
     project_provider_config,
 )
@@ -58,10 +61,6 @@ from perdura.infra.runtime.sandbox.network_egress import (
     stream_http,
 )
 from perdura.kernel.execution.profile_config import ModelConfig, RetryConfig
-from perdura.kernel.execution.step_decision import (
-    StepCompletionShape,
-    classify_step_completion,
-)
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.claude_code_provider import service as claude_code_module
 from perdura.plugins.builtin.claude_code_provider.credentials import (
@@ -80,8 +79,6 @@ from perdura.plugins.builtin.litellm.sdk import bind
 from perdura.plugins.builtin.litellm.service import LiteLLMService
 from PIL import Image
 from returns.result import Failure, Result, Success
-
-pytestmark = pytest.mark.contract_family("runtime.provider")
 
 
 async def _complete(
@@ -417,6 +414,9 @@ async def test_a_picture_on_the_cache_boundary_reaches_anthropic(
             }
         )
         marked_message["tool_call_id"] = "call-chart"
+    if (provider, role) == ("claude-code", "assistant"):
+        # The Messages API takes pictures in user turns alone.
+        marked_message["content"] = [{"type": "text", "text": leading_text}]
     offset = len(leading_text) if role == "tool" else len("The")
     directive = PromptCacheDirective(
         message_index=len(messages),
@@ -707,12 +707,9 @@ async def test_output_limit_keeps_truncated_call_for_length_policy(
     )
     assert isinstance(result, Success)
     completion = result.unwrap()
-    decision = OutputProcessor().assess_success(
-        completion.content, completion.usage, completion.finish_reason
-    )
-    assert decision.finish_reason == "length"
+    assert normalize_finish_reason(completion.finish_reason) == "length"
     assert completion.tool_calls == ()
-    assert salvage_output_limit_code(completion) == (
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == (
         'kept = 1\nbody = """\nfirst line\nsecond'
     )
 
@@ -784,10 +781,6 @@ async def test_malformed_native_call_retains_measured_usage() -> None:
     completion = result.unwrap()
     assert completion.malformed_call is not None
     assert completion.malformed_call.arguments == "{invalid"
-    assert (
-        classify_step_completion(completion, mode=StepMode.NORMAL)
-        is StepCompletionShape.MALFORMED_CALL
-    )
     assert completion.usage == UsageMetrics(
         input_tokens=10, cached_input_tokens=0, output_tokens=5, total_tokens=15
     )
@@ -884,10 +877,7 @@ async def test_empty_output_limit_reaches_canonical_length_policy(
     )
     assert isinstance(result, Success)
     completion = result.unwrap()
-    decision = OutputProcessor().assess_success(
-        completion.content, completion.usage, completion.finish_reason
-    )
-    assert decision.finish_reason == "length"
+    assert normalize_finish_reason(completion.finish_reason) == "length"
 
 
 @pytest.mark.asyncio
@@ -1290,15 +1280,10 @@ async def test_a_call_withheld_at_the_output_limit_reaches_the_length_policy() -
     completion = result.unwrap()
     assert len(completion.tool_calls) == 1
     assert completion.tool_calls[0].arguments == {}
-    decision = OutputProcessor().assess_success(
-        completion.content, completion.usage, completion.finish_reason
-    )
-    assert decision.finish_reason == "length"
-    normalized = completion.model_copy(update={"finish_reason": decision.finish_reason})
-    assert (
-        classify_step_completion(normalized, mode=StepMode.NORMAL)
-        is StepCompletionShape.CUT_AT_LIMIT
-    )
+    assert normalize_finish_reason(completion.finish_reason) == "length"
+    normalized = completion.model_copy(update={"finish_reason": "length"})
+    with pytest.raises(ModelAnswerRejected):
+        require_finished_answer(normalized)
 
 
 def _sse_body(events: list[dict[str, object]]) -> bytes:
@@ -1523,7 +1508,7 @@ async def test_configured_reply_cap_is_lowered_to_a_smaller_model_maximum(
         update={
             "runtime": base.runtime.model_copy(
                 update={
-                    "step_execution": base.runtime.step_execution.model_copy(
+                    "execution": base.runtime.execution.model_copy(
                         update={"max_output_tokens": 5_000}
                     )
                 }

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.streaming_origin import EchoOrigin
@@ -38,11 +39,11 @@ from perdura.contracts.dashboard.context_permissions import (
 from perdura.contracts.dashboard.contexts import DashboardPersonalContextView
 from perdura.infra.runtime.sandbox import network_egress
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 async def _personal_context_permissions(client):
@@ -103,7 +104,7 @@ class _CurrentLineage:
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         nodes = []
         while context_id is not None:
-            record = (await self.runtime.snapshot(context_id)).record
+            record = (await view_context(self.runtime, context_id)).record
             nodes.append(record)
             context_id = record.parent_context_id
         return ContextLineage(
@@ -130,7 +131,7 @@ class _CurrentPolicyAdmission:
             )
 
 
-async def test_a_stored_rule_does_not_decide_and_always_allow_does(
+async def test_an_address_rule_is_refused_and_always_allow_decides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     contacts = []
@@ -181,9 +182,14 @@ async def test_a_stored_rule_does_not_decide_and_always_allow_does(
                     owner,
                     current,
                     _draft(current, denial),
-                    "stored-none",
+                    "address-none",
                 )
-                assert denied.status_code == 200, denied.text
+                assert denied.status_code == 400, denied.text
+                assert (
+                    "A rule cannot block or allow this: "
+                    f"task endpoint {echo.host}:{echo.port}. Set the sandbox mode"
+                ) in denied.text
+                assert await _personal_context_permissions(client) == (owner, current)
                 async with open_network.open_tcp(destination) as stream:
                     await stream.send(b"still-inside")
                     await stream.send_eof()

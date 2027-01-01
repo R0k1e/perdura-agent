@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from helpers.plugin_runtime_context import bare_runtime_context
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.plugin.declaration_document import kernel_registrar_document
 from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
@@ -21,7 +23,6 @@ from perdura.primitive.identities import (
     ContextId,
     PluginContentDigest,
     PluginName,
-    RunId,
 )
 
 
@@ -38,18 +39,19 @@ def _deferred(
         calls.append(owner)
         return provider
 
+    modules = PluginModulePackage(
+        name=PluginName(owner),
+        content_digest=PluginContentDigest("a" * 64),
+        root=Path("."),
+    )
     return DeferredRegistrar(
         kernel_registrar_document(
             reference, provider.ops(), held_handle_types=held_handle_types
         ),
         DeferredRuntime(
-            PluginModulePackage(
-                name=PluginName(owner),
-                content_digest=PluginContentDigest("a" * 64),
-                root=Path("."),
-            ),
+            modules,
             reference,
-            object(),
+            bare_runtime_context(modules),
             PluginKernelOpRegistrar,
             lambda package, reference: factory,
         ),
@@ -64,7 +66,13 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             async def connect() -> object:
                 return None
 
-            return (KernelOperationRegistration(name="mcp.connect", provider=connect),)
+            return (
+                KernelOperationRegistration(
+                    name="mcp.connect",
+                    provider=connect,
+                    ceiling=SyscallCeiling.INLINE,
+                ),
+            )
 
         async def shutdown(self) -> None:
             return None
@@ -81,13 +89,11 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             session_id: str,
             server_name: str | None,
             context_id: str,
-            run_id: str,
         ) -> bool:
-            return (session_id, server_name, context_id, run_id) == (
+            return (session_id, server_name, context_id) == (
                 "held",
                 "server",
                 "context",
-                "run",
             )
 
     calls: list[str] = []
@@ -107,7 +113,6 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             session_id="held",
             server_name="server",
             context_id=ContextId("context"),
-            run_id=RunId("run"),
         )
         is False
     )
@@ -121,7 +126,6 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             session_id="held",
             server_name="server",
             context_id=ContextId("context"),
-            run_id=RunId("run"),
         )
         is True
     )
@@ -130,7 +134,6 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
             session_id="unknown",
             server_name="server",
             context_id=ContextId("context"),
-            run_id=RunId("run"),
         )
         is False
     )
@@ -138,8 +141,7 @@ def test_deferred_session_proof_reads_only_the_acquired_provider() -> None:
         proof.mcp_session_is_owned(
             session_id="held",
             server_name="server",
-            context_id=ContextId("context"),
-            run_id=RunId("foreign"),
+            context_id=ContextId("foreign"),
         )
         is False
     )

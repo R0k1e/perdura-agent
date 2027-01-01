@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "secret-writes-never-hold-the-host"
+
+[change.source]
+kind = "agent_direction"
+summary = "A read of the secret store waits in a thread of its own that the process never waits for. The writes of the store, the deletion of left-over values and two reads still use the few threads the Host shares, for which its process waits at its end. A keychain that stays locked then keeps a stopped Host alive, and enough waiting writes leave no thread for anything else."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the stability work this repair belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked that writes and deletions of the secret store use the same kind of thread as its reads. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 2
+approved_base = "c37a1890188e0013069dd4bccc61c03811772f38" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Whatever the Host asks of the secret store waits in a thread of its own, which neither the stop of the Host nor the end of its process waits for."
+acceptance = ["A process ends while its store holds a write, the deletion of a replaced value or the deletion of a value that a write left.", "No call of the store runs in a thread the Host shares."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A store that is locked for reads and writes at once delays only those who need it."
+acceptance = ["On a real Host a write and a model request wait for the store while pages open and another Agent is created; both succeed once the store answers.", "The Host stops while both wait."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Code whose call waits for the secret store leaves its place to other Agents, by the rule every other wait follows."
+acceptance = ["With one place, another Agent's code runs while a write or a read of code waits for the store, and the waiting code goes on once the store answers."]
+
+[change.contract.autonomy]
+allowed = ["Move calls of the secret store to the thread its reads use"]
+requires_confirmation = ["Losing any user-visible feature or anything a released store kept"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Show that the process does not end while the store holds a write or a deletion, then give both the thread of the reads and lock the whole store on a real Host."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Show with one place that code waiting for the store keeps another Agent from running, then tell the lane where the store is waited for."

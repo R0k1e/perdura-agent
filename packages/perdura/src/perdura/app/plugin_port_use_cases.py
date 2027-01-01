@@ -36,16 +36,17 @@ from perdura.app.command_app_assets import read_command_app_asset
 from perdura.app.context_applications import effective_context_applications
 from perdura.app.context_runtime_queries import ContextRuntimeView
 from perdura.app.plugin_asset_access import PluginAssetGrantAuthority, PluginAssetReader
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.contracts.dashboard.plugins import PluginAssetContent
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import (
     CapabilityToken,
     ContextId,
+    InferenceAddress,
     PluginContentDigest,
     PluginName,
     PrincipalId,
-    RunId,
 )
 from pydantic import TypeAdapter
 from returns.result import Failure, Result, Success
@@ -53,72 +54,17 @@ from returns.result import Failure, Result, Success
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
-class PluginPortApplicationService(Protocol):
-    async def authenticate_bridge(
-        self,
-        bridge_token: CapabilityToken,
-    ) -> Result[BoundaryAuthorization, BoundaryError]: ...
-
-    async def authenticate_context_asset(
-        self,
-        *,
-        bridge_token: CapabilityToken,
-        context_id: ContextId,
-        plugin_name: str,
-    ) -> Result[BoundaryAuthorization, BoundaryError]: ...
-
-    async def dispatch_bridge_call(
-        self,
-        context: BoundaryCallContext,
-        *,
-        bridge_token: CapabilityToken,
-        port_name: str,
-        request: JsonObject,
-    ) -> Result[JsonValue, BoundaryError]: ...
-
-    async def read_context_asset(
-        self,
-        context: BoundaryCallContext,
-        *,
-        bridge_token: CapabilityToken,
-        context_id: ContextId,
-        plugin_name: str,
-        file_path: str,
-    ) -> Result[PluginAssetContent, BoundaryError]: ...
-
-
-class PluginPortRegistry(Protocol):
-    def list_plugin_ui_contributions(self) -> tuple[PluginUiRegistration, ...]: ...
-
-    def resolve_system_plugin_instance(
-        self, plugin_name: str
-    ) -> PluginInstanceKey | None: ...
-
-    def resolve_plugin_port(self, owner: str, port_name: str) -> PluginPort | None: ...
-
-    def resolve_plugin_port_provider(
-        self,
-        owner: str,
-        port_name: str,
-    ) -> PluginPortProvider | None: ...
-
-    def resolve_plugin_port_binding(
-        self,
-        binding_id: str,
-    ) -> PluginPortBinding | None: ...
-
-
 class PluginPortRuntime(Protocol):
-    def runtime_for(self, configuration: ResolvedContext) -> ContextRuntimeView: ...
+    def runtime_for(self, configuration: BuiltContext) -> ContextRuntimeView: ...
 
     async def require_context_access(self, context_id: ContextId) -> None: ...
 
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     async def plugin_configuration(
-        self, context_id: ContextId, run_id: RunId | None
-    ) -> ResolvedContext:
+        self, context_id: ContextId, inference_id: InferenceAddress | None
+    ) -> BuiltContext:
         """Read an available Context or its exact frozen Run configuration."""
         ...
 
@@ -129,7 +75,7 @@ class _ResolvedPluginPort:
     port: PluginPort
     provider: PluginPortProvider
     context_id: ContextId | None
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     data_dir: Path | None = None
 
 
@@ -149,7 +95,7 @@ class AppPortCallRefused(ValueError):
 class PluginPortUseCases:
     def __init__(
         self,
-        registry: PluginPortRegistry,
+        registry: PluginRegistry,
         asset_grants: PluginAssetGrantAuthority,
         runtime: PluginPortRuntime,
         asset_reader: PluginAssetReader,
@@ -254,7 +200,7 @@ class PluginPortUseCases:
             if binding is None:
                 raise LookupError("Plugin asset capability no longer exists")
             configuration = await self._runtime.plugin_configuration(
-                context_id, binding.run_id
+                context_id, binding.inference_id
             )
             self._require_activation(binding, self._runtime.state, configuration)
             matches = tuple(
@@ -395,10 +341,10 @@ class PluginPortUseCases:
                     binding,
                     application.binding.content_digest,
                 )
-            if binding.run_id is not None:
+            if binding.inference_id is not None:
                 configuration = await self._runtime.plugin_configuration(
                     binding.context_id,
-                    binding.run_id,
+                    binding.inference_id,
                 )
         registry = (
             self._registry
@@ -420,7 +366,7 @@ class PluginPortUseCases:
             port=port,
             provider=provider,
             context_id=binding.context_id,
-            run_id=binding.run_id,
+            inference_id=binding.inference_id,
             data_dir=(
                 None
                 if binding.context_id is None
@@ -464,13 +410,13 @@ class PluginPortUseCases:
             port=port,
             provider=provider,
             context_id=None,
-            run_id=None,
+            inference_id=None,
         )
 
     @staticmethod
     def _require_activation(
         binding: PluginPortBinding,
-        instance_state: InstanceState,
+        instance_state: InstanceRows,
         configuration: ResolvedContext | None,
     ) -> None:
         if binding.instance_key.owner_kind is OwnerScopeKind.INSTANCE:
@@ -520,7 +466,7 @@ async def _invoke_port(
         instance_key=resolved.instance_key,
         port_name=resolved.port.name,
         context_id=resolved.context_id,
-        run_id=resolved.run_id,
+        inference_id=resolved.inference_id,
         request=request,
         data_dir=resolved.data_dir,
     )
@@ -530,11 +476,11 @@ async def _invoke_port(
 
 
 async def dispatch_context_plugin_port(
-    registry: PluginPortRegistry,
+    registry: PluginRegistry,
     *,
     instance_key: PluginInstanceKey,
     context_id: ContextId,
-    run_id: RunId | None,
+    inference_id: InferenceAddress | None,
     port_name: str,
     request: JsonObject,
     data_dir: Path,
@@ -546,14 +492,14 @@ async def dispatch_context_plugin_port(
     if port is None or provider is None:
         raise LookupError("Context Plugin port is unavailable")
     return await _invoke_port(
-        _ResolvedPluginPort(instance_key, port, provider, context_id, run_id, data_dir),
+        _ResolvedPluginPort(
+            instance_key, port, provider, context_id, inference_id, data_dir
+        ),
         request,
     )
 
 
 __all__ = [
-    "PluginPortApplicationService",
-    "PluginPortRegistry",
     "PluginPortRuntime",
     "PluginPortUseCases",
     "dispatch_context_plugin_port",

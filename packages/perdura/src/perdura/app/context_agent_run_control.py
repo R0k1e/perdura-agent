@@ -3,10 +3,12 @@
 from collections.abc import Callable
 
 from perdura.abi.context import ContextControlAction
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
@@ -41,14 +43,14 @@ class ContextAgentRunControl:
     ) -> JsonObject:
         operation = ContextHostOperation(f"agents.{action.value}")
         if context_id == caller.context_id:
-            # An Agent ends its own goal with return or RunFailed; controls act
-            # on Agents below it.
+            # An Agent ends its own execution with return or RunFailed;
+            # controls act on Agents below it.
             raise ContextAccessDenied(
-                f"An Agent does not {action.value} its own Context: end the goal "
-                "with return, or raise RunFailed"
+                f"An Agent does not {action.value} its own Context: end the "
+                "execution with return, or raise RunFailed"
             )
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller,
                 operation,
                 {"context_id": context_id},
@@ -72,9 +74,7 @@ class ContextAgentRunControl:
                         occurred_at=self._clock(),
                         source=EndpointMessageSource(
                             kind=MessageSourceKind.ENDPOINT,
-                            endpoint_id=source.run(
-                                caller.run_id
-                            ).responsible_endpoint_id,
+                            endpoint_id=context_endpoint_id(caller.context_id),
                         ),
                     ),
                 ),

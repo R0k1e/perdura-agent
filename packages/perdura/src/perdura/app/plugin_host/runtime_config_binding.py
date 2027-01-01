@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.context import ContextRevision
@@ -25,26 +25,30 @@ from perdura.abi.plugin.im_profile import (
     resolve_im_profile_owner,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind, PluginBinding
-from perdura.abi.plugin.permission import MessagingAccountPermissionObject
+from perdura.abi.plugin.permission import (
+    MessagingAccountPermissionObject,
+    PermissionDeniedError,
+)
 from perdura.abi.plugin.runtime_settings import (
     RuntimeConfigSecretBindingMetadataPort,
     ToolRuntimeConfigServicePort,
 )
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import (
     ConfigValueKind,
     SecretBindingMetadata,
     SecretResolverPort,
 )
 from perdura.app.secret_operations import (
-    SecretBindingKey,
-    SecretBindingOwnerKind,
     SecretOperationPort,
     effective_secret_bindings,
     resolve_context_secrets,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
+from perdura.app.secret_reads import released_read, with_secrets
+from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.models import ContextPluginConfiguration
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.plugin_configuration import (
     PluginConfigurationLayer,
     PluginConfigurationValueSource,
@@ -57,9 +61,7 @@ from perdura.primitive.identities import ContextId, PluginName, SecretRevision
 from pydantic import JsonValue, TypeAdapter
 
 if TYPE_CHECKING:
-    from perdura.app.context_runtime_queries import ContextRuntimeQueries
     from perdura.app.plugin_host.registry import PluginRegistry
-    from perdura.kernel.execution.directives import RunActivation
 
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
@@ -72,7 +74,7 @@ class RuntimeConfigPayloadSource(Protocol):
 
 class InstanceRuntimeConfigState(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
 
 def im_credential_fingerprint(
@@ -145,6 +147,12 @@ class InstanceIMAdapterConfig:
             "configured; configure it again"
         )
 
+    def prohibition(self, profile: GatewayProfile) -> str | None:
+        """None: an Instance account serves every Context, so no rule stops it."""
+
+        del profile
+        return None
+
     def is_profile_enabled(self, profile: GatewayProfile) -> bool:
         return self._selected_profile(profile, caller="is_profile_enabled").enabled
 
@@ -206,6 +214,7 @@ class ContextIMAdapterConfig:
     resolver: SecretResolverPort
     owner: IMProfileOwner
     inheritance_units: Callable[[str], tuple[PluginConfigInheritanceUnit, ...]]
+    lineage: Callable[[], ContextLineage]
 
     @property
     def secret_resolver(self) -> SecretResolverPort:
@@ -240,6 +249,40 @@ class ContextIMAdapterConfig:
         """None: a Context account is connected from its resolved configuration."""
 
         del profile
+        return None
+
+    def prohibition(self, profile: GatewayProfile) -> str | None:
+        """What a rule stored by now says against connecting this account."""
+
+        selected = self._selected_profile(profile)
+        bindings = context_secret_bindings(self.configuration)
+        identity = selected.account_identity
+        account = (
+            ()
+            if identity is None
+            else (
+                MessagingAccountPermissionObject(
+                    instance_id=LOCAL_INSTANCE_ID,
+                    owner=profile.owner,
+                    platform=profile.platform,
+                    profile_name=profile.connection_name,
+                    account_identity=identity.principal,
+                    service_identity=identity.service,
+                ),
+            )
+        )
+        try:
+            require_not_forbidden(
+                self.lineage(),
+                *account,
+                *(
+                    secret_binding_object(LOCAL_INSTANCE_ID, bindings[item.name])
+                    for item in selected.secret_refs.values()
+                    if item.name in bindings
+                ),
+            )
+        except PermissionDeniedError as error:
+            return error.refusal
         return None
 
     def is_profile_enabled(self, profile: GatewayProfile) -> bool:
@@ -288,7 +331,7 @@ class ProjectedRuntimeConfigService(ToolRuntimeConfigServicePort):
         return dict(self.payload)
 
     def read_secret_values(self) -> dict[str, str]:
-        return dict(self.secret_value_reader())
+        return dict(released_read(self.secret_value_reader))
 
     def read_secret_bindings(self) -> dict[str, SecretBindingMetadata]:
         return dict(self.secret_bindings)
@@ -315,12 +358,28 @@ class PluginRuntimeConfigBinding(ToolRuntimeConfigServicePort):
         return self.source.read_plugin_config_payload(normalized_name)
 
     def read_secret_values(self) -> dict[str, str]:
-        return self.source.read_secret_values()
+        return released_read(self.source.read_secret_values)
 
     def read_secret_bindings(self) -> dict[str, SecretBindingMetadata]:
         if not isinstance(self.source, RuntimeConfigSecretBindingMetadataPort):
             raise TypeError("Runtime configuration has no secret binding provenance")
         return self.source.read_secret_bindings()
+
+
+def context_secret_bindings(
+    configuration: ResolvedContext,
+) -> dict[str, SecretBindingMetadata]:
+    """Every secret binding this Context sees, with the Context that declares it."""
+
+    return {
+        str(item.name): SecretBindingMetadata(
+            name=item.name,
+            owner=IMProfileOwner.context(item.origin.context_id),
+            binding_identity=item.binding.binding_identity,
+        )
+        for item in configuration.secrets
+        if item.binding is not None
+    }
 
 
 def opaque_secret_names(value: object) -> frozenset[str]:
@@ -443,68 +502,6 @@ def project_context_im_profiles(
     return tuple(profiles)
 
 
-def build_instance_runtime_config(
-    *,
-    runtime: InstanceRuntimeConfigState,
-    backend: SecretOperationPort,
-    plugin_name: str,
-    required_secret_names: frozenset[str],
-) -> ProjectedRuntimeConfigService:
-    """Bind committed Instance Plugin config to exact secret revisions."""
-
-    committed = runtime.state.plugins.config_for(PluginName(plugin_name))
-    if committed is None:
-        raise RuntimeError(
-            "build_instance_runtime_config: committed gateway connection requires "
-            f"Instance Plugin configuration; plugin_name={plugin_name!r}"
-        )
-    payload = validate_plugin_config_payload(
-        committed.values,
-        plugin_name=plugin_name,
-        scope="instance",
-    )
-    bindings = {
-        str(binding.name): binding.revision
-        for binding in runtime.state.settings.secret_bindings
-    }
-    secret_values: dict[str, str] = {}
-    for name in sorted(required_secret_names):
-        revision = bindings.get(name)
-        if revision is None:
-            raise RuntimeError(
-                "build_instance_runtime_config: committed gateway connection "
-                "requires an exact Instance secret binding; "
-                f"plugin_name={plugin_name!r} secret_name={name!r}"
-            )
-        key = SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.INSTANCE,
-            owner_id=str(LOCAL_INSTANCE_ID),
-            name=name,
-        )
-        value = backend.resolve(key, revision)
-        if value is None:
-            raise RuntimeError(
-                "build_instance_runtime_config: committed gateway connection secret "
-                "does not resolve to its exact backend revision; "
-                f"plugin_name={plugin_name!r} secret_name={name!r} "
-                f"revision={revision!r}"
-            )
-        secret_values[name] = value
-    return ProjectedRuntimeConfigService(
-        payload=payload,
-        secret_value_reader=lambda: dict(secret_values),
-        secret_bindings={
-            str(binding.name): SecretBindingMetadata(
-                name=binding.name,
-                owner=IMProfileOwner.instance(),
-                binding_identity=binding.binding_identity,
-            )
-            for binding in runtime.state.settings.secret_bindings
-            if str(binding.name) in required_secret_names
-        },
-    )
-
-
 @dataclass(frozen=True)
 class DisclosedConfigValue:
     """One configuration value as a read gives it.
@@ -592,8 +589,13 @@ def project_context_runtime_config(
     configuration: ResolvedContext,
     registry: PluginRegistry,
     secret_backend: SecretOperationPort,
+    lineage: Callable[[], ContextLineage] | None = None,
 ) -> ProjectedRuntimeConfigService:
-    """Project the selected declarations and secret revisions with their exact Plugin."""
+    """Project the selected declarations and secret revisions with their exact Plugin.
+
+    ``lineage`` reads the Context as it is when a value is asked for: a stored
+    rule may forbid the value by then. Without it no value is given.
+    """
     effective = effective_context_plugin_configuration(
         configuration,
         name,
@@ -620,32 +622,52 @@ def project_context_runtime_config(
         )
     )
     required_names = opaque_secret_names(payload) | declared_names
+    # Argument-level SecretRefs can name any visible Context binding, not
+    # only dependencies declared in this Plugin's configuration. This is
+    # lineage metadata; the value reader keeps its narrower selection.
+    secret_bindings = context_secret_bindings(configuration)
+
+    def secret_values() -> dict[str, str]:
+        names = required_names & secret_bindings.keys()
+        if not names:
+            return {}
+        if lineage is None:
+            raise PermissionError("This configuration was read without its secrets")
+        require_not_forbidden(
+            lineage(),
+            *(
+                secret_binding_object(LOCAL_INSTANCE_ID, secret_bindings[name])
+                for name in sorted(names)
+            ),
+        )
+        return resolve_context_secrets(
+            backend=secret_backend, configuration=configuration, names=names
+        )
+
     return ProjectedRuntimeConfigService(
         payload=payload,
-        secret_value_reader=lambda: resolve_context_secrets(
-            backend=secret_backend,
-            configuration=configuration,
-            names=required_names,
-        ),
+        secret_value_reader=secret_values,
         value_sources=tuple(
             plugin_config_value_source(item) for item in effective.value_sources
         ),
-        # Argument-level SecretRefs can name any visible Context binding, not
-        # only dependencies declared in this Plugin's configuration. This is
-        # lineage metadata; the value reader above keeps its narrower selection.
-        secret_bindings={
-            str(item.name): SecretBindingMetadata(
-                name=item.name,
-                owner=IMProfileOwner.context(item.origin.context_id),
-                binding_identity=item.binding.binding_identity,
-            )
-            for item in configuration.secrets
-            if item.binding is not None
-        },
+        secret_bindings=secret_bindings,
         credential_admissions=_current_authenticated_setup_admissions(
             name, configuration
         ),
     )
+
+
+async def with_values_at_hand(
+    config: ProjectedRuntimeConfigService,
+) -> ProjectedRuntimeConfigService:
+    """The configuration of one call, for code that cannot wait for a value."""
+
+    try:
+        values = await with_secrets(config.read_secret_values)
+    except PermissionError:
+        # The rule that forbids them says so to whoever reads them.
+        return config
+    return replace(config, secret_value_reader=lambda: values)
 
 
 def _runtime_plugin_binding(
@@ -731,58 +753,14 @@ def _admission_is_current_setup(
     )
 
 
-@dataclass(frozen=True)
-class RunRuntimeConfigResolverFactory:
-    queries: ContextRuntimeQueries
-    secret_backend: SecretOperationPort
-    registry: Callable[[ResolvedContext], PluginRegistry]
-
-    def __call__(self, *, activation: RunActivation) -> RuntimeConfigResolver:
-        async def resolve(plugin_name: str) -> ProjectedRuntimeConfigService:
-            invocation = activation.run.invocation
-            await self.queries.require_context_access(invocation.context_id)
-            admitted = await self.queries.plugin_configuration(
-                invocation.context_id, invocation.run_id
-            )
-            name = PluginName(plugin_name)
-            configuration = (
-                await self._current_email_configuration(
-                    invocation.context_id, name, admitted
-                )
-                if name == "email"
-                else admitted
-            )
-            return project_context_runtime_config(
-                name,
-                configuration=configuration,
-                registry=self.registry(admitted),
-                secret_backend=self.secret_backend,
-            )
-
-        return resolve
-
-    async def _current_email_configuration(
-        self, context_id: ContextId, name: PluginName, admitted: ResolvedContext
-    ) -> ResolvedContext:
-        # Email effects use current account declarations and credential bindings.
-        # Setup can commit those during the Run that admitted this exact Plugin.
-        async with self.queries.current_lineage(context_id) as lineage:
-            current = self.queries.resolve_lineage(lineage)
-        binding = _runtime_plugin_binding(name, admitted)
-        if binding is None or _runtime_plugin_binding(name, current) != binding:
-            raise PermissionError("Email Plugin binding changed after Run admission")
-        return current
-
-
 __all__ = [
     "ContextIMAdapterConfig",
     "DisclosedConfigValue",
     "InstanceIMAdapterConfig",
     "PluginRuntimeConfigBinding",
     "ProjectedRuntimeConfigService",
-    "RunRuntimeConfigResolverFactory",
     "RuntimeConfigPayloadSource",
-    "build_instance_runtime_config",
+    "RuntimeConfigResolver",
     "disclose_config_value",
     "effective_context_plugin_configuration",
     "opaque_secret_names",

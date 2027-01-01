@@ -9,6 +9,8 @@ change its import path.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from perdura.abi.context_observation import (
     ContextSubscriptionObservation,
     subscription_line,
@@ -17,7 +19,6 @@ from perdura.abi.execution.reference_input import StepReferenceAvailable
 from perdura.abi.notice.agent_context import (
     AgentDataPlane,
     AgentDataPlaneContribution,
-    AgentDataPlaneNamespaceObservation,
     AgentDataPlaneNamespaceRecovery,
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
@@ -27,15 +28,15 @@ from perdura.abi.notice.agent_context import (
     SectionPlacement,
     TranscriptPresentation,
 )
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.events import (
     FileEventSource,
     FilesystemWatchSource,
 )
 from perdura.kernel.execution.agent_prompt_instruction_entries import (
-    InstructionEntry,
     declared_instruction_entry,
-    render_instruction_entries,
+    instruction_section,
     skill_instruction_entry,
 )
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
@@ -45,12 +46,14 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_handles_section,
     render_variables_section,
 )
-from perdura.kernel.execution.agent_prompt_sections import me_binding, section_notation
+from perdura.kernel.execution.agent_prompt_sections import (
+    PromptEntry,
+    PromptSection,
+    me_binding,
+    section_notation,
+)
 from perdura.kernel.execution.invocation_boundary import InvocationBoundary
 from perdura.kernel.execution.transcript_presentation import present_sections
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import OccurredAt
-from pydantic import JsonValue, TypeAdapter, ValidationError
 
 
 def render_data_plane_sections(
@@ -68,16 +71,35 @@ def render_data_plane_sections(
     )
 
 
+def model_change_section(
+    previous_model: str | None, model: str | None
+) -> AgentDataPlaneSection | None:
+    """A conversation's actual model change, absent on its unchanged turns."""
+    if previous_model is None or model is None or previous_model == model:
+        return None
+    return AgentDataPlaneSection(
+        kind="model_change",
+        title="Model Change",
+        body=f"# model: {previous_model} → {model}",
+        placement=SectionPlacement.STATE,
+    )
+
+
+@dataclass(frozen=True)
+class DataPlaneSection:
+    kind: AgentDataPlaneSectionKindValue
+    placement: SectionPlacement
+    section: PromptSection
+
+
 def build_data_plane_sections(
     *,
     plane: AgentDataPlane,
-    run: RunRecord,
     namespace: AgentDataPlaneNamespaceObservation,
-    run_started_at: OccurredAt,
     namespace_recovery: AgentDataPlaneNamespaceRecovery | None = None,
     invocation: InvocationBoundary | None = None,
     presentation: TranscriptPresentation = TranscriptPresentation.STATE_PROJECTING,
-) -> tuple[AgentDataPlaneSection, ...]:
+) -> tuple[DataPlaneSection, ...]:
     """Render the Data Plane as the Agent's live namespace: each entry's label is
     its code access path, and the notation matches the entry's nature (namespace
     names, records, or text) rather than a uniform JSON dump.
@@ -95,46 +117,41 @@ def build_data_plane_sections(
     the order.
     """
 
-    definition: list[AgentDataPlaneSection] = []
-    state: list[AgentDataPlaneSection] = []
+    definition: list[DataPlaneSection] = []
+    state: list[DataPlaneSection] = []
 
     def append(
         kind: AgentDataPlaneSectionKindValue,
         title: str,
         body: str,
         placement: SectionPlacement,
+        *,
+        name: str | None = None,
     ) -> None:
         target = definition if placement is SectionPlacement.DEFINITION else state
         target.append(
-            AgentDataPlaneSection(
-                kind=kind, title=title, body=body, placement=placement
+            DataPlaneSection(
+                kind, placement, PromptSection.single(title, body, name=name)
             )
         )
 
     append(
         AgentDataPlaneSectionKind.CONTEXT,
         "Me",
-        _render_me_section(plane),
+        "\n".join(
+            (
+                me_binding(
+                    "me.instructions", python_literal(plane.context.instructions)
+                ),
+                *me_binding_lines(plane),
+            )
+        ),
         SectionPlacement.DEFINITION,
     )
-    # Instructions is a state section, the first of the state segment: a Skill
-    # activated or an entry contributed on a Step must reach the next Step, and
-    # the definition segment is frozen between jumps. Declared AGENTS.md content
-    # precedes activated Skill bodies: the first is standing instruction for
-    # every Task in its scope, the second is a procedure activated for this one,
-    # and a reader meets the frame before the procedure. Each entry is one
-    # comment naming its source followed by that source's text verbatim
-    # (`agent_prompt_instruction_entries`); the attributes the bracketed header
-    # used to carry were constants nothing acted on.
-    declared_entries: list[InstructionEntry] = []
+    declared_entries: list[PromptEntry] = []
     remaining_contributions: list[AgentDataPlaneContribution] = []
     for contribution in plane.contributions:
-        kind = (
-            contribution.kind.value
-            if isinstance(contribution.kind, AgentDataPlaneSectionKind)
-            else contribution.kind
-        )
-        if kind == AgentDataPlaneSectionKind.INSTRUCTIONS.value:
+        if contribution.kind == AgentDataPlaneSectionKind.INSTRUCTIONS:
             declared_entries.append(
                 declared_instruction_entry(
                     source=contribution.source, body=contribution.body
@@ -150,11 +167,12 @@ def build_data_plane_sections(
         ),
     )
     if instruction_entries:
-        append(
-            AgentDataPlaneSectionKind.INSTRUCTIONS,
-            "Instructions",
-            render_instruction_entries(instruction_entries),
-            SectionPlacement.STATE,
+        state.append(
+            DataPlaneSection(
+                AgentDataPlaneSectionKind.INSTRUCTIONS,
+                SectionPlacement.STATE,
+                instruction_section(instruction_entries),
+            )
         )
     if plane.active_subscriptions:
         append(
@@ -166,23 +184,17 @@ def build_data_plane_sections(
             ),
             SectionPlacement.STATE,
         )
-    append(
-        "goal_state",
-        "Goal",
-        f"# status: {plane.context.goal_status.value}",
-        SectionPlacement.STATE,
-    )
-    if (
-        invocation is not None
-        and invocation.model is not None
-        and invocation.previous_model is not None
-    ):
-        append(
-            "model_change",
-            "Model Change",
-            f"# model: {invocation.previous_model} → {invocation.model}",
-            SectionPlacement.STATE,
+    if invocation is not None:
+        changed_model = model_change_section(
+            invocation.previous_model, invocation.model
         )
+        if changed_model is not None:
+            append(
+                changed_model.kind,
+                changed_model.title,
+                changed_model.body,
+                changed_model.placement,
+            )
     for contribution in remaining_contributions:
         if contribution.kind == "execution_boundary":
             continue
@@ -194,6 +206,7 @@ def build_data_plane_sections(
             contribution.title,
             contribution.body,
             contribution.placement,
+            name=contribution.owner,
         )
     # What the Agent's own conversation prefix was replaced by, on a run that
     # summarizes the transcript instead of indexing Code History. It sits
@@ -358,24 +371,17 @@ def _interrupted_call_lines(
     return lines
 
 
-def _arguments_literal(excerpt: str) -> str:
-    try:
-        value = TypeAdapter(JsonValue).validate_json(excerpt)
-    except ValidationError:
-        return excerpt
-    return python_literal(value)
+def me_binding_lines(plane: AgentDataPlane) -> tuple[str, ...]:
+    """Each directory, delivered input and setting of ``me``, with its meaning.
 
-
-def _render_me_section(plane: AgentDataPlane) -> str:
-    """Render each available Me binding with its registered meaning.
-
-    Directory values use the Agent's symbolic roots. Creation arguments and
-    return shape remain here; changes to these frozen lines travel as state
-    deltas until the definition is rebuilt.
+    Directory values use the Agent's symbolic roots. Changes to these frozen
+    lines travel as state deltas until the definition is rebuilt.
     """
 
-    lines = [
-        me_binding("me.goal", python_literal(plane.context.goal)),
+    lines: list[str] = [
+        "# me.get(id) · await me.history(refs=[...]) · me.context.{standing,"
+        "history,tail,state} · await me.maintain(reason) · "
+        "await me.capabilities() · me.instructions · me.started_at · me.tools"
     ]
     filesystem = plane.filesystem
     if filesystem.workdir:
@@ -386,16 +392,6 @@ def _render_me_section(plane: AgentDataPlane) -> str:
         lines.append(me_binding("me.userdir", "<Personal user directory>"))
     elif filesystem.user_root:
         lines.append("# me.userdir is me.workspace.")
-    if plane.context.arguments_excerpt is not None:
-        lines.append(
-            me_binding(
-                "me.context.args", _arguments_literal(plane.context.arguments_excerpt)
-            )
-        )
-    if plane.context.return_shape_excerpt is not None:
-        lines.append(
-            me_binding("me.context.returns", plane.context.return_shape_excerpt)
-        )
     for reference in plane.context.reference_inputs:
         if isinstance(reference, StepReferenceAvailable):
             lines.append(
@@ -415,7 +411,7 @@ def _render_me_section(plane: AgentDataPlane) -> str:
                 "me.settings.user_timezone", python_literal(policy.user_timezone)
             )
         )
-    return "\n".join(lines)
+    return tuple(lines)
 
 
 def _subscription_line(
@@ -463,6 +459,9 @@ def _agent_path(path: str, plane: AgentDataPlane) -> str:
 
 
 __all__ = [
+    "DataPlaneSection",
     "build_data_plane_sections",
+    "me_binding_lines",
+    "model_change_section",
     "render_data_plane_sections",
 ]

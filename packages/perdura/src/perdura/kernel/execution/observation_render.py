@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pprint
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -7,9 +8,14 @@ from typing import Protocol, runtime_checkable
 
 from perdura.abi.plugin.security import OpaqueSecretRef, agent_json_of_secret_ref
 from perdura.kernel.execution.handle_introspection import is_handle_value
-from perdura.primitive.text import clip_cell, clip_list
+from perdura.primitive.text import Keep, clip_cell, clip_list, fold_text, next_call
 
 VALUE_EXCERPT_CHARS = 400
+# What a CodeRun's last expression shows the Agent: the stdout budget, so a
+# value is read as fully as printed output is.
+RESULT_TEXT_CHARS = 4_000
+# A repr up to this long stays on one line.
+_ONE_LINE_CHARS = 160
 VARIABLES_TABLE_COLUMN_LIMIT = 8
 
 
@@ -52,31 +58,6 @@ def executed_line_count(*, failure_location: str) -> int | None:
         return None
     failed_line = int(match.group(1))
     return max(0, failed_line - 1)
-
-
-def failure_boundary_statement(*, failure_location: str) -> str:
-    """State a failure location without inventing a dynamic execution frontier.
-
-    An ``agent_code:<n>`` location identifies the source line that raised, but
-    loops, branches, comprehensions and ``finally`` blocks mean the source
-    line is not a complete execution trace. Effects already recorded by the
-    runtime remain known; unrecorded effects are unknown and no rollback is
-    implied. Kernel refusals retain their location without pretending that an
-    Agent-code line ran.
-    """
-
-    count = executed_line_count(failure_location=failure_location)
-    if count is None:
-        return (
-            f"This Step was refused at {failure_location!r}, not by a raise "
-            "inside Agent code, so no executed-line boundary applies."
-        )
-    reached = count + 1
-    return (
-        f"line {reached} of this Step's Agent code raised. The source location "
-        "is not a complete execution trace: recorded effects remain known, "
-        "unrecorded effects are unknown, and no rollback is implied."
-    )
 
 
 # Every character `str.splitlines` treats as a line boundary, mapped to its
@@ -309,6 +290,38 @@ def build_value_excerpt(value: object, max_len: int) -> str:
     return trunc_repr(to_single_line(_bounded_value_text(value, max_len)), max_len)
 
 
+def build_result_text(value: object, max_len: int = RESULT_TEXT_CHARS) -> str:
+    """The value a CodeRun's last expression returned, as the Agent reads it.
+
+    A value whose repr fits one line reads as that repr. A longer text is
+    shown as itself and a longer list, tuple or dict as its repr laid out one
+    item per line; anything else is its bounded value text. A value past the
+    budget keeps its start and one omission line.
+    """
+
+    try:
+        projected = _agent_json_secret_refs(value)
+        full = repr(projected)
+    except Exception:
+        return f"<{type(value).__name__}>"
+    if len(full) <= _ONE_LINE_CHARS:
+        text = _bounded_value_text(value, max_len)
+    elif isinstance(projected, str):
+        text = projected
+    elif isinstance(projected, dict | list | tuple) and not (
+        _is_flat_handle_container(projected) and _iter_handle_values(projected)
+    ):
+        text = pprint.pformat(projected, width=_ONE_LINE_CHARS, sort_dicts=False)
+    else:
+        text = _bounded_value_text(value, max_len)
+    return fold_text(
+        text,
+        limit=max_len,
+        keep=Keep.START,
+        where=next_call("show() on a name bound to the value"),
+    ).text
+
+
 def _agent_json_secret_refs(value: object) -> object:
     """Replace each OpaqueSecretRef with the placeholder the Agent reads.
 
@@ -403,15 +416,11 @@ def _bounded_value_text(value: object, max_len: int) -> str:
     return trunc_repr(full, max_len)
 
 
-def build_var_context(value: object, max_len: int) -> str:
-    return build_value_excerpt(value, max_len)
-
-
 __all__ = [
+    "RESULT_TEXT_CHARS",
+    "build_result_text",
     "build_value_excerpt",
-    "build_var_context",
     "executed_line_count",
-    "failure_boundary_statement",
     "to_single_line",
     "trunc_repr",
 ]

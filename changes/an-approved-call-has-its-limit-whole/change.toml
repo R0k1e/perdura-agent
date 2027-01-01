@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "an-approved-call-has-its-limit-whole"
+
+[change.source]
+kind = "human_direction"
+summary = "Failures of earlier runs that had no known cause are traced to one: an approved call ended as unknown although its work had not begun, and a test of the Feishu connection found a callback pending."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "Directed that a fault is traced to its cause and repaired there. The coordinating Agent ordered this work; the repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "40d1f38916f26f806a747566dab4e3a9555b0180" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "What the runtime needs to admit and to start a call takes nothing from the time its work has."
+acceptance = ["A limit the Agent stated bounds the admission, and counts again from the committed start.", "The commit of a start does not use the limit up.", "A call cut before its start is recorded timed out, and one cut after it as unknown, as before."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Feishu connection tests deliver as the SDK does."
+acceptance = ["A message reaches the adapter through the SDK's own receive loop, on the thread of its connection.", "A callback that ends slowly does not meet the next connection."]
+
+[change.contract.autonomy]
+allowed = ["Change when the limit of a call starts to count", "Change how the Feishu tests deliver a message"]
+requires_confirmation = ["Any relaxed expectation", "Changing which limit applies to a call"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Hold the admission and the commit of a start in a test on a real Host, then count the limit from the start."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Hold the end of a callback, then deliver through the SDK's receive loop."

@@ -1,50 +1,22 @@
 import { Cluster, Grid, Text } from "@/primitives/StyleUtilities";
 import { ArrowSquareOut } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
 import type { DashboardIMPresenceViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
+import { CARD_QR_COLORS, useQrImage } from "@/primitives/useQrImage";
+
+const PRESENCE_QR = { color: CARD_QR_COLORS, width: 180 };
 
 /**
- * One live IM connection as a person needs it: which bot to write to, and
- * whether the connection hears them. While the connection still waits for a
- * first message, the bot's own chat link and its QR make the right bot the
- * one the person opens.
+ * One IM connection as a person needs it: which bot to write to, and
+ * whether the connection hears them or why it may not connect. While the
+ * connection still waits for a first message, the bot's own chat link and its
+ * QR make the right bot the one the person opens.
  */
 export function PluginIMPresenceCard({ presence }: { presence: DashboardIMPresenceViewOutput }) {
-  const [qrImage, setQrImage] = useState("");
   const openUrl = presence.awaiting_first_message ? presence.open_url : "";
 
-  useEffect(() => {
-    let cancelled = false;
-    if (openUrl === "") {
-      setQrImage("");
-      return () => {
-        cancelled = true;
-      };
-    }
-    void import("qrcode")
-      .then((module) => module.toDataURL(openUrl, {
-        color: { dark: "#26221d", light: "#ffffff" },
-        errorCorrectionLevel: "M",
-        margin: 1,
-        width: 180,
-      }))
-      .then((value) => {
-        if (!cancelled) {
-          setQrImage(value);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setQrImage("");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [openUrl]);
-
+  const { image: qrImage } = useQrImage(openUrl, PRESENCE_QR);
   const botName = presence.bot_name === "" ? presence.name : presence.bot_name;
   return (
     <Grid as="section" columns="single" gap="normal"
@@ -77,29 +49,36 @@ export function PluginIMPresenceCard({ presence }: { presence: DashboardIMPresen
           )}
         </Grid>
       )}
-      <Grid as="dl" columns="implicit" gap="tight" className="plugin-im-presence-activity">
-        <div>
-          <dt>{t("plugins.detail.imPresenceLastReceived")}</dt>
-          <dd>
-            {presence.last_received_at === null
-              ? t("plugins.detail.imPresenceNothingReceived")
-              : formatAbsoluteInstant(presence.last_received_at)}
-          </dd>
-        </div>
-        <div>
-          <dt>{t("plugins.detail.imPresenceLastDrop")}</dt>
-          <dd>
-            {presence.last_drop_reason === "" ? t("plugins.detail.none") : (
-              <>
-                <code>{presence.last_drop_reason}</code>
-                {presence.last_dropped_at === null ? null : (
-                  <> · {formatAbsoluteInstant(presence.last_dropped_at)}</>
-                )}
-              </>
-            )}
-          </dd>
-        </div>
-      </Grid>
+      {presence.refusal !== "" ? (
+        <Grid columns="single" gap="tight">
+          <p>{t("plugins.detail.imPresenceRefused")}</p>
+          <p>{presence.refusal}</p>
+        </Grid>
+      ) : (
+        <Grid as="dl" columns="implicit" gap="tight" className="plugin-im-presence-activity">
+          <div>
+            <dt>{t("plugins.detail.imPresenceLastReceived")}</dt>
+            <dd>
+              {presence.last_received_at === null
+                ? t("plugins.detail.imPresenceNothingReceived")
+                : formatAbsoluteInstant(presence.last_received_at)}
+            </dd>
+          </div>
+          <div>
+            <dt>{t("plugins.detail.imPresenceLastDrop")}</dt>
+            <dd>
+              {presence.last_drop_reason === "" ? t("plugins.detail.none") : (
+                <>
+                  <code>{presence.last_drop_reason}</code>
+                  {presence.last_dropped_at === null ? null : (
+                    <> · {formatAbsoluteInstant(presence.last_dropped_at)}</>
+                  )}
+                </>
+              )}
+            </dd>
+          </div>
+        </Grid>
+      )}
     </Grid>
   );
 }

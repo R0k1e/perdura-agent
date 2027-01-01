@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-plugin-configuration-read-race"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the v7 Runtime convergence plan authorized on 2026-12-18. The show member integration gate exposed a race between Context closure and reads of Plugin configuration: the Microsoft mailbox consent-declined test could receive a missing-materialization error after its Run settled."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime convergence plan and repairing defects found during validation on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "0cefac98f1cf399b3846a1eea5428c66a2aec8dc" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Dashboard can read Plugin configuration while the owning Context closes and releases its Plugin views."
+acceptance = ["A real HTTP read returns the Context's retained read-only Plugin configuration when closure releases the original materialization during that read."]
+
+[change.contract.autonomy]
+allowed = ["Repair the configuration read's materialization lifetime and add a deterministic regression test."]
+requires_confirmation = ["Changing the Context close contract or introducing a new Plugin lifetime policy."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the overlap through the Dashboard HTTP route and the existing Context closure path, fix the read at its materialization boundary, and preserve all existing configuration and closure assertions."

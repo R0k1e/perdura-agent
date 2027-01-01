@@ -6,9 +6,9 @@ import { boundedOccurrenceText } from "./EventFireRow";
 // hand the browser an unbounded, unserializable, or ill-formed string.
 describe("boundedOccurrenceText", () => {
   it("renders an ordinary record whole, as canonical JSON", () => {
-    const bounded = boundedOccurrenceText({ state: "success", runs: [1, 2] });
+    const bounded = boundedOccurrenceText({ state: "success", inferences: [1, 2] });
     expect(bounded?.truncated).toBe(false);
-    expect(JSON.parse(bounded?.text ?? "")).toEqual({ state: "success", runs: [1, 2] });
+    expect(JSON.parse(bounded?.text ?? "")).toEqual({ state: "success", inferences: [1, 2] });
   });
 
   it("cuts an enormous payload to the budget and marks the omission on the text itself", () => {

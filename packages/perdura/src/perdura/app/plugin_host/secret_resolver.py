@@ -8,7 +8,8 @@ name-to-value reader, so this resolver owns no persistence of its own.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
+from functools import partial
 
 from perdura.abi.plugin.security import (
     OpaqueSecretRef,
@@ -21,6 +22,7 @@ from perdura.abi.plugin.security import (
     reject_secret_placeholders,
     substitute_secret_references,
 )
+from perdura.app.secret_reads import released_read
 from perdura.primitive.json import JsonValue
 from perdura.primitive.secret_identity import canonical_secret_name
 
@@ -67,7 +69,7 @@ class SecretResolver:
 
     def resolve(self, name: str) -> str:
         name = str(canonical_secret_name(name))
-        value = self._resolve_instance_secret(name)
+        value = released_read(partial(self._resolve_instance_secret, name))
         if value is None:
             raise SecretNotBoundError(
                 "SecretResolver.resolve: secret has no committed owner binding "
@@ -117,17 +119,6 @@ class SecretResolver:
         )
 
 
-def secret_resolver_from_mapping(
-    values: Mapping[str, str],
-    *,
-    bindings: Mapping[str, SecretBindingMetadata] | None = None,
-) -> SecretResolver:
-    return SecretResolver(
-        resolve_instance_secret=values.get,
-        binding_metadata=None if bindings is None else bindings.get,
-    )
-
-
 def _as_substitution_json(value: object) -> JsonValue:
     if isinstance(value, OpaqueSecretRef):
         dumped = value.model_dump(mode="json")
@@ -152,5 +143,4 @@ def _as_substitution_json(value: object) -> JsonValue:
 __all__ = [
     "ALLOWED_SECRET_SINKS",
     "SecretResolver",
-    "secret_resolver_from_mapping",
 ]

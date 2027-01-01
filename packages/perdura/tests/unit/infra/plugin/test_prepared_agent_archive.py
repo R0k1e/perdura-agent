@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from helpers.plugin_acquisition_context import context
+from helpers.plugin_authoring import write_plugin_source
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.execution.plugin_operations import (
     PluginAppTemplate,
@@ -21,7 +22,6 @@ from perdura.abi.plugin.permission import PermissionDeniedError
 from perdura.app.plugin.package import PluginArchiveFile, PluginArchiveWrite
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_scaffold import PluginScaffoldRequest, render_plugin_scaffold
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
@@ -32,15 +32,8 @@ def archive():
     return CanonicalPluginArchiveAdapter(process_scratch_for_tests())
 
 
-def draft(adapter, root):
-    result = adapter.initialize(
-        private_root=root / "private",
-        scaffold=render_plugin_scaffold(
-            PluginScaffoldRequest(name="weather", version="1.0.0")
-        ),
-    )
-    assert isinstance(result["path"], str)
-    return Path(result["path"])
+def draft(root):
+    return write_plugin_source(root / "private" / "plugins", name="weather")
 
 
 def never_home_policy(ctx, source, home: Path):
@@ -72,7 +65,7 @@ def output(root):
 async def test_captured_package_bytes_survive_source_mutation(tmp_path):
     async with context(tmp_path / "native") as (ctx, _):
         adapter = archive()
-        path = draft(adapter, ctx.workdir)
+        path = draft(ctx.workdir)
         before = adapter.build(path)
         captured = await adapter.capture_agent_source(ctx=ctx, path=str(path))
         manifest = path / "plugin.json"
@@ -90,7 +83,7 @@ async def test_stored_none_does_not_block_capture_and_protected_read_is_denied(
 ):
     async with context(tmp_path / "native") as (ctx, source):
         adapter = archive()
-        path = draft(adapter, ctx.workdir)
+        path = draft(ctx.workdir)
         before = adapter.build(path)
         target = ctx.prepare_filesystem_target(str(path / "plugin.json"))
         try:
@@ -122,7 +115,7 @@ async def test_stored_alias_none_does_not_refuse_an_in_sandbox_capture(
 ):
     async with context(tmp_path / "native") as (ctx, source):
         adapter = archive()
-        path = draft(adapter, ctx.workdir)
+        path = draft(ctx.workdir)
         alias = path / "alias.json"
         alias.symlink_to("plugin.json")
         captured = await adapter.capture_agent_source(ctx=ctx, path=str(path))

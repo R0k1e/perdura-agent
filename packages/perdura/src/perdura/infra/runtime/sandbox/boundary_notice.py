@@ -31,7 +31,7 @@ _CONFINED: dict[ProcessBoundaryGuarantee, str | None] = {
     ProcessBoundaryGuarantee.ISOLATED_TASK_NETWORK: "network",
     ProcessBoundaryGuarantee.RESOURCE_LIMITS: "resources",
     ProcessBoundaryGuarantee.PYTHON_CONFINEMENT: None,
-    ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT: None,
+    ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT: None,
 }
 _CONFINED_ORDER = ("files", "processes", "syscalls", "network", "resources")
 _SHARED_LOOPBACK = "your code shares loopback with the computer running it"

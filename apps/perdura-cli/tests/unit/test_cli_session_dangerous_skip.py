@@ -15,8 +15,11 @@ from perdura.cli.session_protocol import (
     SessionStartInput,
 )
 from perdura.contracts.messaging.cursor import MessageLogCursor
+from perdura.contracts.public.context_completion import (
+    ContextCompletionView,
+    ContextStop,
+)
 from perdura.contracts.public.context_creation import ContextCreated
-from pydantic import BaseModel
 from returns.result import Result, Success
 
 
@@ -64,9 +67,12 @@ class _RecordingRemoteContexts:
             )
         )
 
-    async def completion(self, context_id, *, wait_for_result=False):
-        del context_id, wait_for_result
-        return Success(Completion())
+    async def completion(self, context_id, **kwargs):
+        return Success(
+            ContextCompletionView(
+                context_id=str(context_id), stop=ContextStop.COMPLETED
+            )
+        )
 
 
 class _SleepingChannels:
@@ -81,11 +87,6 @@ class _SleepingChannels:
         return Success(events())
 
 
-class Completion(BaseModel):
-    context_id: str = "ctx-1"
-    status: str = "returned"
-
-
 class _RecordingRemoteClient:
     def __init__(self) -> None:
         self.contexts = _RecordingRemoteContexts()
@@ -94,8 +95,12 @@ class _RecordingRemoteClient:
 
 async def _start_session(spec, *, monkeypatch, root, local=None, remote=None):
     class Contexts:
-        async def scheduling(self, *args, **kwargs):
-            return Success(SimpleNamespace(control_revision=0))
+        async def observe(self, call, context_id, **kwargs):
+            return Success(
+                ContextCompletionView(
+                    context_id=str(context_id), stop=ContextStop.COMPLETED
+                )
+            )
 
         async def control(self, *args, **kwargs):
             return Success(None)
@@ -106,10 +111,7 @@ async def _start_session(spec, *, monkeypatch, root, local=None, remote=None):
             yield SimpleNamespace(
                 context_creation=local,
                 channels=_SleepingChannels(),
-                contexts=Contexts(),
-                context_completion=SimpleNamespace(
-                    observe=lambda *args, **kwargs: _completion()
-                ),
+                context_completion=Contexts(),
             )
 
         @asynccontextmanager
@@ -135,11 +137,6 @@ async def _start_session(spec, *, monkeypatch, root, local=None, remote=None):
         backend_server_state=SimpleNamespace(),
         remote_client_factory=Factory(),
     )
-
-
-async def _completion(*args, **kwargs):
-    del args, kwargs
-    return Success(Completion())
 
 
 async def test_local_full_access_starts_with_no_capability(

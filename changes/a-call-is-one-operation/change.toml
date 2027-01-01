@@ -1,0 +1,65 @@
+[change]
+schema_version = 2
+id = "a-call-is-one-operation"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member is its Operation part: every external action is one row whose whole life the runtime owns."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized closing the core so that each fact has one form, by replacing the old forms and without losing a user-visible feature. The authorization was given before this code was written; drafts of the code were written in a clone before this record was committed."
+
+[change.contract]
+version = 1
+approved_base = "bff457d649fddc20f1e144ed40396d36209cfd51" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every external action is one Operation row. The runtime writes its request, its start and its one end, and owns the work until that end."
+acceptance = ["A web request, a shell command, an MCP call, a browser wait, a mailbox connect, an IM setup, an IM activation and an outbound send each leave one row.", "Completion, cancel, timeout and stop at the same time leave exactly one end.", "Work that has a Handle goes on after the code that started it has ended."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "No effect starts without the authority in force at that moment, and none is repeated after a crash."
+acceptance = ["A call whose code, goal, Context or permission is gone before its start never reaches the outside.", "A Host killed before or after the commit of the start or the end does not send again.", "An approved call runs once under the permissions in force when it starts."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Whatever still has to be sent or settled is an open Operation row from the commit that decides it until its final outcome."
+acceptance = ["A Host killed after the commit and before the send finds the row and sends once.", "A row between two attempts stays open."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Plugins of others keep working without a change to the public Plugin interface."
+acceptance = ["A Plugin with its own prepare and its own Handle record works as before."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "The old forms are gone."
+acceptance = ["No second dispatcher, second row for one call, or completion scheduling in a builtin driver is left.", "The change removes more product lines than it adds."]
+
+[change.contract.autonomy]
+allowed = ["Replace the runner, the Operation commands and the builtin drivers", "Delete tests that only state the replaced internals and port tests of behavior"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-004"]
+action = "Run every call of code through one runner and move web requests onto it."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-002", "REQ-005"]
+action = "Move shell, MCP, browser waits, email, IM setup and package installs onto the runner."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Make each outbound send and each delivery between Agents an Operation row."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-005"]
+action = "Delete the older Operation commands and every remaining Run reader of the executors."

@@ -1,56 +1,49 @@
-"""A schedule is found by its identity at a cost that does not grow with history."""
+"""A due timer is found by its occurrence without reading the others."""
 
 from __future__ import annotations
 
-from helpers.work_counters import executed_lines
-from perdura.kernel.context.scheduling.models import (
-    DeliveryRetryTarget,
-    ScheduleId,
-    SchedulePhase,
-    SchedulePurpose,
-    ScheduleRecord,
-    ScheduleState,
+from pathlib import Path
+
+import pytest
+from helpers.context_store import open_context_store
+from helpers.conversation_rows import CONVERSATION_ROWS
+from helpers.event_rows import EVENT_COMMANDS, register
+from helpers.rows_read import record_rows_read
+from perdura.abi.plugin.events import (
+    FIRE_EVENT_TIMER,
+    FireEventTimer,
+    FireOrdinal,
+    SubscriptionId,
+    TimerEverySource,
 )
-from perdura.kernel.execution.models import (
-    AttemptOrdinal,
-)
-from perdura.primitive.identities import DeliveryId, OccurredAt
+from perdura.kernel.context.events.models import derive_event_schedule_id
+from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.primitive.identities import MessageId, OccurredAt
 
 
-def _history(size: int) -> ScheduleState:
-    return ScheduleState(
-        schedules=tuple(
-            ScheduleRecord(
-                schedule_id=ScheduleId(f"schedule-{index:06d}"),
-                purpose=SchedulePurpose.DELIVERY_RETRY,
-                due_at=OccurredAt(float(index)),
-                target=DeliveryRetryTarget(
-                    delivery_id=DeliveryId(f"delivery-{index:06d}"),
-                    next_attempt=AttemptOrdinal(2),
-                ),
-                phase=SchedulePhase.FIRED,
-                fired_at=OccurredAt(float(index)),
-            )
-            for index in range(size)
-        )
+@pytest.mark.parametrize("waiting", (2, 40))
+async def test_a_firing_reads_its_own_subscription_however_many_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waiting: int
+) -> None:
+    seen = record_rows_read(monkeypatch)
+    database = tmp_path / "domain.db"
+    store = await open_context_store(database, *CONVERSATION_ROWS)
+    for number in range(waiting):
+        await register(store, f"watch-{number}", TimerEverySource(seconds=10))
+    before = seen.of(database, SUBSCRIPTION)
+
+    await store.run(
+        EVENT_COMMANDS,
+        FIRE_EVENT_TIMER,
+        FireEventTimer(
+            schedule_id=derive_event_schedule_id(
+                SubscriptionId(f"watch-{waiting - 1}"), FireOrdinal(1)
+            ),
+            fired_at=OccurredAt(30.0),
+            event_message_id=MessageId("fired"),
+        ),
+        command_id="fire",
     )
 
-
-def test_the_newest_schedule_is_found_at_the_same_cost_at_any_history() -> None:
-    small, large = _history(20), _history(2000)
-    for state in (small, large):
-        state.get(ScheduleId("schedule-000000"))
-
-    work = [
-        executed_lines(
-            lambda state=state: state.get(
-                ScheduleId(f"schedule-{len(state.schedules) - 1:06d}")
-            )
-        )
-        for state in (small, large)
-    ]
-
-    assert work[0] == work[1]
-    newest = large.require(ScheduleId("schedule-001999"))
-    assert newest.schedule_id == ScheduleId("schedule-001999")
-    assert large.get(ScheduleId("schedule-missing")) is None
+    assert seen.of(database, SUBSCRIPTION) - before == 1
+    await store.log.close()

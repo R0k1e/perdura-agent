@@ -6,6 +6,7 @@ import shutil
 from collections.abc import AsyncIterator, Mapping
 from contextlib import suppress
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from time import time
 from typing import Protocol
@@ -18,6 +19,7 @@ from perdura.abi.plugin.gateway import (
     GatewaySessionId,
     GatewaySpecSource,
     IMAccountPermissionIdentity,
+    IMConnectivityProof,
     IMInteractiveLoginEvent,
     IMInteractiveLoginEventKind,
     IMProviderSpec,
@@ -27,6 +29,7 @@ from perdura.abi.plugin.gateway import (
     IMSetupSessionStatus,
     IngressQueuesConfig,
     UnsupportedIMOwnerScopeError,
+    VerifyConnectivity,
     gateway_profile_id,
 )
 from perdura.abi.plugin.gateway_catalog import (
@@ -57,6 +60,7 @@ from perdura.app.gateway_session_use_cases import (
 )
 from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
 from perdura.app.operator_im_setup import OperatorIMSetupAdmission
+from perdura.app.secret_reads import with_secrets
 from perdura.app.setup_dashboard_service import IMProfileSnapshot, SetupDashboardPort
 from perdura.contracts.dashboard.plugins import (
     IMSetupRequest,
@@ -94,8 +98,6 @@ class GatewaySetupConfigurationPort(SetupDashboardPort, Protocol):
         *,
         owner: IMProfileOwner,
     ) -> IMProfileSnapshot | None: ...
-
-    def read_secret_values(self) -> dict[str, str]: ...
 
     def resolve_secret_value(self, name: str | None) -> str | None: ...
 
@@ -822,7 +824,7 @@ class GatewaySetupCoordinator:
             )
         mask = secret_mask(())
         try:
-            fields, mask = self._resolved_gateway_setup_fields(request)
+            fields, mask = await self._resolved_gateway_setup_fields(request)
             self._startup_args_from_gateway_fields(request, fields)
         except Exception as exc:
             return IMTestResponse(
@@ -842,14 +844,30 @@ class GatewaySetupCoordinator:
             message=f"Validating {platform} credentials.",
         )
         self._session_registry.put(status)
-        final = await self._finalize_with_connectivity_check(
-            session_id,
-            platform=platform,
-            name=name,
-            fields=fields,
-            save_setup=self._gateway_profile_request(request, fields=fields),
-            mask=mask,
+        verify = self._plugin_registry.require_gateway_spec(
+            platform
+        ).verify_connectivity
+        checked = (
+            None
+            if verify is None
+            else await self._verified_account(status, verify, fields=fields, mask=mask)
         )
+        if isinstance(checked, IMSetupSessionStatus):
+            final = checked
+        else:
+            # A test saves nothing and starts no receiver.
+            final = status.model_copy(
+                update={
+                    "state": IMSetupSessionState.COMPLETED,
+                    "recovery_code": "",
+                    "message": mask.text(
+                        f"{platform} profile {name} has every required field."
+                        if checked is None
+                        else checked.summary
+                    ),
+                }
+            )
+            self._session_registry.put(final)
         return IMTestResponse(
             ok=final.state != IMSetupSessionState.FAILED,
             platform=platform,
@@ -1225,6 +1243,47 @@ class GatewaySetupCoordinator:
             ),
         )
 
+    async def _verified_account(
+        self,
+        current: IMSetupSessionStatus,
+        verify: VerifyConnectivity,
+        *,
+        fields: Mapping[str, object],
+        mask: SecretMask,
+    ) -> IMConnectivityProof | IMSetupSessionStatus:
+        """The vendor's proof of these credentials, or the session it failed."""
+
+        try:
+            result = await verify(dict(fields))
+        except Exception as exc:
+            rejected = self._setup_task_failure_status(
+                current.session_id, current.platform, current.name, exc, mask=mask
+            )
+            self._session_registry.put(rejected)
+            return rejected
+        # `returns.Result` narrows the wrong branch's `_inner_value` type when
+        # destructured via `match Success(x)/Failure(x)` pattern capture (ty
+        # widens to the base class's `_ValueType_co | _ErrorType_co`
+        # annotation instead of the subclass override), so branch on
+        # `isinstance` and pull the value through the correctly-typed
+        # `unwrap`/`failure` accessors instead.
+        if not isinstance(result, Success):
+            rejected = current.model_copy(
+                update={
+                    "state": IMSetupSessionState.FAILED,
+                    "guide": "retry_provider_login",
+                    "message": upstream_error_text(
+                        body=None,
+                        text=str(result.failure()),
+                        error_type=type(result.failure()).__name__,
+                        credentials=mask.forms,
+                    ).message,
+                }
+            )
+            self._session_registry.put(rejected)
+            return rejected
+        return result.unwrap()
+
     async def _finalize_with_connectivity_check(
         self,
         session_id: str,
@@ -1277,36 +1336,11 @@ class GatewaySetupCoordinator:
                 f"{platform} profile {name} authenticated for the returned account."
             )
         elif verify is not None:
-            try:
-                result = await verify(dict(fields))
-            except Exception as exc:
-                rejected = self._setup_task_failure_status(
-                    session_id, platform, name, exc, mask=mask
-                )
-                self._session_registry.put(rejected)
-                return rejected
-            # `returns.Result` narrows the wrong branch's `_inner_value` type when
-            # destructured via `match Success(x)/Failure(x)` pattern capture (ty
-            # widens to the base class's `_ValueType_co | _ErrorType_co`
-            # annotation instead of the subclass override), so branch on
-            # `isinstance` and pull the value through the correctly-typed
-            # `unwrap`/`failure` accessors instead.
-            if not isinstance(result, Success):
-                rejected = current.model_copy(
-                    update={
-                        "state": IMSetupSessionState.FAILED,
-                        "guide": "retry_provider_login",
-                        "message": upstream_error_text(
-                            body=None,
-                            text=str(result.failure()),
-                            error_type=type(result.failure()).__name__,
-                            credentials=mask.forms,
-                        ).message,
-                    }
-                )
-                self._session_registry.put(rejected)
-                return rejected
-            proof = result.unwrap()
+            proof = await self._verified_account(
+                current, verify, fields=fields, mask=mask
+            )
+            if isinstance(proof, IMSetupSessionStatus):
+                return proof
             if proof.account_identity is not None:
                 if (
                     save_setup.account_identity is not None
@@ -1649,20 +1683,6 @@ class GatewaySetupCoordinator:
             )
         return request
 
-    @staticmethod
-    def _gateway_profile_request(
-        request: IMSetupRequest,
-        *,
-        fields: dict[str, str],
-    ) -> IMProfileUpsertRequest:
-        return IMProfileUpsertRequest(
-            platform=request.platform,
-            enabled=request.enabled,
-            name=request.name,
-            owner=IMProfileOwner.instance(),
-            fields=fields,
-        )
-
     async def _interactive_login_ready(self, platform: str, name: str) -> bool:
         provider_spec = self._plugin_registry.require_gateway_spec(platform)
         checker = provider_spec.needs_interactive_login
@@ -1715,21 +1735,18 @@ class GatewaySetupCoordinator:
             if key in names and isinstance(value, str)
         )
 
-    def _resolved_gateway_setup_fields(
+    async def _resolved_gateway_setup_fields(
         self, request: IMSetupRequest
     ) -> tuple[dict[str, str], SecretMask]:
         fields = dict(request.fields)
         used = list(self._setup_fields_mask(request.platform.strip(), fields).forms)
         try:
-            secrets = self._configuration.read_secret_values()
             for field_name, secret_name in request.secret_refs.items():
                 if fields.get(field_name):
                     continue
-                stored_value = (
-                    self._configuration.resolve_secret_value(secret_name) or ""
+                stored_value = await with_secrets(
+                    partial(self._configuration.resolve_secret_value, secret_name)
                 )
-                if not stored_value:
-                    stored_value = secrets.get(secret_name)
                 if stored_value:
                     fields[field_name] = stored_value
                     used.append(stored_value)

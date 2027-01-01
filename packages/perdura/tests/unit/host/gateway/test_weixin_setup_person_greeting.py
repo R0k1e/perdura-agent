@@ -20,7 +20,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, ProviderDeliveryError
 from perdura.abi.plugin.gateway import (
     IMDirectConversation,
-    IngressQueuesConfig,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.weixin.adapter import (
@@ -51,7 +50,6 @@ async def _adapter(
         account_id="bot-acct",
         token="tok",
         base_url="https://ilinkai.weixin.qq.com",
-        queue_config=IngressQueuesConfig().weixin,
     )
     sent: list[dict[str, object]] = []
 
@@ -71,9 +69,6 @@ async def _adapter(
         return httpx.AsyncClient(transport=httpx.MockTransport(_api))
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            "perdura.plugins.gateway.common.tencent_text.host_configured_client", client
-        )
         patch.setattr(
             "perdura.plugins.builtin.weixin.adapter.host_configured_client", client
         )

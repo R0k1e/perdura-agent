@@ -364,6 +364,3 @@ async def test_shared_retry_flattens_adapter_attempts_in_actual_call_order(
     outcome = result.unwrap() if isinstance(result, Success) else result.failure()
     assert outcome.prior_attempts == (*outer_failure.calls(), final_refusal)
     assert provider.calls == 2
-
-
-pytestmark = pytest.mark.contract_family("runtime.provider")

@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-native-inference-identity"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 Runtime retirement by using the actual Inference OperationId as native execution identity, including admission and CodeRun/turn provenance, and preserve established Run-format history and current external read contracts through explicit historical and public projection boundaries; complete the Dashboard transition to native Inference naming, including existing bookmark compatibility."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 code refactor and removal of retired Run execution identities, with retained historical record compatibility and delivery to the temporary test branch."
+
+[change.contract]
+version = 2
+approved_base = "0099b50e25356f0cc6ef1015cb592231d0ef381c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "New native Inference admission, model requests, CodeRun provenance, lifecycle control and work continuation use the actual Inference OperationId without writing a redundant Run identity."
+acceptance = ["Native admission and CodeRun/turn/prompt facts carry the exact Inference identity and no newly assigned Run alias. The native scheduler, claims, request flags, control, Maintenance and configuration authority read it directly.", "Original old Run/Step and native pre-retirement record fields remain exactly readable through their known historical aliases and actual retained OperationId evidence; current state uses explicit decode and lookup without rewriting raw history or inventing identities.", "Externally visible execution read fields project the exact native Inference identity or retained historical alias at their boundary, using the canonical Dashboard names specified in REQ-002.", "Verify actual native provider reply and restart, input ownership and retry, CodeRun/turn identity and request flags, Maintenance, package and memory authority, and historical record/upgrade read and absence of a new raw Run alias."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Dashboard views, API addresses, interactive navigation and generated client use canonical Inference names and exact execution addresses."
+acceptance = ["Dashboard UI API fields, request parameters and response schemas use inference_id, inferences and corresponding Inference terminology. Public and bridge API contracts outside this boundary remain unchanged.", "Historical records retain their original identities and values; the Dashboard explicitly projects exact recorded historical aliases and actual native Inference operation identities without rewriting history. Previously saved browser bookmarks and opaque message cursors still resolve the existing target. New navigation and cursors write canonical Inference names.", "Update Dashboard consumers and fixtures, generated OpenAPI and client through repository generation. Verify native and historical read paths, routes and browser navigation, and representative rendered Dashboard views."]
+
+[change.contract.autonomy]
+allowed = ["Replace native execution identity and source readers using the established Inference OperationId and preserved historical fields", "Update native tests, persisted optional fields and declarations under the approved retirement; keep migration generation aligned with the integrated storage chain", "Revise Dashboard DTOs and read adapters, UI API and frontend navigation and tests together; preserve old raw historical records and previously saved links at explicit read boundaries"]
+requires_confirmation = ["Rewriting original retained facts or changing unrelated public API contracts", "Reopening a decision outside the approved v7 retirement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move new native admission, model request, CodeRun/turn, control and request-source ownership to the actual Inference identity; update live authority and read projections together, preserve historical alias decoding, and verify native and retained evidence."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Rename Dashboard view DTOs and route parameters to canonical Inference terminology, preserve historical bookmark and cursor decoders, regenerate API specifications and the frontend client, update consumers and targeted evidence, and verify representative rendered views."

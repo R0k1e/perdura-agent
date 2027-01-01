@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    return_expression,
+)
 from perdura.abi.plugin.channel import ChannelTextMessageData
-from perdura.contracts.dashboard.channels import DashboardChannelMessagePage
 from perdura.contracts.dashboard.contexts import (
     DashboardAttentionView,
     DashboardContextAlertView,
 )
+from perdura.contracts.messaging.channels import ChannelMessagePage
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
@@ -19,10 +25,12 @@ from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.messaging"),
-]
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 _ALERT_TEXT = "Training loss diverged at step 4200."
 _ORDINARY_TEXT = "Checkpoint 3 written."
@@ -32,7 +40,7 @@ _SEND_RUN = execute_python_turn(
     'Path("loss.csv").write_text("step,loss\\n4200,nan\\n")\n'
     f"await me.dashboard.send({_ORDINARY_TEXT!r})\n"
     f'await me.dashboard.send({_ALERT_TEXT!r}, files=["loss.csv"], alert=True)\n'
-    "return True",
+    + return_expression("True"),
 )
 
 
@@ -45,6 +53,10 @@ async def _alerts(
     return [item for item in view.alerts if item.context_id == context_id]
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The queued program writes a fixed workspace CSV, posts two fixed Dashboard messages and records a literal final value; it launches no process or dependency installation.",
+)
 async def test_an_alert_is_listed_until_the_reader_has_seen_it(
     host: LaneHost,
     lane_inference: QueuedInferenceServer,
@@ -52,7 +64,7 @@ async def test_an_alert_is_listed_until_the_reader_has_seen_it(
     lane_inference.load((_SEND_RUN,))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Watch the training run.",
+            instructions="Watch the training run.",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -61,8 +73,8 @@ async def test_an_alert_is_listed_until_the_reader_has_seen_it(
         idempotency_key=IdempotencyKey("alert-reaches-dashboard-run"),
     )
     assert isinstance(created, Success), created
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(completed, Success), completed
     context_id = ContextId(completed.unwrap().context_id)
@@ -74,7 +86,7 @@ async def test_an_alert_is_listed_until_the_reader_has_seen_it(
     assert page.status_code == 200, page.text
     sent = {
         message.data.text: message
-        for message in DashboardChannelMessagePage.model_validate(page.json()).messages
+        for message in ChannelMessagePage.model_validate(page.json()).messages
         if isinstance(message.data, ChannelTextMessageData)
     }
     alert, ordinary = sent[_ALERT_TEXT], sent[_ORDINARY_TEXT]

@@ -19,18 +19,21 @@ import anyio
 import httpx
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
-from helpers.context_completion import wait_for_context_completion
-from helpers.host_context_observation import wait_for_context_state, wait_for_parked
+from helpers.context_completion import RunOutcomeStatus, wait_for_store_outcome
+from helpers.context_view import view_context
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.network_egress import configured_transport_egress
 from helpers.queued_inference import (
     ExecutePythonTurn,
+    ProviderRequest,
     QueuedInferenceServer,
     ScriptedTurn,
     configure_local_provider,
     execute_python_turn,
+    return_expression,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -40,9 +43,8 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
     read_written_json_object,
 )
-from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.network import NetworkDestinationRequirement
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.host_egress import (
     HostConfiguredEgressFactory,
@@ -58,6 +60,8 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRulesDraft,
 )
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.api.http.deps import HostServerState
 from perdura.bootstrap import application_host
 from perdura.contracts.dashboard.context_plugins import DashboardContextPluginListView
@@ -65,8 +69,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.delivery.models import DeliveryAbandonReason, DeliveryPhase
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.email.microsoft_oauth import MicrosoftMailConfig
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
@@ -85,8 +88,6 @@ from .email_test_support import (
     microsoft_token_scope_error,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 _MAILBOX_DOMAIN = "outlook.com"
 _MAILBOX = f"reader@{_MAILBOX_DOMAIN}"
 _PRIMARY_ALIAS = "primary@example.test"
@@ -103,28 +104,28 @@ _CONSENT_CODE = "SEND-5678"
 _DECLINE_DESCRIPTION = "The user declined to consent to sending mail."
 _SUBJECT = "Microsoft mailbox round trip"
 
-_READ_OUTLOOK_CODE = """setup = await comms.email.setup.begin(
+_READ_OUTLOOK_CODE = """setup = comms.email.setup.begin(
     name="outlook", scope="context", email_address="reader" + "@" + "outlook.com",
     imap_host="outlook.office365.com",
 )
-challenge = await setup.get()
+challenge = await setup
 assert challenge["status"] == "waiting_for_user_input", challenge
 assert challenge["artifacts"]["user_code"] == "TEST-1234", challenge
 """
-_READ_SEND_CODE = """sending = await setup.settle()
-send_challenge = await sending.get()
+_READ_SEND_CODE = """sending = setup.settle()
+send_challenge = await sending
 assert send_challenge["status"] == "waiting_for_user_input", send_challenge
 assert send_challenge["recovery_code"] == "microsoft_mail_send_consent", send_challenge
 assert send_challenge["artifacts"]["user_code"] == "SEND-5678", send_challenge
 assert send_challenge["session_id"] == challenge["session_id"], send_challenge
 """
-_READ_SETUP_OUTCOME = """final = await (await sending.settle()).get()
+_READ_SETUP_OUTCOME = """final = await (sending.settle())
 assert final["session_id"] == challenge["session_id"], final
 """
 _SETUP = execute_python_turn(
     "Complete Microsoft device-code setup.",
     _READ_OUTLOOK_CODE
-    + """final = await (await setup.settle()).get()
+    + """final = await (setup.settle())
 assert final["status"] == "completed", final
 assert final["name"] == "outlook", final""",
 )
@@ -146,10 +147,10 @@ _SETUP_DECLINED = execute_python_turn(
 _CONNECT = execute_python_turn(
     "Connect to the saved Outlook profile, read a message and send an email.",
     """try:
-    connecting = await comms.email.connect(name="outlook")
-    account = await connecting.get()
+    connecting = comms.email.connect(name="outlook")
+    account = await connecting
     messages = await account.list()
-    message = await messages[0].get()
+    message = await messages[0].read()
     from pathlib import Path
     attachment = Path(me.agentdir) / "sample.bin"
     attachment.write_bytes(bytes(range(256)))
@@ -171,7 +172,7 @@ except OperationFailed as failure:
 )
 _SEND_ONE = execute_python_turn(
     "Connect to Outlook and queue one email.",
-    """account = await (await comms.email.connect(name="outlook")).get()
+    """account = await (comms.email.connect(name="outlook"))
 report = await account.send(
     subject="Microsoft mailbox round trip",
     to=["recipient@example.test"],
@@ -184,9 +185,11 @@ _READ_AND_SEND_ONE = _SEND_ONE.replacing(
     "report = await account.send",
     'assert "INBOX" in await account.list_folders()\nreport = await account.send',
 )
-_END_SETUP_RUN = execute_python_turn("Finish setup in the current Run.", "return True")
+_END_SETUP_RUN = execute_python_turn(
+    "Finish setup in the current inference.", return_expression("True")
+)
 _WAIT_AFTER_SETUP = execute_python_turn(
-    "Wait for the mailbox request.", "await suspend()"
+    "Wait for the mailbox request.", return_expression()
 )
 
 
@@ -428,14 +431,16 @@ async def _bind_email_locally(
     assert bound.status_code == 200, bound.text
 
 
-async def _complete(client: Client, started: ContextCreated) -> None:
-    completed = await wait_for_context_completion(client, ContextId(started.context_id))
-    assert isinstance(completed, Success), completed
-    assert completed.unwrap().execution_error is None, completed
+async def _complete(root: Path, started: ContextCreated) -> None:
+    outcome = await wait_for_store_outcome(
+        root, RuntimeContextId(str(started.context_id))
+    )
+    assert outcome.status is not RunOutcomeStatus.FAILED, outcome.error
 
 
 async def _connect_in_later_run(
     client: Client,
+    root: Path,
     started: ContextCreated,
     inference: QueuedInferenceServer,
     *,
@@ -450,7 +455,7 @@ async def _connect_in_later_run(
     )
     assert isinstance(sent, Success), sent
     await inference.await_script_consumed()
-    await _complete(client, started)
+    await _complete(root, started)
 
 
 async def _email_pin(
@@ -470,7 +475,29 @@ async def _saved_mailbox(operator: httpx.AsyncClient, context_id: ContextId):
     return response.json()["config"]
 
 
-class _SetupInference(QueuedInferenceServer):
+class _MailboxInference(QueuedInferenceServer):
+    """Note each queued send's delivery outcome, which wakes the sender once."""
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        answered = super()._answer_outside_the_script(request)
+        if answered is not None:
+            return answered
+        messages = (
+            request.payload.get("messages")
+            if isinstance(request.payload, dict)
+            else None
+        )
+        last = (
+            json.dumps(messages[-1]) if isinstance(messages, list) and messages else ""
+        )
+        if "communication.delivery_" in last and '\\"input\\"' in last:
+            return "The delivery is noted."
+        return None
+
+
+class _SetupInference(_MailboxInference):
     """Hold the next model response while the fixture grants send permission."""
 
     def __init__(self, after_setup: ExecutePythonTurn) -> None:
@@ -523,11 +550,8 @@ async def _verify_mail_round_trip(
     await wait_for_context_state(
         state,
         context_id=context_id.root,
-        predicate=lambda snapshot: len(snapshot.delivery.deliveries) == 2
-        and all(
-            delivery.phase is DeliveryPhase.SUCCEEDED
-            for delivery in snapshot.delivery.deliveries
-        ),
+        predicate=lambda snapshot: len(snapshot.sends) == 2
+        and all(delivery.delivered for delivery in snapshot.sends),
         what="Graph to accept the outbound message and reply",
     )
     assert smtp.accepted_connections == 0
@@ -573,9 +597,6 @@ async def _open_host(
         pytest.param("later-run", _MAILBOX, id="later-run-mailbox-address"),
         pytest.param("after-restart", _PRIMARY_ALIAS, id="after-restart-primary-alias"),
         pytest.param("after-upgrade", _PRIMARY_ALIAS, id="after-builtin-upgrade"),
-        pytest.param(
-            "after-reclaimed-upgrade", _MAILBOX, id="after-reclaim-and-builtin-upgrade"
-        ),
     ],
 )
 async def test_a_signed_in_microsoft_mailbox_connects(
@@ -624,11 +645,10 @@ async def test_a_signed_in_microsoft_mailbox_connects(
             "later-run": _END_SETUP_RUN,
             "after-restart": _END_SETUP_RUN,
             "after-upgrade": _WAIT_AFTER_SETUP,
-            "after-reclaimed-upgrade": _END_SETUP_RUN,
         }
         inference = _SetupInference(setup_end[connect_when])
         shipped = canonical_builtin_plugin_packages()
-        if connect_when in {"after-upgrade", "after-reclaimed-upgrade"}:
+        if connect_when == "after-upgrade":
             earlier = builtins_with_edited_source(
                 tmp_path / "earlier", shipped, frozenset({"email"})
             )
@@ -649,25 +669,15 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                         state,
                         context_id=started.context_id,
                         predicate=lambda snapshot: (
-                            bool(snapshot.runs)
-                            and snapshot.runs[-1].phase is RunPhase.WAITING
-                            and bool(snapshot.steps)
-                            and snapshot.steps[-1].terminal is not None
+                            len(snapshot.code_run_ends) >= 2
+                            and snapshot.active_inference is None
                         ),
-                        what="the Outlook setup Run to suspend with its goal pending",
+                        what="the Outlook setup inference to end with its goal pending",
                     )
                 else:
-                    await _complete(client, started)
-                if connect_when == "after-reclaimed-upgrade":
-                    await wait_for_context_state(
-                        state,
-                        context_id=started.context_id,
-                        predicate=lambda snapshot: snapshot.record.lifecycle
-                        is ContextLifecycle.CLOSED,
-                        what="workspace reclaim to finish after mailbox setup",
-                    )
+                    await _complete(root, started)
                 if connect_when == "later-run":
-                    await _connect_in_later_run(client, started, inference)
+                    await _connect_in_later_run(client, root, started, inference)
                 if connect_when in {"same-run", "later-run"}:
                     await _verify_mail_round_trip(
                         root, context_id, state, graph_messages, smtp
@@ -682,7 +692,7 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                     assert [p["name"] for p in configured["values"]["profiles"]] == [
                         "outlook"
                     ]
-            if connect_when in {"after-upgrade", "after-reclaimed-upgrade"}:
+            if connect_when == "after-upgrade":
                 monkeypatch.setattr(
                     application_host, "shipped_builtin_plugin_packages", lambda: shipped
                 )
@@ -700,7 +710,7 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                     assert [p["name"] for p in configured["values"]["profiles"]] == [
                         "outlook"
                     ]
-                await _connect_in_later_run(client, started, inference)
+                await _connect_in_later_run(client, root, started, inference)
                 await _verify_mail_round_trip(
                     root, context_id, state, graph_messages, smtp
                 )
@@ -735,7 +745,7 @@ async def _wait_for_setup_code(
         context_id=context_id,
         predicate=lambda snapshot: any(
             operation.result is not None and has_code(operation.result.value)
-            for operation in snapshot.operations.operations
+            for operation in snapshot.operations
         ),
         what=f"the setup Handle to return browser code {code}",
     )
@@ -773,7 +783,7 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
             xoauth2=partial(_accepts_oauth, _MAILBOX),
             idle_silent=True,
         ) as imap,
-        QueuedInferenceServer(turns) as inference,
+        _MailboxInference(turns) as inference,
     ):
         _route_microsoft_egress(
             monkeypatch,
@@ -793,7 +803,7 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
             login.confirm_send.set()
             context_id = ContextId(started.context_id)
             if decline:
-                await _complete(client, started)
+                await _complete(root, started)
                 report = await read_written_json_object(
                     root, context_id, context="Microsoft sending consent declined"
                 )
@@ -808,17 +818,22 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
                 assert not posts
                 return
 
-            await wait_for_parked(state, context_id=started.context_id)
+            await wait_for_context_state(
+                state,
+                context_id=started.context_id,
+                predicate=lambda snapshot: len(snapshot.code_run_ends) >= 2
+                and snapshot.active_inference is None,
+                what="the setup inference to end",
+            )
             await _grant_recipient(operator, started)
             await _connect_in_later_run(
-                client, started, inference, turn=_READ_AND_SEND_ONE
+                client, root, started, inference, turn=_READ_AND_SEND_ONE
             )
             await wait_for_context_state(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
-                    delivery.phase is DeliveryPhase.SUCCEEDED
-                    for delivery in snapshot.delivery.deliveries
+                    delivery.delivered for delivery in snapshot.sends
                 ),
                 what="Graph to accept mail after the second confirmation",
             )
@@ -837,7 +852,7 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
     )
     parked = execute_python_turn(
         "Read the Outlook code before the Host restarts.",
-        _READ_OUTLOOK_CODE + "await suspend()",
+        _READ_OUTLOOK_CODE + return_expression(),
     )
     posts: list[bytes] = []
 
@@ -851,7 +866,7 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
             xoauth2=partial(_accepts_oauth, _MAILBOX),
             idle_silent=True,
         ) as imap,
-        QueuedInferenceServer((parked,)) as inference,
+        _MailboxInference((parked,)) as inference,
     ):
         _route_microsoft_egress(
             monkeypatch,
@@ -871,9 +886,10 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: (
-                    bool(snapshot.runs) and snapshot.runs[-1].phase is RunPhase.WAITING
+                    len(snapshot.code_run_ends) >= 1
+                    and snapshot.active_inference is None
                 ),
-                what="the setup Run to suspend after reading the Outlook code",
+                what="the setup inference to end after reading the Outlook code",
             )
             await _wait_for_setup_code(state, started.context_id, "TEST-1234")
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -898,13 +914,12 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
                 _GRAPH_DEVICE_SCOPE,
             )
             login.confirm_send.set()
-            await _complete(client, started)
+            await _complete(root, started)
             await wait_for_context_state(
                 state,
                 context_id=started.context_id,
                 predicate=lambda snapshot: any(
-                    delivery.phase is DeliveryPhase.SUCCEEDED
-                    for delivery in snapshot.delivery.deliveries
+                    delivery.delivered for delivery in snapshot.sends
                 ),
                 what="Graph to accept mail after the replacement setup",
             )
@@ -956,61 +971,55 @@ async def test_graph_response_drives_the_recorded_email_outcome(
                 "Set up a Microsoft mailbox and send one message.",
             )
             await inference.grant_recipient(operator, started)
-            await _complete(client, started)
+            await _complete(root, started)
             if status == 429:
                 retry = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
                     predicate=lambda snapshot: any(
-                        item.phase is DeliveryPhase.RETRY_WAIT
-                        for item in snapshot.delivery.deliveries
+                        item.progress == "retry_wait" for item in snapshot.sends
                     ),
                     what="the Graph throttle to schedule a delivery retry",
                 )
-                (waiting,) = retry.delivery.deliveries
-                assert waiting.last_error is not None
-                assert waiting.last_error.category is DeliveryErrorCategory.RATE_LIMITED
-                assert not waiting.last_error.possibly_delivered
+                (waiting,) = retry.sends
+                assert waiting.error is not None
+                assert waiting.error.category is DeliveryErrorCategory.RATE_LIMITED
+                assert not waiting.error.possibly_delivered
             finished = await wait_for_context_state(
                 state,
                 context_id=started.context_id,
-                predicate=lambda snapshot: any(
-                    item.phase in (DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED)
-                    for item in snapshot.delivery.deliveries
-                ),
+                predicate=lambda snapshot: any(item.settled for item in snapshot.sends),
                 what="the Graph delivery to settle",
             )
-            (record,) = finished.delivery.deliveries
+            (record,) = finished.sends
             if status == 429:
-                assert record.phase is DeliveryPhase.SUCCEEDED
-                assert len(posts) == record.completed_attempts == 2
+                assert record.delivered
+                assert len(posts) == record.delivery.attempts == 2
                 return
-            assert record.last_error is not None
-            assert len(posts) == record.completed_attempts == 1
+            assert record.error is not None
+            assert len(posts) == record.delivery.attempts == 1
             if status == 403:
-                assert record.abandon_reason is DeliveryAbandonReason.TERMINAL_FAILURE
-                assert (
-                    record.last_error.category is DeliveryErrorCategory.AUTHENTICATION
-                )
-                assert code in record.last_error.detail
-                assert message in record.last_error.detail
-                assert _GRAPH_ACCESS not in record.last_error.detail
+                assert record.operation.outcome is OperationOutcome.FAILED
+                assert record.error.category is DeliveryErrorCategory.AUTHENTICATION
+                assert code in record.error.detail
+                assert message in record.error.detail
+                assert _GRAPH_ACCESS not in record.error.detail
             else:
-                assert record.abandon_reason is DeliveryAbandonReason.OUTCOME_UNKNOWN
-                assert record.last_error.category is (
+                assert record.operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
+                assert record.error.category is (
                     DeliveryErrorCategory.TRANSPORT_UNAVAILABLE
                 )
 
 
 class _AcceptedGraphResponse(httpx.AsyncByteStream):
-    def __init__(self, cut: Callable[[], None]) -> None:
+    def __init__(self, cut: Callable[[], Awaitable[None]]) -> None:
         self._cut = cut
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         yield b""
 
     async def aclose(self) -> None:
-        self._cut()
+        await self._cut()
 
 
 def _send_until_graph_accepts(
@@ -1025,6 +1034,18 @@ def _send_until_graph_accepts(
         with pytest.MonkeyPatch.context() as monkeypatch:
             monkeypatch.setenv("SSL_CERT_FILE", str(ca_cert_path))
             contexts: list[str] = []
+            states: list[HostServerState] = []
+
+            async def hold(evidence: bytes) -> None:
+                # The code that sent the mail and its Inference end first, so the
+                # next Host has only the delivery to tell of.
+                await wait_for_context_state(
+                    states[0],
+                    context_id=contexts[0],
+                    predicate=lambda snapshot: snapshot.active_inference is None,
+                    what="the Inference that sent the mail to end",
+                )
+                hold_host_at_cut(connection, evidence)
 
             def accepted(request: httpx.Request) -> httpx.Response:
                 mime = _received_graph_mime(request)
@@ -1034,9 +1055,7 @@ def _send_until_graph_accepts(
                 ).encode()
                 return httpx.Response(
                     202,
-                    stream=_AcceptedGraphResponse(
-                        partial(hold_host_at_cut, connection, evidence)
-                    ),
+                    stream=_AcceptedGraphResponse(partial(hold, evidence)),
                 )
 
             _route_microsoft_egress(
@@ -1047,7 +1066,8 @@ def _send_until_graph_accepts(
             )
             with _SetupInference(_SEND_ONE) as inference:
                 await configure_local_provider(root, inference.port, monkeypatch)
-                async with _open_host(root) as (client, operator, _):
+                async with _open_host(root) as (client, operator, state):
+                    states.append(state)
                     created = await create_agent_context(
                         client,
                         "Set up a Microsoft mailbox and send one message.",
@@ -1100,20 +1120,141 @@ async def test_graph_acceptance_before_host_kill_is_never_resent(
             imap_port=imap.port,
             graph_response=record_unexpected_resend,
         )
-        with QueuedInferenceServer(()) as inference:
+        with _MailboxInference(()) as inference:
             await configure_local_provider(root, inference.port, monkeypatch)
-            async with _open_host(root) as (_, _, state):
+            async with _open_host(root) as (_, operator, state):
+                # The new Host tells the Agent that the outcome is unknown. Only
+                # once it was told can nothing more send the message again.
                 recovered = await wait_for_context_state(
                     state,
                     context_id=evidence["context_id"],
-                    predicate=lambda snapshot: any(
-                        item.phase is DeliveryPhase.ABANDONED
-                        for item in snapshot.delivery.deliveries
+                    predicate=lambda snapshot: (
+                        any(item.progress == "abandoned" for item in snapshot.sends)
+                        and len(snapshot.inferences) == 2
+                        and snapshot.active_inference is None
                     ),
-                    what="the interrupted Graph delivery to become uncertain",
+                    what="the Agent to be told of the uncertain Graph delivery",
                 )
-                (record,) = recovered.delivery.deliveries
-                assert record.last_error is not None
-                assert record.last_error.possibly_delivered
-                assert record.abandon_reason is DeliveryAbandonReason.OUTCOME_UNKNOWN
-                assert len(seen) == record.completed_attempts == 1
+                (told,) = inference.received_payloads
+                assert "communication.delivery_abandoned" in json.dumps(told)
+                saved = await _saved_mailbox(
+                    operator, ContextId(evidence["context_id"])
+                )
+                assert [
+                    profile["name"] for profile in saved["local_values"]["profiles"]
+                ] == ["outlook"]
+                (record,) = recovered.sends
+                assert record.error is not None
+                assert record.error.possibly_delivered
+                assert record.operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
+                assert len(seen) == record.delivery.attempts == 1
+
+
+_TRY_MAILBOX = execute_python_turn(
+    "Try to read the mailbox.",
+    """try:
+    account = await comms.email.connect(name="outlook")
+    await account.list()
+    report = {"ended": "read"}
+except (OperationFailed, PermissionError):
+    report = {"ended": "refused"}
+"""
+    + written_report_return(),
+)
+
+
+@pytest.mark.anyio
+async def test_a_forbidden_sign_in_gets_no_new_mail_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Host does not renew a token from a grant that a stored rule forbids."""
+
+    root = tmp_path / "instance"
+    tls = issue_loopback_mail_tls(tmp_path, dns_names=(_IMAP_HOST,))
+    monkeypatch.setenv("SSL_CERT_FILE", str(tls.ca_cert_path))
+    login = _MicrosoftLogin(_MAILBOX)
+    renewals: list[str] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if b"grant_type=refresh_token" in request.content:
+            renewals.append(request.url.path)
+        return await login.respond(request)
+
+    with (
+        ScriptedIMAPServer(
+            implicit_tls=tls.server_context(),
+            xoauth2=lambda response: _accepts_oauth(_MAILBOX, response),
+            idle_silent=True,
+            mailbox={},
+        ) as imap,
+        _SetupInference(_END_SETUP_RUN) as inference,
+    ):
+        _route_microsoft_egress(
+            monkeypatch,
+            sign_in_name=_MAILBOX,
+            imap_port=imap.port,
+            graph_response=lambda request: httpx.Response(202),
+            login_response=respond,
+        )
+        await configure_local_provider(root, inference.port, monkeypatch)
+        async with _open_host(root) as (client, operator, _state):
+            started = await create_agent_context(client, "Set up an Outlook mailbox.")
+            await inference.grant_recipient(operator, started)
+            await _complete(root, started)
+            await _grant_recipient(operator, started, include_account=True)
+        # A new Host holds no token, so each use of the mailbox needs a renewal.
+        async with _open_host(root) as (client, operator, state):
+            context_id = RuntimeContextId(started.context_id)
+            view = await view_context(state.services.runtime, context_id)
+            path = f"/ui-api/v1/contexts/{context_id}/permissions"
+            granted = (await operator.get(path)).json()["local_permissions"]["rules"]
+            forbidden = tuple(
+                ObjectPermissionRuleDraft(
+                    object=secret_binding_object(
+                        LOCAL_INSTANCE_ID,
+                        SecretBindingMetadata(
+                            name=item.name,
+                            owner=IMProfileOwner.context(context_id),
+                            binding_identity=item.binding_identity,
+                        ),
+                    ),
+                    level=PermissionLevel.NONE,
+                    lifetime=PermissionRuleLifetime.CONTINUING,
+                )
+                for item in view.record.declarations.secret_bindings
+            )
+            assert forbidden
+            kept = tuple(
+                ObjectPermissionRuleDraft(
+                    object=rule["object"],
+                    level=rule["level"],
+                    lifetime=rule["lifetime"],
+                )
+                for rule in granted
+            )
+            renewals.clear()
+            for rules, key, ended in (
+                (kept + forbidden, "forbid-sign-in", "refused"),
+                (kept, "lift-sign-in", "read"),
+            ):
+                await patch_context_permission_rules(
+                    operator,
+                    str(context_id),
+                    PermissionRulesDraft(rules=rules),
+                    idempotency_key=key,
+                )
+                inference.load((_TRY_MAILBOX,))
+                sent = await client.channels.send_message(
+                    ContextId(started.context_id),
+                    ChannelId(started.channel_id),
+                    MessageRequest(message=f"Read the mailbox: {key}"),
+                    idempotency_key=IdempotencyKey(key),
+                )
+                assert isinstance(sent, Success), sent
+                await inference.await_script_consumed()
+                await _complete(root, started)
+                report = await read_written_json_object(
+                    root, context_id, context="mailbox under a rule"
+                )
+                assert report == {"ended": ended}
+                assert bool(renewals) is (ended == "read")

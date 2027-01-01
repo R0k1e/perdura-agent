@@ -11,26 +11,29 @@ from perdura.abi.tool.definition import ToolCallOutcome, returned_value
 
 
 class DirectToolInvoker:
-    """Invoke a provider callable without sandbox bookkeeping."""
+    """Invoke a provider callable without sandbox bookkeeping.
+
+    The sandbox's own invoker needs the bookkeeping context of a running
+    sandbox. This one names only the arguments it uses.
+    """
 
     async def __call__(
         self,
         ctx: ISandboxCtx,
         *,
-        tool_name: str,
-        signature: str,
-        description: str,
-        contract_payload: dict[str, str],
         fn: Callable[..., object],
         call_args: tuple[object, ...],
         call_kwargs: dict[str, object],
-        doc_name: str | None = None,
+        **stated: object,
     ) -> object:
-        del ctx, tool_name, signature, description, contract_payload, doc_name
+        del ctx, stated
         result = fn(*call_args, **call_kwargs)
-        if inspect.isawaitable(result):
-            return returned_value(await result)
-        return returned_value(result)
+        settled = await result if inspect.isawaitable(result) else result
+        self.settled(settled)
+        return returned_value(settled)
+
+    def settled(self, value: object) -> None:
+        """See what one call authored, before its plain value is returned."""
 
 
 class OutcomeRecordingToolInvoker(DirectToolInvoker):
@@ -44,26 +47,8 @@ class OutcomeRecordingToolInvoker(DirectToolInvoker):
     def __init__(self) -> None:
         self.gists: list[object] = []
 
-    async def __call__(
-        self,
-        ctx: ISandboxCtx,
-        *,
-        tool_name: str,
-        signature: str,
-        description: str,
-        contract_payload: dict[str, str],
-        fn: Callable[..., object],
-        call_args: tuple[object, ...],
-        call_kwargs: dict[str, object],
-        doc_name: str | None = None,
-    ) -> object:
-        del ctx, tool_name, signature, description, contract_payload, doc_name
-        result = fn(*call_args, **call_kwargs)
-        settled = await result if inspect.isawaitable(result) else result
-        self.gists.append(
-            settled.gist if isinstance(settled, ToolCallOutcome) else settled
-        )
-        return returned_value(settled)
+    def settled(self, value: object) -> None:
+        self.gists.append(value.gist if isinstance(value, ToolCallOutcome) else value)
 
 
 def direct_tool_invoker() -> ToolInvoker:

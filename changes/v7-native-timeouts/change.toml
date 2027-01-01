@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-native-timeouts"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member gives tool calls of native code one rule for their time limit."
+
+[change.contract]
+version = 1
+approved_base = "68fea4f73c2f35bf23cdccd730c5e70d4754a5f9" # pragma: allowlist secret
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A tool call of native code ends at the first stated limit of timeout=, the Context's operation_timeout and the tool's default."
+acceptance = ["A call past its limit raises TimeoutError when nothing was done, and OperationOutcomeUnknown when its effect may have happened, in code and in the record."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Waiting for a person's approval does not count against a tool's time limit."
+acceptance = ["A call that waits for an approval longer than its limit runs after the approval and then has its full limit."]
+
+[change.contract.autonomy]
+allowed = ["Change the shared deadline of the dispatcher and the Context settings"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove each case through a real Host first, then set the deadline in the dispatcher alone."

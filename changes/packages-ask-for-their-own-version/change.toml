@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "packages-ask-for-their-own-version"
+
+[change.source]
+kind = "human_direction"
+summary = "The wheels of release 0.1.4 cannot be installed together: the packages are 0.1.4 and require each other at exactly 0.1.0."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "Directed that a fault is traced to its cause and repaired there. The coordinating Agent ordered this work; the repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "06f183633eed8dbe12880b24861752835f12c813" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The wheels of one release install together with every dependency check on."
+acceptance = ["The four wheels install into an empty environment and the installed command starts a Host.", "The packages require each other at the version they have."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The step that sets a release version carries it to every place that repeats it, and the release version check compares each of them."
+acceptance = ["The packages are found through the workspace, not through a list of their own.", "A package or a requirement left at another version is refused and named."]
+
+[change.contract.autonomy]
+allowed = ["Change how the release version is written and compared"]
+requires_confirmation = ["Setting another release version", "Loosening the exact versions the packages require of each other"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Install the wheels as they are and see the refusal, then let the version step and the version check cover the packages and what they require of each other."

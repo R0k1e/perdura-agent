@@ -6,12 +6,15 @@ from collections.abc import Mapping
 from typing import Self
 
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_name import RUN_NAME_MAX_CHARS, RunNameSource
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.run_wait_reason import RunWaitReason
-from perdura.abi.plugin.provider_usage import UsageMetrics
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.unread_configuration import (
+    RunConfigurationNotRead,
+    UnreadRunConfiguration,
+)
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     CancellationMode,
@@ -30,20 +33,13 @@ from perdura.primitive.identities import (
     StepId,
 )
 from perdura.primitive.identity_span import IdentitySpan
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-ANSWERABLE_RUN_PHASES = frozenset({RunPhase.RUNNING, RunPhase.PAUSING})
-SETTLED_RUN_PHASES = frozenset(
-    {
-        RunPhase.SUCCEEDED,
-        RunPhase.FAILED,
-        RunPhase.CANCELLED,
-        RunPhase.WAITING,
-        RunPhase.PAUSED,
-    }
-)
-MUTATING_RUN_PHASES = frozenset(
-    {RunPhase.RUNNING, RunPhase.PAUSING, RunPhase.CANCELLING}
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_validator,
 )
 
 
@@ -57,39 +53,12 @@ class RunInvocation(BaseModel):
     wake_message_id: MessageId | None = None
     recovery_of: RunId | None = None
 
+    @property
+    def input_message_id(self) -> MessageId | None:
+        """The message this Run was started to answer."""
 
-class RunNameRecord(BaseModel):
-    """The name recorded for a Run, by whom, and what an automatic one cost.
-
-    Display metadata only: no prompt section or Agent-facing read renders it.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str = Field(min_length=1, max_length=RUN_NAME_MAX_CHARS)
-    source: RunNameSource
-    # The model and usage of the one naming inference.
-    model_id: str
-    usage: UsageMetrics
-
-    @model_validator(mode="after")
-    def _require_source_facts(self) -> Self:
-        if self.name != self.name.strip():
-            raise ValueError("A Run name has no surrounding whitespace")
-        return self
-
-
-class RunNameEntry(BaseModel):
-    """One Run's recorded name, kept beside its execution record.
-
-    A name never touches the RunRecord, so a name that lands while the Run
-    executes changes nothing an execution guard compares.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    run_id: RunId
-    record: RunNameRecord
+        origin = self.communication_origin
+        return self.wake_message_id if origin is None else origin.message_id
 
 
 class RunFacts(BaseModel):
@@ -101,6 +70,11 @@ class RunFacts(BaseModel):
     responsible_endpoint_id: EndpointId
     driver: LlmDriverSpec
     permission_goal_epoch: int = Field(ge=0)
+    # The flags it was admitted under, absent on Runs recorded before. Work it
+    # started reads them here, so nobody opens an ended Run's configuration.
+    request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     step_ids: tuple[StepId, ...] = ()
     attempt: AttemptOrdinal | None = None
     transition_message_id: MessageId | None = None
@@ -115,7 +89,7 @@ class RunFacts(BaseModel):
     cancellation_mode_origin: CancellationModeOrigin | None = None
     system_recovery_restarts: int = Field(default=0, ge=0)
     # The Host's recovery ceiling when this Run was admitted, so whether its
-    # failure is final is a fact of the record (`kernel/run/final_failure.py`).
+    # failure is final is a fact of the record.
     system_recovery_ceiling: int = Field(ge=0)
     observed_handle_types: tuple[str, ...] = ()
     execution_skills: tuple[ExecutionSkillPin, ...] = ()
@@ -127,13 +101,16 @@ class RunFacts(BaseModel):
 
 
 class RunRecord(RunFacts):
+    # An `UnreadRunConfiguration` while the one of an ended Run is only stored.
     configuration: ResolvedContext
 
-    @property
-    def effective_model_id(self) -> str | None:
-        """The model this invocation runs on: its driver's, else its default."""
-
-        return self.driver.model_id or self.configuration.settings.default_model_id
+    @field_serializer("configuration", mode="wrap")
+    def _serialize_read_configuration(
+        self, value: ResolvedContext, handler: SerializerFunctionWrapHandler
+    ) -> object:
+        if isinstance(value, UnreadRunConfiguration):
+            raise RunConfigurationNotRead(value.sha256)
+        return handler(value)
 
     @classmethod
     def admit_change(
@@ -150,6 +127,8 @@ class RunRecord(RunFacts):
         ):
             return None
         admitted = cls.model_construct(set(fields), **fields)
+        if isinstance(admitted.configuration, UnreadRunConfiguration):
+            return None
         try:
             admitted._require_skill_bindings()
         except ValueError:
@@ -164,9 +143,11 @@ class RunRecord(RunFacts):
             raise ValueError(
                 "A pending pause request belongs only to a pausing execution"
             )
-        self._require_skill_bindings()
         if len(set(self.step_ids)) != len(self.step_ids):
             raise ValueError("Run Step identities must be unique")
+        if isinstance(self.configuration, UnreadRunConfiguration):
+            return self
+        self._require_skill_bindings()
         if not self.configuration.lineage:
             raise ValueError("Run requires its admitted lineage")
         if self.configuration.lineage[-1].context_id != self.invocation.context_id:

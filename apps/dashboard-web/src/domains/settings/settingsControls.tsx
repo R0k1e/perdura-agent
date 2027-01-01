@@ -17,14 +17,7 @@ const UNSET_OPTION_VALUE = "";
 // coerced here at the single dynamic boundary. Adding a field kind means adding
 // one case; no section knows how a field is rendered.
 
-type SettingsFieldKind =
-  | "text"
-  | "timezone"
-  | "number"
-  | "boolean"
-  | "readonly"
-  | "string-list"
-  | "plugin-path-list";
+type SettingsFieldKind = "timezone" | "number" | "boolean";
 
 type FieldControlProps = {
   ariaLabelledBy?: string;
@@ -49,10 +42,6 @@ function asNumber(value: unknown): number {
   return typeof value === "number" ? value : Number(value ?? 0);
 }
 
-function asStringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-}
-
 export function FieldControl({
   ariaLabelledBy,
   ariaDescribedBy,
@@ -67,23 +56,8 @@ export function FieldControl({
 }: FieldControlProps): ReactNode {
   const accessibleControl = { "aria-labelledby": ariaLabelledBy, "aria-describedby": ariaDescribedBy };
   const accessibleSelect = { ariaLabelledBy, ariaDescribedBy };
-  if (!editable || kind === "readonly") {
+  if (!editable) {
     return <span className="field field--readonly">{asString(value) || "—"}</span>;
-  }
-
-  if (kind === "text") {
-    return (
-      <input
-        aria-label={label}
-        {...accessibleControl}
-        className="field"
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-        onBlur={onCommit}
-        placeholder={placeholder}
-        value={asString(value)}
-      />
-    );
   }
 
   // Every scoped number can be left unset at a scope, so there is one number
@@ -132,37 +106,18 @@ export function FieldControl({
     );
   }
 
-  if (kind === "boolean") {
-    return (
-      <Inline as="label" className="settings-switch">
-        <input
-          aria-label={label}
-          {...accessibleControl}
-          checked={value === true}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.checked)}
-          role="switch"
-          type="checkbox"
-        />
-        <span aria-hidden="true" />
-      </Inline>
-    );
-  }
-
-  // string-list / plugin-path-list: one entry per line; blank lines dropped.
   return (
-    <textarea
-      aria-label={label}
-      {...accessibleControl}
-      className="field"
-      disabled={disabled}
-      onChange={(event) =>
-        onChange(event.target.value.split("\n").map((line) => line.trim()).filter(Boolean))
-      }
-      onBlur={onCommit}
-      placeholder={placeholder}
-      rows={3}
-      value={asStringList(value).join("\n")}
-    />
+    <Inline as="label" className="settings-switch">
+      <input
+        aria-label={label}
+        {...accessibleControl}
+        checked={value === true}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+        role="switch"
+        type="checkbox"
+      />
+      <span aria-hidden="true" />
+    </Inline>
   );
 }

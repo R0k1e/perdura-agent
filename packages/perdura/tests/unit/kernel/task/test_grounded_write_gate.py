@@ -6,42 +6,105 @@ import hashlib
 import os
 
 import pytest
+from perdura.abi.execution.file_content_capture import (
+    DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
+)
 from perdura.abi.execution.file_write_capture import GroundedWriteGrant
 from perdura.abi.execution.syscall import (
-    OperationOrigin,
+    OperationOutcome,
     StepOperationOrigin,
     SyscallRequest,
     SyscallResult,
 )
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
+from perdura.abi.json import JsonValue
+from perdura.abi.notice.message import MessageAuthority
+from perdura.kernel.execution.grounded_write_gate import (
+    grants_for_known_versions,
+    merge_grounded_write_versions,
+    operation_grounded_write_versions,
 )
-from perdura.kernel.execution.grounded_write_gate import grounded_write_grants
-from perdura.kernel.operation.records import NativeOperationState
-from perdura.kernel.syscall.messages import (
-    SYSCALL_REQUESTED,
-    SYSCALL_SUCCEEDED,
-    SyscallExecutionStarted,
-    SyscallRequested,
-    SyscallSucceeded,
-    reduce_syscall_message,
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.commands import (
+    OperationEnd,
+    RecordOperation,
+    RecordSyscallExecutionStarted,
+    RecordSyscallRequest,
 )
+from perdura.kernel.syscall.stages import operation_stages
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
-    RuntimeComponentId,
     StepId,
 )
 from perdura.primitive.operation_identity import derive_operation_id
 
 _CONTEXT = ContextId("context")
+
+
+Operations = tuple[NativeOperationRecord, ...]
+
+
+def grounded_write_grants(
+    *,
+    operations: Operations,
+    threshold_bytes: int = DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
+) -> tuple[GroundedWriteGrant, ...]:
+    """What the next code is granted from the versions these calls established."""
+
+    known = merge_grounded_write_versions(
+        (),
+        (
+            version
+            for operation in operations
+            for version in operation_grounded_write_versions(operation)
+        ),
+    )
+    return grants_for_known_versions(known, threshold_bytes=threshold_bytes)
+
+
+def _recorded(
+    operations: Operations,
+    *,
+    operation_id: OperationId,
+    context_id: ContextId,
+    run_id: RunId,
+    step_id: StepId,
+    request: SyscallRequest,
+    result: JsonValue,
+    asked_at: float = 1.0,
+    ended_at: float = 1.2,
+) -> Operations:
+    """These calls and one more, from its request to its result."""
+
+    write = RecordOperation(
+        operation_id=operation_id,
+        occurred_at=OccurredAt(ended_at),
+        request=RecordSyscallRequest(
+            host_handle_source_operation_id=None,
+            operation_id=operation_id,
+            context_id=context_id,
+            run_id=run_id,
+            origin=StepOperationOrigin(step_id=step_id),
+            request=request,
+            message_id=MessageId(f"{operation_id}-request"),
+            occurred_at=OccurredAt(asked_at),
+            deadline_at=None,
+        ),
+        started=RecordSyscallExecutionStarted(
+            operation_id=operation_id,
+            message_id=MessageId(f"{operation_id}-started"),
+            occurred_at=OccurredAt(ended_at),
+        ),
+        end=OperationEnd(
+            outcome=OperationOutcome.SUCCEEDED, result=SyscallResult(value=result)
+        ),
+        end_message_id=MessageId(f"{operation_id}-success"),
+    )
+    *_, (_fact, ended) = operation_stages(write, None)
+    return (*operations, ended)
 
 
 def _content_hash(text: str) -> str:
@@ -50,36 +113,12 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _message(
-    name: str,
-    message_id: str,
-    data: object,
-    at: float,
-    *,
-    caused_by: str | None = None,
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:job:task"),
-            ),
-            at=OccurredAt(at),
-            caused_by=MessageId(caused_by) if caused_by is not None else None,
-        ),
-        data=data,
-    )
-
-
 def _operation_id(step_id: StepId) -> OperationId:
     return OperationId(derive_operation_id(step_id=str(step_id), operation_ordinal=1))
 
 
 def _record_show(
-    operations: NativeOperationState,
+    operations: Operations,
     *,
     step_id: StepId,
     context_id: ContextId,
@@ -89,15 +128,13 @@ def _record_show(
     content_bytes: int | None = None,
     observed_content: bool | None = None,
     resolved_path: str | None = None,
-) -> NativeOperationState:
+) -> Operations:
     operation_id = _operation_id(step_id)
-    origin: OperationOrigin = StepOperationOrigin(step_id=step_id)
     request = SyscallRequest(
         name="file.show",
         result_authority=MessageAuthority.RUNTIME,
         arguments={"path": path, "source_path": path, "page": 1},
     )
-    request_message_id = f"{step_id}-request"
     result_value: dict[str, object] = {
         "kind": "text",
         "sha256": sha256,
@@ -107,45 +144,19 @@ def _record_show(
         result_value["content_bytes"] = content_bytes
     if observed_content is not None:
         result_value["observed_content"] = observed_content
-    for message in (
-        _message(
-            SYSCALL_REQUESTED,
-            request_message_id,
-            SyscallRequested(
-                host_handle_source_operation_id=None,
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=run_id,
-                origin=origin,
-                request=request,
-                deadline_at=None,
-            ),
-            1.0,
-        ),
-        _message(
-            "syscall.execution_started",
-            f"{step_id}-started",
-            SyscallExecutionStarted(operation_id=operation_id),
-            1.1,
-            caused_by=request_message_id,
-        ),
-        _message(
-            SYSCALL_SUCCEEDED,
-            f"{step_id}-success",
-            SyscallSucceeded(
-                operation_id=operation_id,
-                result=SyscallResult(value=result_value),
-            ),
-            1.2,
-            caused_by=request_message_id,
-        ),
-    ):
-        operations = reduce_syscall_message(operations, message)
-    return operations
+    return _recorded(
+        operations,
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=run_id,
+        step_id=step_id,
+        request=request,
+        result=result_value,
+    )
 
 
 def _record_memory_write(
-    operations: NativeOperationState,
+    operations: Operations,
     *,
     step_id: StepId,
     context_id: ContextId,
@@ -154,59 +165,31 @@ def _record_memory_write(
     sha256: str,
     content_bytes: int | None = None,
     extra: dict[str, object] | None = None,
-) -> NativeOperationState:
+) -> Operations:
     operation_id = _operation_id(step_id)
-    origin: OperationOrigin = StepOperationOrigin(step_id=step_id)
     request = SyscallRequest(
         name="memory.write_entry",
         result_authority=MessageAuthority.RUNTIME,
         arguments={"scope": "job", "entry": {"path": "notes/fact"}},
     )
-    request_message_id = f"{step_id}-memory-request"
     result_value: dict[str, object] = {"document_file": path, "sha256": sha256}
     if content_bytes is not None:
         result_value["content_bytes"] = content_bytes
     if extra:
         result_value.update(extra)
-    for message in (
-        _message(
-            SYSCALL_REQUESTED,
-            request_message_id,
-            SyscallRequested(
-                host_handle_source_operation_id=None,
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=run_id,
-                origin=origin,
-                request=request,
-                deadline_at=None,
-            ),
-            1.0,
-        ),
-        _message(
-            "syscall.execution_started",
-            f"{step_id}-memory-started",
-            SyscallExecutionStarted(operation_id=operation_id),
-            1.1,
-            caused_by=request_message_id,
-        ),
-        _message(
-            SYSCALL_SUCCEEDED,
-            f"{step_id}-memory-success",
-            SyscallSucceeded(
-                operation_id=operation_id,
-                result=SyscallResult(value=result_value),
-            ),
-            1.2,
-            caused_by=request_message_id,
-        ),
-    ):
-        operations = reduce_syscall_message(operations, message)
-    return operations
+    return _recorded(
+        operations,
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=run_id,
+        step_id=step_id,
+        request=request,
+        result=result_value,
+    )
 
 
 def _record_write(
-    operations: NativeOperationState,
+    operations: Operations,
     *,
     step_id: StepId,
     ordinal: int,
@@ -216,7 +199,7 @@ def _record_write(
     before_text: str | None,
     after_text: str,
     at: float,
-) -> NativeOperationState:
+) -> Operations:
     """Record one captured write, stamped exactly as a same-Step write is.
 
     A `before_text` of `None` records a write that found no file at the path.
@@ -229,59 +212,35 @@ def _record_write(
     operation_id = OperationId(
         derive_operation_id(step_id=str(step_id), operation_ordinal=ordinal)
     )
-    request_message_id = f"{step_id}-write-{ordinal}-request"
-    for message in (
-        _message(
-            SYSCALL_REQUESTED,
-            request_message_id,
-            SyscallRequested(
-                host_handle_source_operation_id=None,
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=run_id,
-                origin=StepOperationOrigin(step_id=step_id),
-                request=SyscallRequest(
-                    name="file.write",
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments={
-                        "path": path,
-                        **(
-                            {"before_status": "absent"}
-                            if before_text is None
-                            else {
-                                "before_status": "captured",
-                                "before_text": before_text,
-                            }
-                        ),
-                        "after_status": "captured",
-                        "after_text": after_text,
-                        "after_sha256": _content_hash(after_text),
-                    },
-                ),
-                deadline_at=None,
+    request = SyscallRequest(
+        name="file.write",
+        result_authority=MessageAuthority.RUNTIME,
+        arguments={
+            "path": path,
+            **(
+                {"before_status": "absent"}
+                if before_text is None
+                else {
+                    "before_status": "captured",
+                    "before_text": before_text,
+                }
             ),
-            at,
-        ),
-        _message(
-            "syscall.execution_started",
-            f"{step_id}-write-{ordinal}-started",
-            SyscallExecutionStarted(operation_id=operation_id),
-            at,
-            caused_by=request_message_id,
-        ),
-        _message(
-            SYSCALL_SUCCEEDED,
-            f"{step_id}-write-{ordinal}-success",
-            SyscallSucceeded(
-                operation_id=operation_id,
-                result=SyscallResult(value={"ok": True}),
-            ),
-            at,
-            caused_by=request_message_id,
-        ),
-    ):
-        operations = reduce_syscall_message(operations, message)
-    return operations
+            "after_status": "captured",
+            "after_text": after_text,
+            "after_sha256": _content_hash(after_text),
+        },
+    )
+    return _recorded(
+        operations,
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=run_id,
+        step_id=step_id,
+        request=request,
+        result={"ok": True},
+        asked_at=at,
+        ended_at=at,
+    )
 
 
 def test_two_same_step_writes_to_one_path_resolve_by_commit_order() -> None:
@@ -298,7 +257,7 @@ def test_two_same_step_writes_to_one_path_resolve_by_commit_order() -> None:
     second = "second"
     third = "third"
     operations = _record_show(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-show"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -329,7 +288,6 @@ def test_two_same_step_writes_to_one_path_resolve_by_commit_order() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     )
 
@@ -371,7 +329,7 @@ def test_a_create_by_this_task_seeds_the_chain_a_later_step_may_mutate(
     run_id = RunId("task-1")
     path = case_value_1
     operations = _record_write(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-create"),
         ordinal=1,
         context_id=_CONTEXT,
@@ -393,7 +351,6 @@ def test_a_create_by_this_task_seeds_the_chain_a_later_step_may_mutate(
         at=10.0,
     )
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     )
     assert {grant.sha256 for grant in grants} == {
@@ -407,7 +364,7 @@ def test_a_succeeded_memory_write_entry_seeds_this_task_create_grant() -> None:
     path = "/task/memory/notes.md"
     body = "one assertion"
     operations = _record_memory_write(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-write"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -417,7 +374,6 @@ def test_a_succeeded_memory_write_entry_seeds_this_task_create_grant() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     )
 
@@ -435,7 +391,7 @@ def test_a_succeeded_memory_write_entry_seeds_created_index_files() -> None:
     own_hash = _content_hash("* [Notes](notes.md)\n")
     parent_hash = _content_hash("* [ops](ops/)\n")
     operations = _record_memory_write(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-write"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -454,7 +410,6 @@ def test_a_succeeded_memory_write_entry_seeds_created_index_files() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     )
 
@@ -469,7 +424,7 @@ def test_a_memory_write_over_the_capture_threshold_seeds_nothing() -> None:
     run_id = RunId("task-1")
     path = "/task/memory/large.md"
     operations = _record_memory_write(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-write"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -479,7 +434,6 @@ def test_a_memory_write_over_the_capture_threshold_seeds_nothing() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     )
 
@@ -490,7 +444,7 @@ def test_a_create_alone_projects_the_hash_of_what_it_wrote() -> None:
     run_id = RunId("task-1")
     path = "/task/created.txt"
     operations = _record_write(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-create"),
         ordinal=1,
         context_id=_CONTEXT,
@@ -502,7 +456,6 @@ def test_a_create_alone_projects_the_hash_of_what_it_wrote() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     )
 
@@ -514,7 +467,7 @@ def test_a_successful_overwrite_records_its_result_as_known() -> None:
 
     run_id = RunId("task-1")
     operations = _record_write(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-overwrite"),
         ordinal=1,
         context_id=_CONTEXT,
@@ -526,7 +479,6 @@ def test_a_successful_overwrite_records_its_result_as_known() -> None:
     )
 
     assert grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     ) == (
         GroundedWriteGrant(
@@ -538,8 +490,7 @@ def test_a_successful_overwrite_records_its_result_as_known() -> None:
 def test_no_history_produces_no_grants() -> None:
     assert (
         grounded_write_grants(
-            context_id=_CONTEXT,
-            operations=NativeOperationState(),
+            operations=(),
         )
         == ()
     )
@@ -550,7 +501,7 @@ def test_settled_file_show_projects_a_path_hash_grant() -> None:
     path = "/task/scheduler.txt"
     digest = "a" * 64
     operations = _record_show(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-show"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -559,7 +510,6 @@ def test_settled_file_show_projects_a_path_hash_grant() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     )
 
@@ -572,7 +522,7 @@ def test_a_show_that_did_not_observe_content_grants_nothing() -> None:
     run_id = RunId("task-1")
     path = "/task/blob.bin"
     operations = _record_show(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-show"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -581,13 +531,7 @@ def test_a_show_that_did_not_observe_content_grants_nothing() -> None:
         observed_content=False,
     )
 
-    assert (
-        grounded_write_grants(
-            context_id=_CONTEXT,
-            operations=operations,
-        )
-        == ()
-    )
+    assert grounded_write_grants(operations=operations) == ()
 
 
 def test_a_show_that_did_not_observe_content_does_not_replace_a_grant() -> None:
@@ -595,7 +539,7 @@ def test_a_show_that_did_not_observe_content_does_not_replace_a_grant() -> None:
     path = "/task/notes.txt"
     digest = "a" * 64
     operations = _record_show(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-show"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -613,7 +557,6 @@ def test_a_show_that_did_not_observe_content_does_not_replace_a_grant() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     )
 
@@ -632,7 +575,7 @@ def test_a_path_over_the_capture_threshold_produces_no_grant() -> None:
     run_id = RunId("task-1")
     path = "/task/oversized.txt"
     operations = _record_show(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-show"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -642,12 +585,21 @@ def test_a_path_over_the_capture_threshold_produces_no_grant() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
         threshold_bytes=1024 * 1024,
     )
 
     assert grants == ()
+    # Current-state preparation can apply a changed bound without reloading
+    # the Operation. The retained fact names the version and its measured size.
+    (operation,) = operations
+    known = merge_grounded_write_versions(
+        (), operation_grounded_write_versions(operation)
+    )
+    assert grants_for_known_versions(known, threshold_bytes=1024 * 1024) == ()
+    assert grants_for_known_versions(known, threshold_bytes=2 * 1024 * 1024) == (
+        GroundedWriteGrant(path=path, sha256="b" * 64),
+    )
 
 
 def test_a_path_within_the_capture_threshold_still_grants() -> None:
@@ -655,7 +607,7 @@ def test_a_path_within_the_capture_threshold_still_grants() -> None:
     path = "/task/small.txt"
     digest = "d" * 64
     operations = _record_show(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-show"),
         context_id=_CONTEXT,
         run_id=run_id,
@@ -665,7 +617,6 @@ def test_a_path_within_the_capture_threshold_still_grants() -> None:
     )
 
     grants = grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
         threshold_bytes=1024 * 1024,
     )
@@ -675,7 +626,7 @@ def test_a_path_within_the_capture_threshold_still_grants() -> None:
 
 def test_grants_survive_execution_boundaries() -> None:
     operations = _record_show(
-        NativeOperationState(),
+        (),
         step_id=StepId("step-show"),
         context_id=_CONTEXT,
         run_id=RunId("task-1"),
@@ -684,7 +635,6 @@ def test_grants_survive_execution_boundaries() -> None:
     )
 
     assert grounded_write_grants(
-        context_id=_CONTEXT,
         operations=operations,
     ) == (
         GroundedWriteGrant(
@@ -693,26 +643,50 @@ def test_grants_survive_execution_boundaries() -> None:
     )
 
 
-def test_same_opaque_run_id_in_another_context_cannot_supply_grounding() -> None:
-    run_id = RunId("same-opaque-run")
-    path = "/workspace/notes.md"
+@pytest.mark.parametrize("invalid_digest", ("legacy-hash", "z" * 64))
+def test_an_opaque_observation_is_not_a_grounded_byte_version(
+    invalid_digest: str,
+) -> None:
     operations = _record_show(
-        NativeOperationState(),
+        (),
+        step_id=StepId("legacy-show"),
         context_id=_CONTEXT,
-        run_id=run_id,
-        step_id=StepId("own-step"),
-        path=path,
-        sha256="a" * 64,
+        run_id=RunId("task"),
+        path="/task/old.txt",
+        sha256=invalid_digest,
     )
     operations = _record_show(
         operations,
-        context_id=ContextId("foreign"),
-        run_id=run_id,
-        step_id=StepId("foreign-step"),
-        path=path,
-        sha256="b" * 64,
-    )
-    assert grounded_write_grants(
+        step_id=StepId("valid-show"),
         context_id=_CONTEXT,
-        operations=operations,
-    ) == (GroundedWriteGrant(path=path, sha256="a" * 64),)
+        run_id=RunId("task"),
+        path="/task/new.txt",
+        sha256="a" * 64,
+    )
+    assert grounded_write_grants(operations=operations) == (
+        GroundedWriteGrant(path="/task/new.txt", sha256="a" * 64),
+    )
+    assert len(operations) == 2
+
+
+def test_an_opaque_memory_digest_does_not_discard_valid_index_evidence() -> None:
+    operations = _record_memory_write(
+        (),
+        step_id=StepId("memory-write"),
+        context_id=_CONTEXT,
+        run_id=RunId("task"),
+        path="/task/memory/notes.md",
+        sha256="legacy-hash",
+        extra={
+            "index_file": "/task/memory/index.md",
+            "index_sha256": "b" * 64,
+            "index_files": [
+                {"path": "/task/memory/old/index.md", "sha256": "invalid"},
+                {"path": "/task/memory/new/index.md", "sha256": "c" * 64},
+            ],
+        },
+    )
+    assert grounded_write_grants(operations=operations) == (
+        GroundedWriteGrant(path="/task/memory/index.md", sha256="b" * 64),
+        GroundedWriteGrant(path="/task/memory/new/index.md", sha256="c" * 64),
+    )

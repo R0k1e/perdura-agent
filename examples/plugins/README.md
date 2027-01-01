@@ -4,9 +4,8 @@ Examples demonstrate the same public plugin mechanism used by built-ins.
 
 Declare visible callables and their providers together through the plugin tool
 surface. Register typed Plugin-owned RPC ports when a UI or Host consumer needs
-a backend capability. Register a complete namespaced MessageDefinition when
-plugin data must be durable or agent-visible; attach a MessagePresentation and
-visibility declaration when that Message family may enter agent context.
+a backend capability. Return what the Agent should read from the tool call. The
+Host records every tool result itself, so a package needs no Message of its own.
 
 Registration executes in the admission child and emits a digest-bound declaration
 document. Use package-local callable references for runtime factories and JSON
@@ -21,6 +20,10 @@ The small examples keep pure definitions and their factories in
 explicitly. Config and tool examples route secret-dependent status reads through
 declared kernel operations whose driver factories receive runtime capabilities.
 Registration never reads secrets or publishes owner state through class globals.
+
+`example_ui` shows a static UI declared in the manifest: assets lie under
+`dashboard/` and the Host serves them. A package with only a UI holds its
+manifest and those assets and nothing else, so it carries no README of its own.
 
 Filesystem examples use package-relative source paths and confined owner-relative
 targets. Example code must not accept arbitrary host Paths, a Kernel object, an

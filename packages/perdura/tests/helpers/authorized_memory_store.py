@@ -12,6 +12,7 @@ from pathlib import Path
 
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.implementation import PluginImplementationResolver
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
@@ -26,7 +27,6 @@ from perdura.abi.plugin.memory_records import (
     MemorySearchHit,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionDeniedError,
     PermissionLevel,
@@ -35,11 +35,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import ContextDirectories
-from perdura.infra.runtime.execution.memory_filesystem import (
-    HostMemoryResource,
-    MemoryDirectoryMembershipCache,
-)
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
@@ -47,6 +43,7 @@ from perdura.kernel.context.filesystem_sources import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.llm_wiki.models import WikiFieldWeights
 from perdura.plugins.builtin.llm_wiki.store import LLMWikiStore, MemoryDiagnostic
 from perdura.primitive.identities import ContextId
@@ -83,6 +80,9 @@ class _Authority:
             raise PermissionDeniedError(decision.denied)
         if decision.missing:
             raise PermissionUnavailableError(decision.missing)
+
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        return self.policy.protects_nothing_in(Path(directory.path))
 
 
 class _ObservedFilesystem:
@@ -137,14 +137,12 @@ class AuthorizedMemoryStore:
             )
         )
         self._owner = context_id or _OWNER
-        self._membership_cache = MemoryDirectoryMembershipCache()
 
     @classmethod
     def _bound(cls, store: LLMWikiStore, owner: ContextId) -> AuthorizedMemoryStore:
         result = object.__new__(cls)
         result._store = store
         result._owner = owner
-        result._membership_cache = MemoryDirectoryMembershipCache()
         return result
 
     @property
@@ -210,7 +208,7 @@ class AuthorizedMemoryStore:
             context_id=self._owner,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Exercise the component memory store",
+            instructions="Exercise the component memory store",
         )
         policy = CurrentFilePolicy(
             instance_id=LOCAL_INSTANCE_ID,
@@ -226,7 +224,6 @@ class AuthorizedMemoryStore:
             owner=self._owner,
             sources=sources,
             instance_root=workspace / "_instance_control",
-            membership_cache=self._membership_cache,
             ownership_object=sources.object_at(
                 workspace / root.name, extent=FilesystemObjectExtent.DIRECTORY
             ),

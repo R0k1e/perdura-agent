@@ -1,17 +1,14 @@
 """Context-owned immutable file publications."""
 
-from dataclasses import dataclass
-
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.result_reference import PublicationFile, ResultVersionRef
-from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RunId,
     WorkItemId,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 RESULT_VERSION_PUBLISHED = parse_message_name("result.version_published")
 
@@ -22,83 +19,68 @@ def delivery_id(version_id: MessageId) -> str:
     return f"result:{version_id}"
 
 
-class PublishedResult(BaseModel):
+class Attribution(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    title: str | None = None
+    work_item_id: WorkItemId | None = None
+
+
+class PublishedResult(Attribution):
     ref: ResultVersionRef
     file: PublicationFile
     occurred_at: OccurredAt
     run_id: RunId | None
-    title: str | None = None
-    work_item_id: WorkItemId | None = None
 
 
-class ResultPublication(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
+class ResultPublication(Attribution):
     refs: tuple[ResultVersionRef, ...]
-    title: str | None = None
-    work_item_id: WorkItemId | None = None
 
 
-class ResultStore(BaseModel):
+class StoredResultVersion(BaseModel):
+    """One result version as its partition keeps it, numbered in Context order."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    versions: tuple[PublishedResult, ...] = ()
-    completions: tuple[ResultPublication, ...] = ()
+    seq: int
+    version: PublishedResult
+    delivery: Attribution | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Whether a later version of the same path was delivered.
+    superseded: bool = Field(default=False, exclude_if=lambda value: not value)
 
-    def current(self) -> tuple[PublishedResult, ...]:
-        heads = {item.file.path: item for item in self.versions}
-        return tuple(
-            item for item in reversed(self.versions) if heads[item.file.path] == item
+    @property
+    def attribution(self) -> Attribution:
+        return self.version if self.delivery is None else self.delivery
+
+    def delivered_by(self, publication: ResultPublication) -> "StoredResultVersion":
+        if (publication.title, publication.work_item_id) == (
+            self.attribution.title,
+            self.attribution.work_item_id,
+        ):
+            return self
+        return self.model_copy(
+            update={
+                "delivery": Attribution(
+                    title=publication.title, work_item_id=publication.work_item_id
+                )
+            }
         )
 
-    def apply(self, publication: ResultPublication) -> "ResultStore":
-        for ref in publication.refs:
-            self.resolve(ref)
-        return self.model_copy(update={"completions": (*self.completions, publication)})
 
-    def latest_completion(
-        self, result_id: MessageId, *, version_id: MessageId | None = None
-    ) -> ResultPublication | None:
-        index = _COMPLETIONS.of(self, lambda: _index_completions(self.completions))
-        if version_id is None:
-            return index.by_series.get(result_id)
-        return index.by_version.get((result_id, version_id))
+class ResultFigures(BaseModel):
+    """What a sum over results needs of each version, kept beside its row."""
 
-    def work_completions(
-        self, work_item_id: WorkItemId
-    ) -> tuple[ResultPublication, ...]:
-        index = _COMPLETIONS.of(self, lambda: _index_completions(self.completions))
-        return index.by_work.get(work_item_id, ())
+    model_config = ConfigDict(frozen=True, extra="forbid", from_attributes=True)
 
-    def resolve(self, ref: ResultVersionRef) -> PublishedResult:
-        for version in reversed(self.versions):
-            if version.ref == ref:
-                return version
-        raise LookupError(f"Result version is absent: {ref.version_id}")
+    occurred_at: OccurredAt
 
 
-@dataclass(frozen=True, slots=True)
-class _CompletionIndex:
-    by_series: dict[MessageId, ResultPublication]
-    by_version: dict[tuple[MessageId, MessageId], ResultPublication]
-    by_work: dict[WorkItemId, tuple[ResultPublication, ...]]
+class StoredResultPublication(BaseModel):
+    """One publication as its partition keeps it, numbered in Context order."""
 
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
-def _index_completions(completions: tuple[ResultPublication, ...]) -> _CompletionIndex:
-    series: dict[MessageId, ResultPublication] = {}
-    versions: dict[tuple[MessageId, MessageId], ResultPublication] = {}
-    work: dict[WorkItemId, list[ResultPublication]] = {}
-    for completion in completions:
-        for ref in completion.refs:
-            series[ref.result_id] = completion
-            versions[ref.result_id, ref.version_id] = completion
-        if completion.work_item_id is not None:
-            work.setdefault(completion.work_item_id, []).append(completion)
-    return _CompletionIndex(
-        series, versions, {item: tuple(entries) for item, entries in work.items()}
-    )
-
-
-_COMPLETIONS: DerivedIndex[ResultStore, _CompletionIndex] = DerivedIndex()
+    seq: int
+    publication: ResultPublication

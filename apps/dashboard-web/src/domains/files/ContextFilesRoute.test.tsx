@@ -29,10 +29,10 @@ describe("native Context Files", () => {
     const container = document.createElement("div"); document.body.append(container);
     const root = createRoot(container);
     try {
-      await act(async () => root.render(<ContextFilesRoute target={{ connectionId: "remote", contextId: "research", runId: "frozen-run" }} focus={{ kind: "file", root: "user", path: "papers/notes.md" }} onNavigate={vi.fn()} />));
+      await act(async () => root.render(<ContextFilesRoute target={{ connectionId: "remote", contextId: "research", inferenceId: "frozen-run" }} focus={{ kind: "file", root: "user", path: "papers/notes.md" }} onNavigate={vi.fn()} />));
       expect(container.querySelector('[role="dialog"] .markdown-block')).not.toBeNull();
       const first = new URL(String(fetch.mock.calls[0]?.[0]));
-      expect(first.pathname).toBe("/ui-api/v1/contexts/research/runs/frozen-run/files/content");
+      expect(first.pathname).toBe("/ui-api/v1/contexts/research/inferences/frozen-run/files/content");
       expect(Object.fromEntries(first.searchParams)).toEqual({ root: "user", path: "papers/notes.md" });
       await act(async () => container.querySelector<HTMLAnchorElement>('[role="dialog"] .markdown-block a')?.click());
       expect(new URL(String(fetch.mock.calls[1]?.[0])).searchParams.get("path")).toBe("papers/source.txt");
@@ -43,7 +43,7 @@ describe("native Context Files", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     const navigate = vi.fn();
-    const target = { connectionId: "remote", contextId: "research", runId: "frozen-run" };
+    const target = { connectionId: "remote", contextId: "research", inferenceId: "frozen-run" };
     await act(async () => root.render(<ContextFilesRoute target={target} focus={{ kind: "directory", root: "user", path: "" }} onNavigate={navigate} />));
     const directory = container.querySelector<HTMLButtonElement>(".files-node.is-dir");
     await act(async () => directory?.click());
@@ -56,7 +56,7 @@ describe("native Context Files", () => {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
     const container = document.createElement("div"); document.body.append(container);
     const root = createRoot(container);
-    const target = { connectionId: "remote", contextId: "research", runId: null };
+    const target = { connectionId: "remote", contextId: "research", inferenceId: null };
     await act(async () => root.render(<ContextFilesRoute target={target} focus={null} onNavigate={vi.fn()} />));
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')?.click());
     expect([...document.querySelectorAll(".select-option__description")].map((node) => node.textContent)).toEqual([t("personal.fileRootDescriptions.user")]);
@@ -69,7 +69,7 @@ describe("native Context Files", () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     const navigate = vi.fn();
-    const target = { connectionId: "remote", contextId: "site", runId: null };
+    const target = { connectionId: "remote", contextId: "site", inferenceId: null };
     try {
       await act(async () => root.render(<ContextFilesRoute target={target} focus={null} onNavigate={navigate} />));
       expect([...container.querySelectorAll(".files-node-name")].map((node) => node.textContent)).toEqual(["memory", ".perdura"]);
@@ -85,7 +85,7 @@ describe("native Context Files", () => {
     scope.roots = [{ root: "workspace", access: "read_write" }];
     const container = document.createElement("div");
     const root = createRoot(container);
-    const target = { connectionId: "remote", contextId: "site", runId: null };
+    const target = { connectionId: "remote", contextId: "site", inferenceId: null };
     try {
       scope.folder = { path: "/srv/site", git_repository: false };
       await act(async () => root.render(<ContextFilesRoute target={target} focus={null} onNavigate={vi.fn()} />));

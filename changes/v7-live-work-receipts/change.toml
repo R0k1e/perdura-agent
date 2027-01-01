@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-live-work-receipts"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime recovery and current-state contract. A native CodeRun may survive in the current snapshot until interrupted recovery completes. Its Work receipt must remain readable and preserve the WorkItem associations of operations it committed."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Current Work receipt reads use the CodeRun's recorded WorkItem associations without requiring raw Operation history."
+acceptance = ["After a native CodeRun commits Work operations and the Host stops before its settlement, the persisted current snapshot can render its Work receipt and the restarted Host returns it through the Dashboard API. A Work completion that had not committed remains absent."]
+
+[change.contract.autonomy]
+allowed = ["Record live WorkItem associations in the existing CodeRun record when the owning operation commits; preserve settlement recovery and legacy reads"]
+requires_confirmation = ["Changing a decision in the runtime plan", "Changing the persisted record format incompatibly"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove a stopped Host's live CodeRun receipt read fails, then maintain current Work associations in the owning command transaction and verify the same receipt through the restarted Host."

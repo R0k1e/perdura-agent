@@ -18,8 +18,6 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.kernel.resource.models import canonical_resource_locator
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _PEER_BYTES = b"A committed immutable Resource belonging to the peer Instance."
 _RESERVATION_BYTES = b"An interrupted publication belonging to the peer Instance."
 

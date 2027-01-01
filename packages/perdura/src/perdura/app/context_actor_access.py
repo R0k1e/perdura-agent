@@ -3,25 +3,27 @@
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
-from perdura.abi.context import ContextLifecycle
+from perdura.abi.context import ContextAvailability, ContextLifecycle
 from perdura.abi.context_resources import SharedContextResource
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.resource_access import context_resource_access
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
     ContextDirectoryEntry,
+    ContextGoneError,
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.command import Command
@@ -40,7 +42,7 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ConfigDict
 
 
-class ContextNotFoundError(LookupError):
+class ContextNotFoundError(ContextGoneError):
     def __init__(self, context_id: ContextId) -> None:
         self.context_id = context_id
         super().__init__(f"Context does not exist: {context_id}")
@@ -95,6 +97,13 @@ class ContextDeletionRefused(ContextCommandRefused):
         }
 
 
+class DamagedRow(NamedTuple):
+    """The kind and the key of a stored row that does not read."""
+
+    kind: str
+    key: str
+
+
 class ContextRuntimeUnavailableError(RuntimeError):
     """`context_id` names the Context whose owner cannot serve.
 
@@ -109,6 +118,7 @@ class ContextRuntimeUnavailableError(RuntimeError):
         cause: ContextUnavailableCause | None = None,
         failure: ContextOwnerFailure | None = None,
         plugins: tuple[str, ...] = (),
+        record: DamagedRow | None = None,
     ) -> None:
         if failure is not None and cause is not ContextUnavailableCause.OWNER_FAILED:
             raise ValueError(
@@ -118,7 +128,9 @@ class ContextRuntimeUnavailableError(RuntimeError):
         self.cause = cause
         self.failure = failure
         self.plugins = plugins
-        super().__init__(f"Context owner is unavailable: {context_id}")
+        self.record = record
+        named = "" if record is None else f"; kind={record.kind!r} key={record.key!r}"
+        super().__init__(f"Context owner is unavailable: {context_id}{named}")
 
     def detail(self) -> JsonObject:
         """The typed facts every boundary states about this owner."""
@@ -129,7 +141,33 @@ class ContextRuntimeUnavailableError(RuntimeError):
             detail["plugins"] = list(self.plugins)
         if self.failure is not None:
             detail["failure"] = self.failure.value
+        if self.record is not None:
+            detail["record"] = {"kind": self.record.kind, "key": self.record.key}
         return detail
+
+    @property
+    def _broken(self) -> str:
+        if self.cause is ContextUnavailableCause.DEFINITION_PIN_UNAVAILABLE:
+            return (
+                "the Plugin packages it is bound to are missing from the Catalog "
+                f"({', '.join(self.plugins)})"
+            )
+        if self.failure is ContextOwnerFailure.RECORDS_INVALID:
+            named = "" if self.record is None else f" ({' '.join(self.record)})"
+            return f"a stored record it needs is damaged{named}"
+        if self.failure is ContextOwnerFailure.STORE_FAILED:
+            return "its store could not be read or written"
+        return "its owner stopped with an error"
+
+    @property
+    def lasting_reason(self) -> str | None:
+        """Why the Context cannot open, unless it may open when tried again."""
+
+        if self.cause is None or (
+            self.failure is not None and self.failure.is_tried_again
+        ):
+            return None
+        return self._broken
 
     @property
     def agent_sentence(self) -> str:
@@ -137,22 +175,76 @@ class ContextRuntimeUnavailableError(RuntimeError):
 
         subject = f"Agent {self.context_id} is unavailable"
         if self.cause is ContextUnavailableCause.DEFINITION_PIN_UNAVAILABLE:
-            return (
-                f"{subject}: the Plugin packages it is bound to are missing from "
-                f"the Catalog ({', '.join(self.plugins)})."
-            )
+            return f"{subject}: {self._broken}."
         if self.cause is ContextUnavailableCause.PARENT_UNAVAILABLE:
             return f"{subject}: a Context above it cannot open."
         if self.cause is ContextUnavailableCause.OWNER_FAILED:
-            reason = {
-                ContextOwnerFailure.RECORDS_INVALID: "its stored records failed validation when it opened",
-                ContextOwnerFailure.PLUGIN_FAILED: "a Plugin bound to it failed to load when it opened",
-                ContextOwnerFailure.STORE_FAILED: "its store could not be read or written",
-                ContextOwnerFailure.OTHER: "its owner stopped with an error",
-                None: "its owner stopped with an error",
-            }[self.failure]
-            return f"{subject}: {reason}. It stays unavailable until Perdura restarts."
+            if self.failure is ContextOwnerFailure.RECORDS_INVALID:
+                return f"{subject}: {self._broken}."
+            tried_again = {
+                ContextOwnerFailure.STORE_NOT_OPENED: "its store could not be opened, for a reason the system did not give",
+                ContextOwnerFailure.OPEN_FILES_EXHAUSTED: "Perdura has no open files left",
+                ContextOwnerFailure.MEMORY_EXHAUSTED: "Perdura has no memory left",
+                ContextOwnerFailure.DISK_FULL: "the disk is full",
+            }
+            if self.failure in tried_again:
+                return (
+                    f"{subject}: {tried_again[self.failure]}. Perdura tries it "
+                    "again until it opens."
+                )
+            return f"{subject}: {self._broken}. It stays unavailable until Perdura restarts."
         return f"{subject} right now."
+
+    def seen_from(
+        self, context_id: ContextId
+    ) -> tuple[
+        ContextUnavailableCause | None, ContextOwnerFailure | None, tuple[str, ...]
+    ]:
+        """The cause, owner failure and missing packages as `context_id` sees them.
+
+        When the owner that cannot serve is an ancestor's, the cause is that
+        ancestor; its failure and packages belong to the ancestor.
+        """
+
+        if context_id == self.context_id:
+            return self.cause, self.failure, self.plugins
+        if self.cause is None:
+            return None, None, ()
+        return ContextUnavailableCause.PARENT_UNAVAILABLE, None, ()
+
+    def agent_handle_fields(self, context_id: ContextId) -> JsonObject:
+        """What an AgentHandle on `context_id` knows while this owner cannot serve.
+
+        It is unavailable, with the sentence a call through it is refused
+        with. When the owner that cannot serve is an ancestor's, the cause is
+        that ancestor. A stated cause keeps it unavailable for this Host
+        lifetime, so the reference is present; without one the owner may
+        serve again and nobody can tell whether it is there.
+        """
+
+        cause, failure, _plugins = self.seen_from(context_id)
+        fields: JsonObject = {
+            "context_id": context_id,
+            "availability": ContextAvailability.UNAVAILABLE.value,
+            "unavailable_reason": self.agent_sentence,
+            "reference": (
+                ReferenceState.PRESENT if cause is not None else ReferenceState.UNKNOWN
+            ).value,
+        }
+        if cause is not None:
+            fields["unavailable_cause"] = cause.value
+        if failure is not None:
+            fields["unavailable_failure"] = failure.value
+        return fields
+
+
+class SavedContentLost(ContextRuntimeUnavailableError):
+    """One record of a Context cannot be read, because its saved file is gone."""
+
+    @property
+    def agent_sentence(self) -> str:
+        named = "" if self.record is None else f" ({' '.join(self.record)})"
+        return f"The saved content is lost: its file is gone{named}."
 
 
 def known_context_entry(
@@ -175,12 +267,6 @@ def ready_context_entry(
     if entry.phase is not ContextProvisioningPhase.READY:
         raise ContextRuntimeUnavailableError(context_id)
     return entry
-
-
-def require_context_store_owner(
-    state: ContextState, entry: ContextDirectoryEntry
-) -> None:
-    require_context_metadata_owner(state.record, entry)
 
 
 def require_context_metadata_owner(
@@ -244,18 +330,16 @@ class ContextChangeSubscription(Protocol):
     async def aclose(self) -> None: ...
 
 
-class ContextActorAccess(Protocol):
+class ContextActorAccess(ContextReads, Protocol):
     """Internal capability for already-admitted execution, never an ingress grant."""
-
-    def resident_state(self, context_id: ContextId) -> ContextState: ...
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        """The complete state, loading the history a reopened Context has not."""
-        ...
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
     ) -> AppendReceipt: ...
+
+    def require_available(self, context_id: ContextId) -> None:
+        """Raise `ContextRuntimeUnavailableError` when its owner cannot serve."""
+        ...
 
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
 

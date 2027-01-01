@@ -4,7 +4,8 @@ import json
 import math
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
@@ -12,18 +13,34 @@ import pytest
 from anyio.abc import Process
 from anyio.streams.memory import MemoryObjectReceiveStream
 from anyio.streams.text import TextReceiveStream
+from helpers.context_completion import wait_for_context_completion
+from helpers.http_app import open_test_http_client
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    reserve_local_port,
+    return_expression,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
 from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.primitive.identities import ContextId
+from perdura.sdk import (
+    ContextCreateRequest,
+    ContextCreateSpec,
+    IdempotencyKey,
+    PublicWorkspaceArchiveRequest,
+    PublicWorkspaceDeleteRequest,
+)
+from perdura.sdk import ContextId as SdkContextId
+from returns.result import Success
 
 # How much of a dead child's stderr a failure quotes.
 _STDERR_TAIL_CHARACTERS = 4000
+
+_HOST_READY_LINE = b"[api] resident ApplicationServices ready"
 
 
 async def test_session_subprocess_keeps_stdout_as_one_structured_ndjson_stream(
@@ -134,14 +151,24 @@ async def _next_output(
 
 
 async def _start_and_finish(
-    store_root: Path, *, task: str, spec: _OutputObject
+    store_root: Path,
+    *,
+    task: str,
+    spec: _OutputObject,
+    options: tuple[str, ...] = (),
+    held: QueuedInferenceServer | None = None,
+    cancel: bool = False,
 ) -> tuple[_OutputObject, list[str]]:
-    """Start one Context through a real `perdura session`, finish it, and
-    return the `session.finished` output with every stdout line."""
+    """Start one Context through a real `perdura session`, finish it once its
+    work ended, and return that `session.finished` output with every stdout line.
+
+    """
 
     process = await anyio.open_process(
-        [sys.executable, "-m", "perdura", "session"],
-        env=host_subprocess_environment(PERDURA_INSTANCE_DIR=str(store_root)),
+        [sys.executable, "-m", "perdura", "session", *options],
+        env=host_subprocess_environment(
+            PERDURA_INSTANCE_DIR=str(store_root),
+        ),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -193,21 +220,31 @@ async def _start_and_finish(
                     matching=_is_session_started,
                     what="session.started",
                 )
+                context_id = started["context_id"]
+                if held is not None:
+                    await anyio.to_thread.run_sync(
+                        held.first_response_requested.wait, abandon_on_cancel=True
+                    )
                 finish_line = json.dumps(
                     {
-                        "kind": "session.finish",
+                        "kind": "session.cancel" if cancel else "session.finish",
                         "request_id": "request-finish",
-                        "context_id": started["context_id"],
+                        "context_id": context_id,
                     }
                 )
                 await stdin.send((finish_line + "\n").encode())
+                if held is not None and not cancel:
+                    held.release_first_response()
+                terminal = "session.cancelled" if cancel else "session.finished"
                 finished = await _next_output(
                     receive_output,
                     process,
                     stderr,
-                    matching=lambda output: output["kind"] == "session.finished",
-                    what="session.finished",
+                    matching=lambda output: output["kind"] == terminal,
+                    what=terminal,
                 )
+                if held is not None and cancel:
+                    held.release_first_response()
                 await stdin.aclose()
                 await process.wait()
     finally:
@@ -216,15 +253,13 @@ async def _start_and_finish(
 
 
 @pytest.mark.usefixtures("dashboard_release_input")
-@pytest.mark.parametrize(
-    "idle_completion", [False, True], ids=["provider-failure", "completed-idle"]
-)
-async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_failure(
+@pytest.mark.parametrize("expected", ["failed", "completed", "cancelled"])
+async def test_session_subprocess_reports_the_stop_in_one_ndjson_reply(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    idle_completion: bool,
+    expected: str,
 ) -> None:
-    """A real Step hitting a real provider failure still leaves stdout as
+    """A real Inference hitting a provider failure still leaves stdout as
     one clean NDJSON stream.
 
     A session consumer requires every stdout line to be valid JSON with a
@@ -234,21 +269,24 @@ async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_fai
     litellm's real exception-handling code to run against a malformed error
     body, whatever that code does internally.
 
-    The test addresses the created Context in `session.finish`; its shared
-    completion wait observes either the returned goal or the failed work.
+    The first terminal reply reports completion, failure or cancellation.
     """
     store_root = tmp_path / "session-instance"
     responses = (
-        [execute_python_turn("Finish the Run", "return 'done'")]
-        if idle_completion
+        [execute_python_turn("Finish the Run", return_expression("'done'"))]
+        if expected != "failed"
         else [400]
     )
 
     with QueuedInferenceServer(responses) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
+        if expected != "failed":
+            inference.hold_first_response()
         finished, stdout_lines = await _start_and_finish(
             store_root,
-            task="attempt one turn against a failing provider",
+            held=inference if expected != "failed" else None,
+            cancel=expected == "cancelled",
+            task="attempt one turn",
             spec={
                 "model_id": SCRIPTED_MODEL_ID,
                 "mcp_servers": [],
@@ -256,10 +294,9 @@ async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_fai
                 "sandbox": "full-access",
             },
         )
-        report = finished["result"]
-        assert isinstance(report, dict)
-        assert report["status"] == ("returned" if idle_completion else "failed")
-        assert report["execution_status"] == ("idle" if idle_completion else "failed")
+        state = finished["result"]
+        assert isinstance(state, dict)
+        assert state["stop"] == expected
         assert inference.request_count >= 1
 
     assert stdout_lines, "expected at least the session.started line on stdout"
@@ -279,10 +316,12 @@ async def test_session_start_works_in_its_prepared_folder(
     responses = [
         execute_python_turn(
             "Read the prepared input",
+            "import json\n"
             "import os\n"
-            'seen = {"input": (me.workspace / "input.txt").read_text(), "cwd": os.getcwd()}',
+            'seen = {"input": (me.workspace / "input.txt").read_text(), "cwd": os.getcwd()}\n'
+            '(me.workspace / "seen.json").write_text(json.dumps(seen))',
         ),
-        execute_python_turn("Return what was read", "return seen"),
+        execute_python_turn("Finish after reading", return_expression("True")),
     ]
 
     with QueuedInferenceServer(responses) as inference:
@@ -299,13 +338,148 @@ async def test_session_start_works_in_its_prepared_folder(
             },
         )
 
-    report = finished["result"]
-    assert isinstance(report, dict)
-    assert report["status"] == "returned"
-    assert report["output"] == {
+    state = finished["result"]
+    assert isinstance(state, dict)
+    assert state["stop"] == "completed"
+    assert json.loads((folder / "seen.json").read_text()) == {
         "input": "prepared before the start",
         "cwd": str(folder.resolve()),
     }
 
 
-pytestmark = pytest.mark.contract_family("cli.public")
+@asynccontextmanager
+async def _supervised_host(store_root: Path) -> AsyncIterator[str]:
+    """Serve ``store_root`` through `perdura start`, and stop it with `perdura stop`."""
+
+    port = reserve_local_port()
+    environment = host_subprocess_environment(PERDURA_INSTANCE_DIR=str(store_root))
+    process = await anyio.open_process(
+        [sys.executable, "-m", "perdura", "start", "--no-open", "--port", str(port)],
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    output = bytearray()
+    ready = anyio.Event()
+
+    async def _drain() -> None:
+        assert process.stdout is not None
+        async for chunk in process.stdout:
+            output.extend(chunk)
+            if _HOST_READY_LINE in output:
+                ready.set()
+        ready.set()
+
+    try:
+        async with anyio.create_task_group() as drain:
+            drain.start_soon(_drain)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await ready.wait()
+            assert _HOST_READY_LINE in output, output.decode(errors="replace")
+            yield f"http://127.0.0.1:{port}"
+            stopped = await anyio.run_process(
+                [sys.executable, "-m", "perdura", "stop"], env=environment, check=False
+            )
+            assert stopped.returncode == 0, stopped.stderr.decode()
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                assert await process.wait() == 0, output.decode(errors="replace")
+    finally:
+        await process.aclose()
+
+
+@pytest.mark.usefixtures("dashboard_release_input")
+async def test_a_connected_session_starts_and_finishes_on_a_supervised_host(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_root = tmp_path / "session-instance"
+    with QueuedInferenceServer(
+        [execute_python_turn("Finish", return_expression("'done'"))]
+    ) as inference:
+        await configure_local_provider(store_root, inference.port, monkeypatch)
+        async with _supervised_host(store_root) as address:
+            finished, stdout_lines = await _start_and_finish(
+                store_root,
+                task="finish at once",
+                spec={"model_id": SCRIPTED_MODEL_ID, "mcp_servers": []},
+                options=("--connect", address),
+            )
+
+    state = finished["result"]
+    assert isinstance(state, dict)
+    assert state["stop"] == "completed"
+    parsed = [json.loads(line) for line in stdout_lines]
+    assert [item["protocol_seq"] for item in parsed] == list(range(1, len(parsed) + 1))
+
+
+async def _deleted_context(store_root: Path) -> str:
+    """Create, archive and delete one workspace on a Host that then stops."""
+
+    async with open_test_http_client(store_root) as client:
+        created = await client.contexts.create(
+            ContextCreateRequest(
+                instructions="finish at once",
+                spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
+            ),
+            idempotency_key=IdempotencyKey("create"),
+        )
+        assert isinstance(created, Success), created
+        context_id = str(created.unwrap().context_id)
+        await wait_for_context_completion(client, ContextId(context_id))
+        workspace = SdkContextId(context_id)
+        lifecycle = await client.workspaces.lifecycle(workspace)
+        assert isinstance(lifecycle, Success), lifecycle
+        archived = await client.workspaces.archive(
+            workspace,
+            PublicWorkspaceArchiveRequest(
+                expected_revision=lifecycle.unwrap().revision
+            ),
+            wait_for_archived=True,
+            idempotency_key=IdempotencyKey("archive"),
+        )
+        assert isinstance(archived, Success), archived
+        deleted = await client.workspaces.delete(
+            workspace,
+            PublicWorkspaceDeleteRequest(),
+            idempotency_key=IdempotencyKey("delete"),
+        )
+        assert isinstance(deleted, Success), deleted
+    return context_id
+
+
+@pytest.mark.usefixtures("dashboard_release_input")
+async def test_a_local_session_answers_an_attach_to_a_deleted_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal is one output line, and the session reads its next request."""
+
+    store_root = tmp_path / "session-instance"
+    with QueuedInferenceServer(
+        [execute_python_turn("Finish", return_expression("'done'"))]
+    ) as inference:
+        await configure_local_provider(store_root, inference.port, monkeypatch)
+        context_id = await _deleted_context(store_root)
+
+    attach = {
+        "kind": "session.attach",
+        "request_id": "attach-deleted",
+        "context_id": context_id,
+    }
+    completed = await anyio.run_process(
+        [sys.executable, "-m", "perdura", "session"],
+        input=f'{json.dumps(attach)}\n{{"kind":"unknown","request_id":"next"}}\n'.encode(),
+        env=host_subprocess_environment(PERDURA_INSTANCE_DIR=str(store_root)),
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr.decode()[
+        -_STDERR_TAIL_CHARACTERS:
+    ]
+    refused, following = map(json.loads, completed.stdout.splitlines())
+    assert refused["request_id"] == "attach-deleted"
+    assert refused["context_id"] == context_id
+    assert refused["code"] == "application_failure"
+    assert refused["message"].startswith("context_deleted: ")
+    assert following["request_id"] == "next"
+    assert following["code"] == "malformed_input"

@@ -1,27 +1,34 @@
-"""Immutable declarative and visible inputs for one agent context."""
+"""Immutable capability and Data Plane inputs for one agent context."""
 
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from typing import Annotated, Literal, Self
+from typing import Self
 
-from perdura.abi.context import ContextGoalStatus
 from perdura.abi.context_observation import ContextSubscriptionObservation
 from perdura.abi.deferred_model import DeferredBoundaryModel
 from perdura.abi.execution.reference_input import StepReferenceInput
-from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.notice.message_transform import AgentVisibleMessage
+
+# Plugins of release 0.1.4 import these from here, and the namespaces it saved name
+# them here.
+from perdura.abi.notice.data_plane_observation import (
+    AgentDataPlaneBufferOverLimitOmission,
+    AgentDataPlaneCheckpointOmission,
+    AgentDataPlaneFunction,
+    AgentDataPlaneHandleObservation,
+    AgentDataPlaneHandleOperation,
+    AgentDataPlaneNamespaceObservation,
+    AgentDataPlaneUnserializableOmission,
+    AgentDataPlaneVariable,
+    CheckpointOmissionKind,
+    require_ordered_tuple,
+)
 from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
     RetainedTurnWindowMode,
 )
 from perdura.abi.temporal import resolve_timezone
-from perdura.abi.tool.specification import (
-    HandleLifecycleKind,
-    HandleStateResult,
-)
-from perdura.abi.tool.taught_passage import TaughtPassage
-from perdura.primitive.identities import ContextId, StepId, StepSeq
+from perdura.primitive.identities import ContextId, StepSeq
 from pydantic import (
     ConfigDict,
     Field,
@@ -29,14 +36,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-
-
-def _require_tuple(value: object, *, location: str) -> object:
-    if not isinstance(value, tuple):
-        raise ValueError(
-            f"{location}: expected an ordered tuple; actual_type={type(value).__name__}"
-        )
-    return value
 
 
 class AgentCapabilityMemberKind(StrEnum):
@@ -166,76 +165,13 @@ class AgentCapability(DeferredBoundaryModel):
     from a dotted name it may not receive."""
 
 
-class AgentDefinition(DeferredBoundaryModel):
-    """Validated base instructions and one rendered static tool prompt."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    base_instructions: tuple[str, ...]
-    capability_instruction: str = ""
-    capabilities: tuple[AgentCapability, ...] = ()
-    # CAP-004: the declared module order this prompt's own file states, read
-    # by `task_supervision_projection.load_job_agent_definition` and passed
-    # through to `project_callable_capabilities` at
-    # `project_agent_definition`. Carried here (rather than only as a loose
-    # argument) so a caller that already holds one `AgentDefinition` -- the
-    # loaded prompt file -- has the order beside the instructions it came
-    # from. Empty reproduces the alphabetical, flat module ordering the
-    # projection produces with no order given.
-    module_order: tuple[str, ...] = ()
-    # Passages of `base_instructions` that teach one tool module, carried
-    # beside the instructions for the same reason `module_order` is:
-    # `project_agent_definition` drops those whose module the run withdrew.
-    taught_passages: tuple[TaughtPassage, ...] = ()
-
-    @field_validator(
-        "base_instructions",
-        "capabilities",
-        "module_order",
-        "taught_passages",
-        mode="before",
-    )
-    @classmethod
-    def _require_ordered_tuples(
-        cls,
-        value: object,
-        info: ValidationInfo,
-    ) -> object:
-        return _require_tuple(
-            value,
-            location=f"AgentDefinition.{info.field_name or 'ordered_field'}",
-        )
-
-    @field_validator("capability_instruction")
-    @classmethod
-    def _validate_capability_instruction(cls, value: str) -> str:
-        if value and not value.strip():
-            raise ValueError("AgentDefinition.capability_instruction cannot be blank")
-        return value
-
-    @field_validator("base_instructions")
-    @classmethod
-    def _validate_instructions(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        for index, instruction in enumerate(value):
-            if not instruction.strip():
-                raise ValueError(
-                    "AgentDefinition.base_instructions: blank instruction entry; "
-                    f"index={index} value={instruction!r}"
-                )
-        return value
-
-
 class AgentDataPlaneContext(DeferredBoundaryModel):
     """Canonical Job identity visible to the current Agent Step."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    goal: str
-    arguments_excerpt: str | None = None
-    # The declared return contract as text, or None when none is declared.
-    return_shape_excerpt: str | None = None
-    goal_status: ContextGoalStatus = ContextGoalStatus.PENDING
+    instructions: str
     reference_inputs: tuple[StepReferenceInput, ...] = ()
 
 
@@ -281,128 +217,6 @@ class AgentDataPlaneSkill(DeferredBoundaryModel):
     name: str
     content: str
     source: str = "SKILL.md"
-
-
-class AgentDataPlaneFunction(DeferredBoundaryModel):
-    """One public function observed from the Task namespace."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    public_path: str
-    signature: str
-    documentation_summary: str
-    is_coroutine: bool
-    created_step_id: StepId
-    last_modified_step_id: StepId
-
-
-class AgentDataPlaneHandleOperation(DeferredBoundaryModel):
-    """What the Job records of the Operation one observed Handle names.
-
-    ``outcome`` is absent while the Operation has not ended. ``elapsed_seconds``
-    runs from the request to the observing Step's start while it runs and to
-    the ending once it ended. ``deadline_seconds`` is the budget the request
-    declared, absent when it declared none. ``read`` is whether the observing
-    Task has a recorded read of the result that returned the ending.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    outcome: OperationOutcome | None = None
-    elapsed_seconds: int = Field(ge=0)
-    deadline_seconds: int | None = Field(default=None, gt=0)
-    read: bool = False
-
-
-class AgentDataPlaneHandleObservation(DeferredBoundaryModel):
-    """Frozen cross-process observation of one public sandbox Handle."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    public_path: str
-    handle_type: str
-    lifecycle_kind: HandleLifecycleKind
-    state: HandleStateResult
-    # Absent on a Handle whose identity names no recorded Operation and on
-    # the sandbox observation before Host resolution.
-    operation: AgentDataPlaneHandleOperation | None = None
-
-
-@unique
-class CheckpointOmissionKind(StrEnum):
-    """Why the last namespace checkpoint could not hold a Variable's value.
-
-    - ``BUFFER_OVER_OBJECT_LIMIT``: one buffer the value reaches is larger
-      than the sandbox's file-size limit, the largest object a checkpoint
-      can hand over.
-    - ``UNSERIALIZABLE``: the value, or something it reaches, cannot be
-      pickled -- an open file, a socket, a generator, a lock, some C
-      extension objects.
-    """
-
-    BUFFER_OVER_OBJECT_LIMIT = "buffer_over_object_limit"
-    UNSERIALIZABLE = "unserializable"
-
-
-class AgentDataPlaneBufferOverLimitOmission(DeferredBoundaryModel):
-    """A Variable the last checkpoint omitted for a buffer over the object limit.
-
-    The value is lost if the Task's residency is replaced.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[CheckpointOmissionKind.BUFFER_OVER_OBJECT_LIMIT]
-    buffer_bytes: int = Field(ge=1)
-    limit_bytes: int = Field(ge=0)
-
-
-class AgentDataPlaneUnserializableOmission(DeferredBoundaryModel):
-    """A Variable the last checkpoint omitted because it cannot be pickled.
-
-    ``error`` is the pickler's exception, ``<type>: <message>``, clipped to
-    one bounded line. The value is lost if the Task's residency is replaced.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[CheckpointOmissionKind.UNSERIALIZABLE]
-    error: str = Field(min_length=1)
-
-
-# A Variable whose value the last namespace checkpoint could not hold: the
-# checkpoint omitted its top-level name and saved every other name.
-AgentDataPlaneCheckpointOmission = Annotated[
-    AgentDataPlaneBufferOverLimitOmission | AgentDataPlaneUnserializableOmission,
-    Field(discriminator="kind"),
-]
-
-
-class AgentDataPlaneVariable(DeferredBoundaryModel):
-    """One bounded public non-handle value observed from the Task namespace."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    public_path: str
-    value_type: str
-    bounded_value_excerpt: str
-    estimated_bytes: int = Field(ge=0)
-    # A digest of the whole value, for telling whether it changed where its
-    # bounded excerpt cannot. Compared, and never rendered into the prompt.
-    # `None` on a Variable this field was not recorded for.
-    value_fingerprint: str | None = None
-    # The Step whose namespace access last recorded an assignment to this
-    # name or an access to a mutable value under it -- the same two
-    # conditions the sandbox already marks memory-dirty on
-    # (TaskExecutionNamespace._record_variable_write,
-    # TaskExecutionNamespace.__getitem__), stamped from the live StepId
-    # rather than from `_var_step`, which also advances on an ordinary read
-    # of an immutable value and so cannot serve as a change stamp. `None` on
-    # a name this run has not yet stamped (PROMPT-TAIL-008).
-    last_changed_step_id: StepId | None = None
-    # Set when the last namespace checkpoint omitted this name; `None` when it
-    # was checkpointed or no checkpoint has been taken.
-    checkpoint_omission: AgentDataPlaneCheckpointOmission | None = None
 
 
 class AgentDataPlaneSectionKind(StrEnum):
@@ -472,11 +286,11 @@ def normalize_data_plane_section_kind(value: object) -> object:
 class SectionPlacement(StrEnum):
     """Which of the prompt's two Data Plane segments a section travels in.
 
-    The criterion is whether the section's body changes with the Step. A
-    definition section is byte-identical across the Steps of one Task, so it
+    The criterion is whether the section's body changes between requests. A
+    definition section is byte-identical across the requests of one Task, so it
     rides with the oldest retained turn and stays inside the cached leading
-    text; a state section is re-derived every Step, so it rides with the
-    current mailbox, immediately before the Step it describes.
+    text; a state section is re-derived for every request, so it rides with the
+    current mailbox, immediately before the request it describes.
     """
 
     DEFINITION = "definition"
@@ -486,7 +300,7 @@ class SectionPlacement(StrEnum):
 class AgentDataPlaneSection(DeferredBoundaryModel):
     """One ordered semantic section rendered for Provider and Dashboard.
 
-    Identity within one Step is position in the ordered section tuple, not
+    Identity within one prompt is position in the ordered section tuple, not
     `kind`: a kind states what a section is, and two declarations may both
     contribute one.
     """
@@ -517,52 +331,6 @@ def data_plane_sections_at(
     """
 
     return tuple(section for section in sections if section.placement is placement)
-
-
-class AgentDataPlaneNamespaceObservation(DeferredBoundaryModel):
-    """One exact observation from the live TaskExecutionNamespace."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    functions: tuple[AgentDataPlaneFunction, ...]
-    handles: tuple[AgentDataPlaneHandleObservation, ...]
-    variables: tuple[AgentDataPlaneVariable, ...]
-    variable_memory_total_bytes: int = Field(ge=0)
-    # Every public variable name the sandbox observed subscripted
-    # (`ns[name]`) out of the live namespace since the previous flush,
-    # deduplicated. `()` when nothing was read. Read access that bypasses
-    # `__getitem__` at the
-    # CPython C layer (`dict.get`, `in`) is not observable and is not
-    # represented here (TaskExecutionNamespace docstring).
-    read_public_paths: tuple[str, ...] = ()
-    # Every public name bound to a list, tuple, or dict whose direct
-    # elements/values are *all* themselves a Handle, stamped once at
-    # observation time from the live value (`is_handle_value` -- a
-    # structural, type-level fact, not a lifecycle one).
-    # `render_handles_section` reads this to skip
-    # per-element `[Handles]` rows for such a container: `[Variables]`'s own
-    # `len=N handles types={...}` aggregate already states the same content
-    # once, and this display-only convergence never removes an entry from
-    # `handles` itself -- disclosure and recovery keep reading that
-    # unchanged, complete field. An empty set also serves bounded Step
-    # observations, which carry no container aggregation metadata and render
-    # every Handle individually.
-    flat_handle_container_public_paths: frozenset[str] = frozenset()
-
-    @field_validator(
-        "functions", "handles", "variables", "read_public_paths", mode="before"
-    )
-    @classmethod
-    def _require_ordered_observations(
-        cls,
-        value: object,
-        info: ValidationInfo,
-    ) -> object:
-        normalized = tuple(value) if isinstance(value, list) else value
-        return _require_tuple(
-            normalized,
-            location=f"AgentDataPlaneNamespaceObservation.{info.field_name or 'row'}",
-        )
 
 
 class AgentDataPlaneLostValueGraph(DeferredBoundaryModel):
@@ -669,7 +437,7 @@ class AgentDataPlaneNamespaceRecovery(DeferredBoundaryModel):
     @classmethod
     def _require_ordered_handles(cls, value: object) -> object:
         normalized = tuple(value) if isinstance(value, list) else value
-        return _require_tuple(
+        return require_ordered_tuple(
             normalized,
             location="AgentDataPlaneNamespaceRecovery.handles",
         )
@@ -678,7 +446,7 @@ class AgentDataPlaneNamespaceRecovery(DeferredBoundaryModel):
     @classmethod
     def _require_ordered_omitted_names(cls, value: object) -> object:
         normalized = tuple(value) if isinstance(value, list) else value
-        return _require_tuple(
+        return require_ordered_tuple(
             normalized,
             location="AgentDataPlaneNamespaceRecovery.omitted_names",
         )
@@ -800,7 +568,7 @@ class AgentDataPlane(DeferredBoundaryModel):
         value: object,
         info: ValidationInfo,
     ) -> object:
-        return _require_tuple(
+        return require_ordered_tuple(
             value,
             location=f"AgentDataPlane.{info.field_name or 'section'}",
         )
@@ -813,9 +581,8 @@ class TranscriptPresentation(StrEnum):
     ``STATE_PROJECTING`` renders the automatic directory: variable values,
     function and Handle inventories, subscription and memory indexes, Code
     History, and namespace-recovery notices. ``ORDINARY_TRANSCRIPT`` withholds
-    that directory. It is derived from the closed ablation configuration, not
-    a second user setting, and a record that does not state it keeps the
-    projecting presentation it was written under.
+    that directory. A record that does not state it keeps the projecting
+    presentation it was written under.
     """
 
     STATE_PROJECTING = "state_projecting"
@@ -842,7 +609,6 @@ class AgentPromptWindowPolicy(DeferredBoundaryModel):
     # retains none. Read only through `retained_turn_window`, which is what
     # decides whether this run states a bound at all.
     observation_window: int = Field(ge=0)
-    code_context_keep_steps: int = Field(ge=0)
     retained_turn_window_mode: RetainedTurnWindowMode
     # Jumping-only: present exactly when retained_turn_window_mode is
     # JUMPING, absent otherwise.
@@ -854,34 +620,6 @@ class AgentPromptWindowPolicy(DeferredBoundaryModel):
     transcript_presentation: TranscriptPresentation = (
         TranscriptPresentation.STATE_PROJECTING
     )
-
-    @classmethod
-    def for_recorded_window(
-        cls,
-        window: RetainedTurnWindow,
-        *,
-        replay_retained_calls: bool,
-        transcript_presentation: TranscriptPresentation = (
-            TranscriptPresentation.STATE_PROJECTING
-        ),
-    ) -> Self:
-        """The policy one Step ran under, from the window it recorded.
-
-        `observation_window` mirrors the window's own bound rather than a
-        re-read setting, so `retained_turn_window` reproduces exactly that
-        window. `code_context_keep_steps` has no reader on this policy and is
-        0.
-        """
-
-        return cls(
-            observation_window=window.bound or 0,
-            code_context_keep_steps=0,
-            retained_turn_window_mode=window.mode,
-            ceiling=window.ceiling,
-            floor=window.floor,
-            replay_retained_calls=replay_retained_calls,
-            transcript_presentation=transcript_presentation,
-        )
 
     def retained_turn_window(self) -> RetainedTurnWindow:
         """The one window value every reader of this policy applies.
@@ -900,26 +638,10 @@ class AgentPromptWindowPolicy(DeferredBoundaryModel):
         )
 
 
-class AgentContext(DeferredBoundaryModel):
-    """Frozen agent input containing static definition and visible Messages only."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    definition: AgentDefinition
-    data_plane: AgentDataPlane
-    visible_messages: tuple[AgentVisibleMessage, ...]
-
-    @field_validator("visible_messages", mode="before")
-    @classmethod
-    def _require_ordered_visible_messages(cls, value: object) -> object:
-        return _require_tuple(value, location="AgentContext.visible_messages")
-
-
 __all__ = [
     "AgentCapability",
     "AgentCapabilityMember",
     "AgentCapabilityMemberKind",
-    "AgentContext",
     "AgentDataPlane",
     "AgentDataPlaneBufferOverLimitOmission",
     "AgentDataPlaneCheckpointOmission",
@@ -939,7 +661,6 @@ __all__ = [
     "AgentDataPlaneSkill",
     "AgentDataPlaneUnserializableOmission",
     "AgentDataPlaneVariable",
-    "AgentDefinition",
     "AgentHandleRecoveryOutcome",
     "AgentInterruptedCall",
     "AgentInterruptedCallOutcome",

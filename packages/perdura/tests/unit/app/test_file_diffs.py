@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import importlib
 import os
-from dataclasses import dataclass
 
 import perdura.abi.execution.file_write_capture as file_write_capture
 import perdura.app.file_diffs as file_diffs
@@ -26,21 +25,13 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
     OperationRecord,
-    OperationState,
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
     SyscallResult,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.app.file_diffs import CapturedFileChangeKind, step_file_changes
-from perdura.kernel.execution.step_write_receipt import (
-    WriteReceiptContent,
-    WriteReceiptCounts,
-    WriteReceiptKindCounts,
-    WriteReceiptProjection,
-)
-from perdura.kernel.execution.step_write_receipt_transform import agent_visible_receipt
+from perdura.app.file_diffs import CapturedFileChangeKind, captured_file_changes
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -55,13 +46,10 @@ _RUN_ID = RunId("run-1")
 _STEP_ID = StepId("step-1")
 
 
-@dataclass(frozen=True)
-class RecordedOperations:
-    operations: OperationState
-
-
-def _state(*, operations: tuple[OperationRecord, ...] = ()) -> RecordedOperations:
-    return RecordedOperations(OperationState(operations=operations))
+def _changes(
+    operations: tuple[OperationRecord, ...],
+) -> tuple[CapturedFileChange, ...]:
+    return captured_file_changes(operations)
 
 
 def _write_operation(
@@ -103,12 +91,12 @@ def test_captured_write_projects_a_diff_with_whole_file_content() -> None:
             "after_text": "new contents",
         },
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    assert len(projection.changes) == 1
-    change = projection.changes[0]
+    assert len(projection) == 1
+    change = projection[0]
     assert isinstance(change, CapturedFileChange)
     assert change.kind is CapturedFileChangeKind.DIFF
     assert change.kind.value == "diff"
@@ -125,7 +113,7 @@ def test_captured_write_projects_a_diff_with_whole_file_content() -> None:
 
 
 def test_genuinely_new_file_maps_absent_before_to_old_text_none() -> None:
-    """A real `ABSENT` before-state is a `Diff` with `old_text: None` -- not
+    """A real `ABSENT` before-operations is a `Diff` with `old_text: None` -- not
     "no diff" -- distinct from every other reason before-content is missing.
     """
     operation = _write_operation(
@@ -139,11 +127,11 @@ def test_genuinely_new_file_maps_absent_before_to_old_text_none() -> None:
             "after_text": "hello",
         },
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.DIFF
     assert change.diff is not None
     assert change.diff.old_text is None
@@ -174,11 +162,11 @@ def test_uncapturable_before_content_never_fabricates_old_text_none(
             "after_text": "small now",
         },
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.no_diff_reason is WriteContentCaptureStatus(before_status)
@@ -205,11 +193,11 @@ def test_uncapturable_after_content_projects_change_no_diff(
             "after_text": None,
         },
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.no_diff_reason is WriteContentCaptureStatus(after_status)
@@ -231,11 +219,11 @@ def test_deletion_projects_change_no_diff_never_a_diff_with_empty_new_text() -> 
             "after_text": None,
         },
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.no_diff_reason is WriteContentCaptureStatus.ABSENT
@@ -256,11 +244,11 @@ def test_write_operation_missing_capture_shape_never_becomes_a_diff() -> None:
             "new_string": "DEBUG = True",
         },
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.operation_ids == (OperationId("write-1"),)
@@ -285,14 +273,42 @@ def test_captured_claim_with_missing_text_leaves_no_diff_reason_unrecognized() -
             "after_text": None,
         },
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.no_diff_reason is None
+
+
+@pytest.mark.parametrize("long_side", ["before", "after"])
+def test_a_text_the_record_keeps_apart_is_named_as_too_long(long_side: str) -> None:
+    marker = {
+        "long_text": {
+            "ref": {"python_value_id": "2" * 64, "digest": "0" * 64},
+            "total_characters": 48_000,
+            "display": "First lines",
+        }
+    }
+    operation = _write_operation(
+        "write-1",
+        name="file.write",
+        arguments={
+            "path": "/task/task-1/report.txt",
+            "before_status": "captured",
+            "before_text": "short",
+            "after_status": "captured",
+            "after_text": "short",
+            f"{long_side}_text": marker,
+        },
+    )
+
+    (change,) = _changes((operation,))
+
+    assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
+    assert change.no_diff_reason is WriteContentCaptureStatus.OVER_THRESHOLD
 
 
 def test_read_direction_operations_are_never_projected() -> None:
@@ -301,19 +317,19 @@ def test_read_direction_operations_are_never_projected() -> None:
         name="file.show",
         arguments={"path": "/task/task-1/config.py"},
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    assert projection.changes == ()
+    assert projection == ()
 
 
 def test_no_recorded_operations_yields_no_changes() -> None:
-    state = _state()
+    operations = ()
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(operations)
 
-    assert projection.changes == ()
+    assert projection == ()
 
 
 def test_query_performs_no_filesystem_io(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -327,18 +343,24 @@ def test_query_performs_no_filesystem_io(monkeypatch: pytest.MonkeyPatch) -> Non
     def _forbidden(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("step_file_changes must perform no filesystem I/O")
 
-    operation = _write_operation(
-        "write-1",
-        name="file.write",
-        arguments={
-            "path": "/task/task-1/report.txt",
-            "before_status": "captured",
-            "before_text": "old",
-            "after_status": "captured",
-            "after_text": "new",
-        },
+    earlier, operation = (
+        _write_operation(
+            f"write-{name}",
+            name="file.write",
+            arguments={
+                "path": f"/task/task-1/{name}.txt",
+                "before_status": "captured",
+                "before_text": "old",
+                "after_status": "captured",
+                "after_text": "new",
+            },
+        )
+        for name in ("earlier", "report")
     )
-    state = _state(operations=(operation,))
+    operations = (operation,)
+    # A tool that follows the code, such as coverage, asks for the path of a
+    # module at its first call. Another file keeps a remembered answer out.
+    _changes((earlier,))
 
     # Scoped tightly around the call under test and undone immediately
     # after: patching `os.stat`/`os.walk`/`open` process-wide would also trip
@@ -349,52 +371,11 @@ def test_query_performs_no_filesystem_io(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(os, "walk", _forbidden)
     monkeypatch.setattr("builtins.open", _forbidden)
     try:
-        projection = step_file_changes(state, _STEP_ID)
+        projection = _changes(operations)
     finally:
         monkeypatch.undo()
 
-    assert len(projection.changes) == 1
-
-
-def test_agent_visible_receipt_keeps_path_kind_diff_old_text_new_text() -> None:
-    """Mailbox JSON for a captured write stays path/kind/diff/old_text/new_text."""
-
-    visible = agent_visible_receipt(
-        WriteReceiptProjection(
-            counts=WriteReceiptCounts(
-                changed_total=1, by_kind=WriteReceiptKindCounts(text=1)
-            ),
-            content=(
-                WriteReceiptContent(
-                    path="report.txt",
-                    change=CapturedFileChange(
-                        path="report.txt",
-                        kind=CapturedFileChangeKind.DIFF,
-                        diff=WholeFileDiff(
-                            path="report.txt",
-                            new_text="new contents",
-                            old_text="old contents",
-                        ),
-                    ),
-                ),
-            ),
-        )
-    )
-
-    assert visible["content"] == [
-        {
-            "path": "report.txt",
-            "change": {
-                "path": "report.txt",
-                "kind": "diff",
-                "diff": {
-                    "path": "report.txt",
-                    "new_text": "new contents",
-                    "old_text": "old contents",
-                },
-            },
-        }
-    ]
+    assert len(projection) == 1
 
 
 def test_retired_acp_type_names_are_not_on_the_public_surface() -> None:

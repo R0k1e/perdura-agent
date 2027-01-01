@@ -1,11 +1,10 @@
 // UI copy for the events domain. Keep keys grouped by component/section; values are
 // plain strings with {param} placeholders (no concatenation) — see infra/i18n/t.ts.
 export const events = {
-  triggers: {createdByAgent: "To add a rule, tell Perdura, for example “remind me every day at 8.”", details: "Details", emptyTitle: "No automatic runs yet", emptyBody: "Tell Perdura in the conversation, for example “remind me every day at 8”, and the rule appears here."},
+  triggers: {unreadable: "Damaged trigger", unreadableBody: "Its stored record cannot be read ({record}). It does not run and cannot be resumed. Remove it, then ask Perdura to set it up again.", remove: "Remove", removePrompt: "Remove this damaged trigger?", removeConsequence: "It will be deleted. The records of its earlier runs are kept.", createdByAgent: "To add a rule, tell Perdura, for example “remind me every day at 8.”", details: "Details", emptyTitle: "No automatic runs yet", emptyBody: "Tell Perdura in the conversation, for example “remind me every day at 8”, and the rule appears here."},
   row: {
     cancelConfirmPrompt: "Stop this trigger?",
     confirmCancel: "Stop trigger",
-    cancelEvent: "Cancel event",
     viewRecords: "View execution records",
     stopTrigger: "Stop this trigger",
     resume: "Resume",
@@ -13,16 +12,23 @@ export const events = {
   cancel: {
     confirmConsequence: "This trigger will not fire again and cannot be restored. Its existing records are kept.",
   },
+  commands: {
+    counts: "Ran {attempts} · skipped {skipped}",
+    latest: "Latest command at {at}",
+    exit: "Latest command at {at} · exit code {code}",
+  },
   fireTimeline: {
     empty: "No individual fire records stored yet.",
     outcomeSucceeded: "Succeeded",
     outcomeFailed: "Failed",
     outcomeRejected: "Skipped",
     outcomeUnsettled: "Outcome unsettled",
-    msgDelivered: "Message delivered to the mailbox",
-    codeSettled: "Program completed",
-    codeFailed: "Program failed: {error}",
-    codeRunning: "Program running",
+    outcomeUnreadable: "Unreadable",
+    unreadable: "This record is damaged: {record}",
+    agentWoken: "Woke the Agent with the event",
+    codeSettled: "Function completed",
+    codeFailed: "Function failed: {error}",
+    codeRunning: "Function running",
     // What arrived, in one line and without rendering any of it. The webhook
     // line deliberately states the body's size instead of its content: the
     // content is external input and is read one click away, by a reader who
@@ -46,6 +52,7 @@ export const events = {
     seconds: { one: "{count} second", other: "{count} seconds" },
   },
   source: {
+    workItemEnds: "When work item {id} ends",
     every: "Every {interval}",
     cronNext: "Scheduled by cron · next {at}",
     cronScheduled: "Scheduled by cron",
@@ -66,23 +73,29 @@ export const events = {
     subdirectoriesIncluded: "Included",
     subdirectoriesExcluded: "Excluded",
     conditionLabel: "Only when",
+    messageHeadline: "When a matching message arrives",
+    channelLabel: "Channel",
+    senderLabel: "Sender",
+    replyToLabel: "Replying to",
   },
   action: {
-    messageHeadline: "“{text}”",
-    textLabel: "Message text",
-    resourceNameLabel: "Resource name",
-    programLabel: "Program",
-    argumentsLabel: "Arguments",
+    wakeHeadline: "Wakes the Agent with the event",
+    unreadable: "The stored function is damaged: {record}",
+    functionLabel: "Function",
+    notifyLabel: "Notify the Agent",
+  },
+  // `CodeRunNotify`: which settlements of a function run wake the Agent.
+  notify: {
+    always: "After every run",
+    on_failure: "When a run fails",
+    never: "Never",
   },
   sourceKind: {
     timer: "Timer",
     webhook: "Webhook",
     file: "File",
-  },
-  actionKind: {
-    msg: "Mailbox",
-    code: "Code",
-    spawn: "Shell command",
+    workItem: "Work item",
+    message: "Message",
   },
   // `EventSubscriptionStatus`'s own public lifecycle, read by the events
   // browser panel's detail head (`EventsBrowserPanel.tsx`) — distinct from
@@ -91,31 +104,18 @@ export const events = {
     active: "Enabled",
     paused: "Paused",
     exhausted: "Firing limit reached",
+    oneShotFired: "Fired",
     cancelled: "Stopped",
   },
-  lastRun: {
-    running: "Running since {at}",
-    exited: "Last run {at} exited {code}",
-    ended: "Last run {at} {outcome}",
-    outcome: {
-      succeeded: "succeeded",
-      failed: "failed",
-      timed_out: "timed out",
-      cancelled: "was cancelled",
-      outcome_unknown: "has an unknown outcome",
-    },
-  },
   pauseReason: {
-    consecutive_failures: "Paused after 3 failed runs in a row",
-    outcome_unknown: "Paused because a run's outcome is unknown",
-  },
-  timeline: {
-    ruleSummary: "{source}: {sourceDetail} → {action}: {actionDetail}",
+    consecutive_failures: "Paused after several failed runs in a row",
+    outcome_unknown: "Paused because it is unknown how its last run ended",
+    record_unreadable: "Paused because a stored record it needs is damaged",
+    withError: "{reason}: {error}",
   },
   recentRuns: {
     title: "Recent runs",
     empty: "No runs yet.",
-    exited: "Exited {code}",
   },
   overview: {
     nextFireAt: "Next {at}",

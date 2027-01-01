@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.builtin_plugins import builtin_implementations, builtin_plugin_module
 from helpers.file_service_fixture import file_service_fixture
+from helpers.lived_context import CONTEXT_COMMANDS, open_lived_context
 from helpers.published_model import published_model
 from perdura.abi.execution.value_preview import python_value_text
 from perdura.abi.notice.message import Message
@@ -33,8 +34,8 @@ from perdura.abi.plugin.provider import (
 from perdura.abi.tool.specification import CallableExecutionKind
 from perdura.app.plugin_host.implementation import PluginImplementations
 from perdura.kernel.execution.file_shown_messages import (
+    SHOW_FILE_SHOWN,
     PublishFileShown,
-    file_shown_command_definitions,
 )
 from perdura.plugins.builtin.file.driver import (
     DIRECTORY_SHOW_ENTRY_LIMIT,
@@ -44,7 +45,6 @@ from perdura.plugins.builtin.file.file_ops import ShowTool
 from perdura.primitive.identities import MessageId, OccurredAt
 from perdura.primitive.text import SHOW_TEXT_WINDOW_CHARS
 from PIL import Image, ImageFile
-from pydantic import BaseModel, ConfigDict
 from reportlab.pdfgen import canvas
 
 # ── ShowTool helpers ──────────────────────────────────────────────────────────
@@ -279,7 +279,7 @@ class TestShowValue:
 
 
 class TestWhichCallIsAFile:
-    """SHOW-PATH-001 / -002 / -003 / -004: the spelling of the call decides."""
+    """SHOW-PATH-001 / -002 / -003 / -004: path= and existing names are files."""
 
     @pytest.mark.asyncio
     async def test_a_positional_string_is_a_value(self, tmp_path: Path) -> None:
@@ -294,11 +294,9 @@ class TestWhichCallIsAFile:
         assert [call[0] for call in ctx.captured_calls] == ["observation.show"]
 
     @pytest.mark.asyncio
-    async def test_a_positional_string_that_names_a_real_file_is_a_value(
+    async def test_a_positional_string_that_names_a_real_file_shows_it(
         self, tmp_path: Path
     ) -> None:
-        """The file exists and the str is absolute; it is still a value,
-        because nothing infers a file from what a str looks like."""
         f = tmp_path / "notes.txt"
         f.write_text("hello", encoding="utf-8")
         ctx = _make_file_ctx(tmp_path)
@@ -307,8 +305,9 @@ class TestWhichCallIsAFile:
 
         result = await tool(source=str(f))
 
-        assert result["type"] == "value"
-        assert [call[0] for call in ctx.captured_calls] == ["observation.show"]
+        assert result["type"] == "text"
+        assert result["text"] == "hello"
+        assert [call[0] for call in ctx.captured_calls] == ["file.show"]
 
     @pytest.mark.asyncio
     async def test_a_multiline_string_is_a_value(self, tmp_path: Path) -> None:
@@ -454,21 +453,14 @@ def _capture_file_show_results(ctx: MagicMock) -> list[dict[str, object]]:
     return found
 
 
-class _ShownDecisionState(BaseModel):
-    """State the file-shown command ignores. BaseModel itself cannot be built."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-
-def _record_shown_facts(ctx: MagicMock) -> list[Message]:
-    """Commit each publish_file_shown call as the FILE_SHOWN message it decides.
+def _record_shown_facts(ctx: MagicMock, database: Path) -> list[Message]:
+    """Commit each publish_file_shown call by the product's Command.
 
     ``ctx.publish_file_shown`` and the kernel mock are one object. The side
-    effect records that command's messages; it does not replace the mock.
+    effect records the facts of that Command; it does not replace the mock.
     """
 
     published: list[Message] = []
-    (definition,) = file_shown_command_definitions()
 
     async def _publish(fact: FileShowDetection, content: bytes) -> None:
         assert hashlib.sha256(content).hexdigest() == fact.sha256
@@ -478,16 +470,21 @@ def _record_shown_facts(ctx: MagicMock) -> list[Message]:
             resource_id="resource:shown",
             resource_path=fact.path,
         )
-        published.extend(
-            definition.decision(
-                PublishFileShown(
-                    fact=registered,
-                    message_id=MessageId(f"shown-{len(published) + 1}"),
-                    occurred_at=OccurredAt(1.0),
-                ),
-                _ShownDecisionState(),
-            )
+        held = await open_lived_context(database)
+        number = len(published) + 1
+        committed = await held.store.run(
+            dict(CONTEXT_COMMANDS),
+            SHOW_FILE_SHOWN,
+            PublishFileShown(
+                fact=registered,
+                message_id=MessageId(f"shown-{number}"),
+                occurred_at=OccurredAt(1.0),
+            ),
+            command_id=f"shown-{number}",
         )
+        assert committed.transaction is not None
+        published.extend(committed.transaction.facts)
+        await held.close()
 
     ctx.publish_file_shown.side_effect = _publish
     return published
@@ -721,7 +718,9 @@ class TestShowToolBehavior:
         ctx = _make_file_ctx(tmp_path)
         tool = ShowTool()
         tool.setup(ctx)
-        published = _record_shown_facts(ctx)
+        published = _record_shown_facts(
+            ctx, tmp_path.parent / f"{tmp_path.name}-shown.db"
+        )
         kernels = _capture_file_show_results(ctx)
 
         result = await tool(path=str(laws))
@@ -862,7 +861,9 @@ class TestShowToolBehavior:
         ctx = _make_file_ctx(tmp_path)
         tool = ShowTool()
         tool.setup(ctx)
-        published = _record_shown_facts(ctx)
+        published = _record_shown_facts(
+            ctx, tmp_path.parent / f"{tmp_path.name}-shown.db"
+        )
 
         result = await tool(path=str(laws))
 
@@ -895,7 +896,9 @@ class TestShowToolBehavior:
         ctx = _make_file_ctx(tmp_path)
         tool = ShowTool()
         tool.setup(ctx)
-        published = _record_shown_facts(ctx)
+        published = _record_shown_facts(
+            ctx, tmp_path.parent / f"{tmp_path.name}-shown.db"
+        )
 
         result = await tool(path=str(notes), mime="inode/directory")
 

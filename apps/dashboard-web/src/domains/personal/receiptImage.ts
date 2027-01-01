@@ -1,5 +1,5 @@
 import perduraMark from "@/assets/perdura-mark.svg?inline";
-import { RECEIPT_GOAL_LINES, partsText, type ReceiptLine } from "./receiptModel";
+import { RECEIPT_WORK_ITEM_LINES, partsText, type ReceiptLine } from "./receiptModel";
 
 const WIDTH = 448;
 const PAD = 24;
@@ -74,9 +74,9 @@ export function layoutReceipt(lines: readonly ReceiptLine[], measure: Measure): 
       }
       case "rule": y += 8; ops.push({ kind: "rule", y }); y += 10; break;
       case "label": block(wrapText(line.text, inner, measure), PAD, "quiet"); break;
-      case "goal": {
+      case "work_item": {
         const rows = line.text.split(/\r\n|[\r\n]/).flatMap(paragraph => wrapText(paragraph, inner, measure));
-        const shown = rows.slice(0, RECEIPT_GOAL_LINES);
+        const shown = rows.slice(0, RECEIPT_WORK_ITEM_LINES);
         if (rows.length > shown.length) {
           const last = Array.from(shown[shown.length - 1] ?? "");
           while (last.length > 0 && measure(`${last.join("")}…`, false) > inner) last.pop();

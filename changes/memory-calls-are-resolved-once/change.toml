@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "memory-calls-are-resolved-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of 2026-12-25: a memory call names its store and document once."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized one admission of a memory call in place of the two that prepare and execute it today."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "wiki.write, wiki.read and wiki.search name their store and document once."
+acceptance = ["A call executes on the stores and the name that its permission was asked for.", "A store withdrawn after that is refused and nothing is read or written."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A write reports the document and the indexes it changed in one list."
+acceptance = ["The Agent may change the document and each index in the same Run without a new read."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the admitted call is represented"]
+requires_confirmation = ["Changing what a wiki tool accepts, returns or refuses"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Resolve a memory call in its preparation and execute the result."

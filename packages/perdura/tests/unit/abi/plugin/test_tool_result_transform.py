@@ -8,13 +8,12 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.tool_result import (
     PluginToolResultAgentView,
     PluginToolResultPayload,
-    build_plugin_tool_result_definition,
-    build_plugin_tool_result_presentation,
+    PluginToolResultPresentation,
+    plugin_tool_result_message_name,
 )
 from perdura.primitive.identities import (
     MessageId,
@@ -23,19 +22,9 @@ from perdura.primitive.identities import (
     PluginName,
     RuntimeComponentId,
 )
-from pydantic import BaseModel, ConfigDict
 
 
-class _State(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    value: int = 1
-
-
-def test_exact_plugin_transform_preserves_guide_without_state_authority() -> None:
-    definition = build_plugin_tool_result_definition(
-        PluginName("tool-shell"), scope=MessageScope.CONTEXT
-    )
+def test_a_plugin_presents_the_result_of_its_own_tool() -> None:
     payload = PluginToolResultPayload(
         operation_id=OperationId("operation-1"),
         tool_name="shell.spawn",
@@ -44,7 +33,7 @@ def test_exact_plugin_transform_preserves_guide_without_state_authority() -> Non
     message = Message(
         meta=MessageMeta(
             id=MessageId("visible-1"),
-            name=definition.name,
+            name=plugin_tool_result_message_name(PluginName("tool-shell")),
             source=RuntimeMessageSource(
                 kind=MessageSourceKind.RUNTIME,
                 content_authority=MessageAuthority.RUNTIME,
@@ -55,12 +44,14 @@ def test_exact_plugin_transform_preserves_guide_without_state_authority() -> Non
         ),
         data=payload,
     )
-    presentation = build_plugin_tool_result_presentation(PluginName("tool-shell"))
-    visible = presentation.projector(message, AgentViewContext())
-    assert not hasattr(visible, "guide")
-    assert not hasattr(definition, "transform")
-    state = _State()
-    assert definition.reducer(state, message) == state
+    visible = PluginToolResultPresentation(PluginName("tool-shell"))(
+        message, AgentViewContext()
+    )
+    assert visible.data == {
+        "tool": "shell.spawn",
+        "gist": {"exit_code": 0},
+        "error": None,
+    }
 
 
 def test_agent_view_carries_the_result_under_gist_not_returned() -> None:

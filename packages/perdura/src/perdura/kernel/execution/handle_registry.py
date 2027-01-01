@@ -7,17 +7,16 @@ which plugin modules happened to be imported first.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
-from perdura.abi.execution.python_value import HandleResultRef
 from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
     PluginModulePackage,
 )
 from perdura.abi.plugin.sandbox_bindings import ClassBindingSpec
 from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.retired_handles import RETIRED_CHANNEL_HANDLE_TYPES
 from perdura.abi.tool.specification import HandleSpec
-from perdura.primitive.identities import OperationId
 
 
 def handle_spec_for_class(handle_cls: type[object]) -> HandleSpec:
@@ -48,38 +47,6 @@ class HandleClassRegistry:
         if self._resolve_reference is not None and self._resolve_reference != resolver:
             raise ValueError("Handle registry already has a package reference resolver")
         self._resolve_reference = resolver
-
-    def register_class(self, handle_cls: type[BaseHandle]) -> None:
-        """Declare one already-loaded handle class at tool load."""
-
-        spec = handle_spec_for_class(handle_cls)
-        if spec.handle_type != handle_cls.__name__:
-            raise ValueError(
-                "HandleClassRegistry.register_class: contract handle_type does not "
-                f"name its class; class={handle_cls.__module__}.{handle_cls.__name__} "
-                f"handle_type={spec.handle_type!r}"
-            )
-        registered = self._classes.get(spec.handle_type)
-        if registered is not None and registered is not handle_cls:
-            raise ValueError(
-                "HandleClassRegistry.register_class: conflicting classes for one "
-                f"handle type; handle_type={spec.handle_type!r} "
-                f"registered={registered.__module__}.{registered.__name__} "
-                f"incoming={handle_cls.__module__}.{handle_cls.__name__}"
-            )
-        self._classes[spec.handle_type] = handle_cls
-        if spec.handle_type not in self._contracts:
-            self._contracts[spec.handle_type] = spec
-        if spec.handle_type not in self._bindings:
-            self._bindings[spec.handle_type] = ClassBindingSpec(
-                module=handle_cls.__module__, cls=handle_cls.__name__
-            )
-        if spec.handle_type not in self._abi_identities:
-            self._abi_identities[spec.handle_type] = (
-                f"{handle_cls.__module__}:{handle_cls.__qualname__}"
-                if handle_cls.__module__.startswith("perdura.abi.")
-                else None
-            )
 
     def declare(
         self,
@@ -136,8 +103,14 @@ class HandleClassRegistry:
         )
 
     def resolve(self, handle_type: str) -> type[BaseHandle]:
-        """Return the declared class for ``handle_type``, importing on demand."""
+        """Return the declared class for ``handle_type``, importing on demand.
 
+        A retired channel Handle name stored data may carry resolves to the
+        channel Handle that replaced it.
+        """
+
+        if handle_type in RETIRED_CHANNEL_HANDLE_TYPES:
+            handle_type = "ChannelHandle"
         loaded = self._classes.get(handle_type)
         if loaded is not None:
             return loaded
@@ -174,26 +147,15 @@ class HandleClassRegistry:
         self._classes[handle_type] = resolved
         return resolved
 
-    def restore_result(
-        self,
-        reference: HandleResultRef,
-        *,
-        source_operation_id: OperationId | None,
-    ) -> BaseHandle:
-        """Rebuild one returned Handle through this runtime's admitted class."""
+    def decode(self, handle_type: str, data: Mapping[str, object]) -> BaseHandle:
+        """Rebuild one stored Handle from its declared type name and identity.
 
-        handle = self.resolve(reference.handle_type).model_validate(
-            {field.name: field.value for field in reference.identity}
-        )
-        if reference.owner_context_id is not None:
-            if not source_operation_id:
-                raise ValueError(
-                    "A Run-returned Handle requires the exact source Run operation"
-                )
-            handle._result_owner_context_id = reference.owner_context_id
-            handle._result_owner_run_id = reference.owner_run_id
-            handle._result_source_operation_id = source_operation_id
-        return handle
+        A retired channel Handle name contributes the capability flags its
+        type stood for; the stored identity overrides none of them.
+        """
+
+        flags = RETIRED_CHANNEL_HANDLE_TYPES.get(handle_type, {})
+        return self.resolve(handle_type).model_validate({**data, **flags})
 
 
 # Sandbox bootstrap owns this process-local instance. Host consumers receive
@@ -205,14 +167,16 @@ def resolve_declared_handle_class(handle_type: str) -> type[BaseHandle]:
     return HANDLE_CLASS_REGISTRY.resolve(handle_type)
 
 
-def restore_declared_handle_result(
-    reference: HandleResultRef, source_operation_id: OperationId | None
-) -> BaseHandle:
-    """Resolve a namespace transfer against the receiving sandbox's registry."""
+def load_declared_handle_class(handle_type: str) -> type[BaseHandle] | None:
+    """The declared class, imported on demand, or None for an undeclared type."""
 
-    return HANDLE_CLASS_REGISTRY.restore_result(
-        reference, source_operation_id=source_operation_id
-    )
+    if not HANDLE_CLASS_REGISTRY.is_declared(handle_type):
+        return None
+    return HANDLE_CLASS_REGISTRY.resolve(handle_type)
+
+
+def decode_declared_handle(handle_type: str, data: Mapping[str, object]) -> BaseHandle:
+    return HANDLE_CLASS_REGISTRY.decode(handle_type, data)
 
 
 def handle_spec_for_type_name(handle_type: str) -> HandleSpec:
@@ -222,8 +186,9 @@ def handle_spec_for_type_name(handle_type: str) -> HandleSpec:
 __all__ = [
     "HANDLE_CLASS_REGISTRY",
     "HandleClassRegistry",
+    "decode_declared_handle",
     "handle_spec_for_class",
     "handle_spec_for_type_name",
+    "load_declared_handle_class",
     "resolve_declared_handle_class",
-    "restore_declared_handle_result",
 ]

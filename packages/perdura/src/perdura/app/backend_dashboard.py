@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
+import anyio
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundaryError,
@@ -38,9 +39,6 @@ from returns.result import Failure, Result, Success
 
 class BackendServeState(Protocol):
     @property
-    def mapping(self) -> FunnelMapping: ...
-
-    @property
     def enabled(self) -> bool: ...
 
     @property
@@ -52,11 +50,19 @@ class BackendServeState(Protocol):
     @property
     def failure(self) -> RemoteAccessReason | None: ...
 
+    @property
+    def has_history(self) -> bool: ...
+
+    @property
+    def mapping(self) -> FunnelMapping: ...
+
 
 class BackendRemoteListener(Protocol):
     def state(self) -> BackendServeState: ...
 
     async def refresh(self) -> BackendServeState: ...
+
+    def want_open(self) -> None: ...
 
     async def enable(self) -> BackendServeState: ...
 
@@ -76,13 +82,18 @@ class BackendLoginState(Protocol):
     @property
     def login_name(self) -> str | None: ...
 
+    @property
+    def enable_failure(self) -> RemoteAccessReason | None: ...
+
 
 class BackendRemoteLogin(Protocol):
     def state(self) -> BackendLoginState: ...
 
     async def refresh(self) -> BackendLoginState: ...
 
-    async def start_login(self) -> object: ...
+    async def start_login(self, *, open_on_ready: bool = False) -> object: ...
+
+    async def withdraw_open_wish(self) -> None: ...
 
 
 class BackendPendingAdmission(Protocol):
@@ -155,69 +166,6 @@ class BackendServerState(Protocol):
     def remote_login(self) -> BackendRemoteLogin: ...
 
 
-class BackendApplicationService(Protocol):
-    async def dashboard_pending_pairing(
-        self, context: BoundaryCallContext, *, on_loopback: bool
-    ) -> Result[tuple[DashboardPendingDeviceView, ...], BoundaryError]: ...
-
-    async def dashboard_section(
-        self,
-        context: BoundaryCallContext,
-        *,
-        local_url: str,
-        surface_kind: ProductSurfaceKind,
-        on_loopback: bool = True,
-        dashboard_session: str | None = None,
-    ) -> Result[BackendSectionView, BoundaryError]: ...
-
-    async def dashboard_setup_remote_access(
-        self, context: MutationCallContext, *, local_url: str
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_start_login(
-        self, context: MutationCallContext, *, local_url: str
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_enable_remote_access(
-        self, context: MutationCallContext, *, local_url: str
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_disable_remote_access(
-        self, context: MutationCallContext, *, local_url: str
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_allow_pairing(
-        self,
-        context: MutationCallContext,
-        *,
-        pairing_id: str,
-    ) -> Result[None, BoundaryError]: ...
-
-    async def dashboard_deny_pairing(
-        self,
-        context: MutationCallContext,
-        *,
-        pairing_id: str,
-    ) -> Result[None, BoundaryError]: ...
-
-    async def dashboard_rename_device(
-        self,
-        context: MutationCallContext,
-        *,
-        local_url: str,
-        device_id: str,
-        label: str,
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-    async def dashboard_revoke_device(
-        self,
-        context: MutationCallContext,
-        *,
-        local_url: str,
-        device_id: str,
-    ) -> Result[BackendAccessView, BoundaryError]: ...
-
-
 # Installing Tailscale is not something this host can do for the operator, so
 # an absent client projects no action; a stopped daemon is exactly what the
 # Setup action starts.
@@ -240,6 +188,30 @@ _PREREQUISITES: Mapping[
 }
 
 
+class _JoinedCheck:
+    """One check at a time, and its end is the answer of all who came meanwhile.
+
+    A request that leaves ends its check unfinished; one that waited runs the next.
+    """
+
+    def __init__(self) -> None:
+        self._running: anyio.Event | None = None
+        self._finished: anyio.Event | None = None
+
+    async def run(self, check: Callable[[], Awaitable[None]]) -> None:
+        while (running := self._running) is not None:
+            await running.wait()
+            if self._finished is running:
+                return
+        self._running = ended = anyio.Event()
+        try:
+            await check()
+            self._finished = ended
+        finally:
+            self._running = None
+            ended.set()
+
+
 @dataclass(frozen=True)
 class BackendSurfaceService:
     server_state: BackendServerState
@@ -248,6 +220,7 @@ class BackendSurfaceService:
     diagnostics_reader: Callable[[], DashboardRuntimeDiagnosticsView]
     account_usage_reader: Callable[[], Awaitable[DashboardRuntimeAccountUsageView]]
     pairing: BackendPairingPort | None = None
+    _page_check: _JoinedCheck = field(default_factory=_JoinedCheck, init=False)
 
     async def dashboard_pending_pairing(
         self, context: BoundaryCallContext, *, on_loopback: bool
@@ -460,26 +433,28 @@ class BackendSurfaceService:
 
         return await boundary_result_passthrough(operation)
 
-    def _unmet_prerequisite_view(
+    def _dead_end_view(
         self,
         *,
         actions_allowed: bool,
         local_url: str,
+        phase: DashboardRemoteAccessPhase,
         reason: RemoteAccessReason,
+        mapping: FunnelMapping,
+        primary_action: DashboardRemoteAccessAction | None,
     ) -> BackendAccessView:
-        """Report a prerequisite that is not met, and nothing that depends on it.
+        """Report what stands in the way, and nothing that depends on it.
 
         A remembered Funnel URL, authorization link, or account belongs to an
         observation whose precondition has since failed, so none of them is
         projected here.
         """
 
-        primary_action, mapping = _PREREQUISITES[reason.kind]
         return BackendAccessView(
             local_url=local_url,
             remote_url=None,
             authorization_url=None,
-            phase=DashboardRemoteAccessPhase.UNAVAILABLE,
+            phase=phase,
             mapping=mapping,
             reason=reason,
             guide=remote_access_diagnostic(reason).guide,
@@ -545,19 +520,32 @@ class BackendSurfaceService:
         """
 
         login_state = self.server_state.remote_login.state()
+        listener_state = self.server_state.remote_listener.state()
+        listener_failure = listener_state.failure
         unmet_prerequisite = remote_access_prerequisite_reason(
             client_installed=self.client_installed(),
             login_phase=login_state.phase,
             login_failure=login_state.failure,
         )
         if unmet_prerequisite is not None:
-            return self._unmet_prerequisite_view(
+            action, mapping = _PREREQUISITES[unmet_prerequisite.kind]
+            return self._dead_end_view(
                 actions_allowed=actions_allowed,
                 local_url=local_url,
+                phase=DashboardRemoteAccessPhase.FAILED
+                if action is DashboardRemoteAccessAction.DISABLE
+                else DashboardRemoteAccessPhase.UNAVAILABLE,
+                mapping=mapping,
                 reason=unmet_prerequisite,
+                primary_action=action,
             )
-        listener_state = self.server_state.remote_listener.state()
-        listener_failure = listener_state.failure
+        if (
+            listener_failure is None
+            and not listener_state.enabled
+            and listener_state.authorization_url is None
+            and login_state.phase is RemoteLoginPhase.READY
+        ):
+            listener_failure = login_state.enable_failure
         login_failure = login_state.failure
         remote_url = listener_state.remote_url
         authorization_url = login_state.login_url or listener_state.authorization_url
@@ -570,6 +558,19 @@ class BackendSurfaceService:
         # every branch below that requires a session overrides it.
         reason = RemoteAccessReason(kind=RemoteAccessReasonKind.DEVICE_NOT_SIGNED_IN)
         mapping = listener_state.mapping
+        if (
+            login_state.phase is RemoteLoginPhase.IDLE
+            and not listener_state.has_history
+            and listener_failure is not None
+            and listener_failure.kind
+            in (
+                RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
+                RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
+            )
+        ):
+            # A signed-out client with no history has no public address to check.
+            listener_failure = None
+            mapping = FunnelMapping.CLOSED
         if listener_failure is not None:
             phase = (
                 DashboardRemoteAccessPhase.CONFLICT
@@ -647,8 +648,9 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
+        self.server_state.remote_listener.want_open()
         await self.setup_remote_access_action()
-        await self.server_state.remote_login.start_login()
+        await self.server_state.remote_login.start_login(open_on_ready=True)
         return await self.refresh_access_view(
             actions_allowed=True,
             local_url=local_url,
@@ -659,7 +661,8 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
-        await self.server_state.remote_login.start_login()
+        self.server_state.remote_listener.want_open()
+        await self.server_state.remote_login.start_login(open_on_ready=True)
         return await self.refresh_access_view(
             actions_allowed=True,
             local_url=local_url,
@@ -670,6 +673,7 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
+        await self.server_state.remote_login.withdraw_open_wish()
         listener_state = await self.server_state.remote_listener.enable()
         if (
             listener_state.failure is not None
@@ -693,6 +697,7 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
+        await self.server_state.remote_login.withdraw_open_wish()
         listener_state = await self.server_state.remote_listener.disable()
         if listener_state.failure is not None:
             await self.server_state.remote_login.refresh()
@@ -707,7 +712,6 @@ class BackendSurfaceService:
         *,
         actions_allowed: bool,
         local_url: str,
-        on_loopback: bool = True,
     ) -> BackendAccessView:
         """Re-take both observations, so neither conclusion can be stale.
 
@@ -718,13 +722,16 @@ class BackendSurfaceService:
         rather than wait.
         """
 
+        await self._check_access()
+        return self.read_access_view(
+            actions_allowed=actions_allowed, local_url=local_url
+        )
+
+    async def _check_access(self) -> None:
         await self.server_state.remote_login.refresh()
         await self.server_state.remote_listener.refresh()
-        return self.read_access_view(
-            actions_allowed=actions_allowed,
-            local_url=local_url,
-            on_loopback=on_loopback,
-        )
+        if self.server_state.remote_listener.state().enabled:
+            await self.server_state.remote_login.withdraw_open_wish()
 
     async def issue_pairing_code(
         self,
@@ -750,7 +757,8 @@ class BackendSurfaceService:
         surface_kind: ProductSurfaceKind,
         on_loopback: bool = True,
     ) -> BackendSectionView:
-        access = await self.refresh_access_view(
+        await self._page_check.run(self._check_access)
+        access = self.read_access_view(
             actions_allowed=actions_allowed,
             local_url=local_url,
             on_loopback=on_loopback,

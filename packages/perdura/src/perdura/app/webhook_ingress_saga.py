@@ -16,16 +16,24 @@ from perdura.abi.plugin.gateway import (
     GatewayProfile,
     IMAccountPermissionIdentity,
     IMEvent,
+    InboundEventRefusalKind,
+    InboundEventRefused,
+)
+from perdura.app.always_allow_settings import AlwaysAllowSettings
+from perdura.app.context_actor_access import (
+    ContextOwnerFailure,
+    ContextRuntimeUnavailableError,
 )
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressRuntime,
     CommunicationIngressService,
     ingress_rejection_reason,
 )
+from perdura.app.im_ingress_envelope import AnswerNotTaken
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
+from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
 from perdura.kernel.context.events.models import WebhookEventValue
-from perdura.kernel.context.permissions import GoalApprovalGrants
-from perdura.kernel.context.work.reply_refusal import inbound_reply_refusal_cause
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.webhook_delivery_state import (
     WebhookTargetId,
     WebhookTargetOutcome,
@@ -49,6 +57,7 @@ class WebhookIngressFailureKind(StrEnum):
     ENDPOINT_AMBIGUOUS = "endpoint_ambiguous"
     TARGET_EFFECT_FAILED = "target_effect_failed"
     INGRESS_POLICY_REJECTED = "ingress_policy_rejected"
+    INGRESS_REFUSED = "ingress_refused"
     IM_SOURCE_UNVERIFIED = "im_source_unverified"
 
 
@@ -75,6 +84,14 @@ class WebhookIngressSagaRuntime(CommunicationIngressRuntime, Protocol):
 
 class CommittedIMIngressEnricher(Protocol):
     async def __call__(self, profile: GatewayProfile, event: IMEvent) -> IMEvent: ...
+
+
+class UntakenAnswers(Protocol):
+    def __call__(
+        self, profile: GatewayProfile, chat_id: str, refusal: AnswerNotTaken
+    ) -> None:
+        """Start telling the person in the chat; it holds up no delivery."""
+        ...
 
 
 @runtime_checkable
@@ -105,11 +122,17 @@ class CommittedWebhookIngressSaga:
         self,
         planner: CommittedWebhookIngressPlanner,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         enrich: CommittedIMIngressEnricher,
         workspaces: InboundWorkspaces | None = None,
+        refused_inputs: RefusedInputs | None = None,
+        always_allow: AlwaysAllowSettings | None = None,
+        tell_untaken: UntakenAnswers | None = None,
     ) -> None:
-        self._goal_grants = goal_grants
+        self._always_allow = always_allow
+        self._tell_untaken = tell_untaken
+        self._refused_inputs = refused_inputs
+        self._approval_grants = approval_grants
         self._planner = planner
         self._enrich = enrich
         self._workspaces = workspaces
@@ -199,6 +222,19 @@ class CommittedWebhookIngressSaga:
                     deadline=runtime.new_deadline(),
                 )
             except Exception as error:
+                if (
+                    self._refused_inputs is not None
+                    and isinstance(error, ContextRuntimeUnavailableError)
+                    and error.failure is ContextOwnerFailure.RECORDS_INVALID
+                ):
+                    self._refused_inputs.refused(
+                        target.context_id,
+                        RefusedInputKind.WEBHOOK,
+                        "A delivery of the webhook "
+                        f"{endpoint_record.config.name or str(delivery.endpoint_id)} "
+                        "was not taken.",
+                        error,
+                    )
                 await _record_target_outcome(
                     runtime,
                     committed,
@@ -266,8 +302,35 @@ class CommittedWebhookIngressSaga:
                 raise ValueError(
                     "IM webhook enrichment changed the frozen account identity"
                 )
-            rejection = ingress_rejection_reason(event)
-            if rejection is not None:
+            try:
+                ingress_result = await CommunicationIngressService(
+                    runtime,
+                    workspaces=self._workspaces,
+                    approval_grants=self._approval_grants,
+                    always_allow=self._always_allow,
+                    refused_inputs=self._refused_inputs,
+                ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
+            except InboundEventRefused as refusal:
+                if refusal.kind is InboundEventRefusalKind.DISCOVERY_PRESERVATION:
+                    # It can be kept later, so the delivery stays.
+                    raise
+                if (
+                    isinstance(refusal, AnswerNotTaken)
+                    and self._tell_untaken is not None
+                ):
+                    self._tell_untaken(profile, event.chat_id, refusal)
+                failures.append(
+                    WebhookIngressFailure(
+                        kind=WebhookIngressFailureKind.INGRESS_REFUSED,
+                        endpoint_id=str(delivery.endpoint_id),
+                        caused_by=str(committed.meta.id),
+                        match_count=0,
+                        error_type=refusal.kind.value,
+                        error_message=refusal.detail,
+                    )
+                )
+                continue
+            if ingress_result is None:
                 failures.append(
                     WebhookIngressFailure(
                         kind=WebhookIngressFailureKind.INGRESS_POLICY_REJECTED,
@@ -280,23 +343,9 @@ class CommittedWebhookIngressSaga:
                         ),
                         caused_by=str(committed.meta.id),
                         match_count=0,
-                        error_type=rejection,
+                        error_type=ingress_rejection_reason(event) or "",
                     )
                 )
-                submitted += await CommunicationIngressService(
-                    runtime, goal_grants=self._goal_grants
-                ).record_refused_reply_for_waiters(
-                    profile,
-                    event,
-                    reason=rejection,
-                    cause=inbound_reply_refusal_cause(rejection),
-                    occurred_at=committed.meta.at,
-                )
-                continue
-            ingress_result = await CommunicationIngressService(
-                runtime, workspaces=self._workspaces, goal_grants=self._goal_grants
-            ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
-            if ingress_result is None:
                 continue
             submitted += ingress_result.submitted_effect_count
             if ingress_result.route_count != 1 and not ingress_result.preserved:

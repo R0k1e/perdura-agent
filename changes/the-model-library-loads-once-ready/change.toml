@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "the-model-library-loads-once-ready"
+
+[change.source]
+kind = "human_direction"
+summary = "A Host that nobody has asked anything holds 468 MiB where release 0.1.4 held 259 MiB, because the usage sampler reads model prices when it starts and the price table is part of the model library. Whether that happens depends on the prices a person entered, and with it whether the first message waits about two seconds. The library also reads the o200k_base token table, 67 MiB, before anything counts tokens with it."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 after the memory of an idle Host had been taken apart: keep loading the model library early, as a stated step after ready for every Host, and stop reading the o200k_base table ahead of its use once a real run shows that ordinary work does not use it. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every Host loads the model library in the background once it is ready, whatever prices its settings hold, and observing usage loads nothing by itself."
+acceptance = ["A Host reports ready and answers a page while the library is still loading.", "A message that arrives meanwhile waits for that loading and starts no second one.", "A Host stops, and its process ends, while the library is still loading.", "Observing a Host without model calls reads no price."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The o200k_base token table is read only when something counts tokens with it, and then without a network."
+acceptance = ["A real run with messages and a delegation shows no use of the table before it is taken out.", "After a turn a Host process holds the cl100k_base table alone.", "Counting tokens for a model of the o200k_base family still works offline and changes no environment name."]
+
+[change.contract.autonomy]
+allowed = ["Give the unused implementations field of a provider declaration the purpose its documentation states", "Update the documents that say a start prepares no provider"]
+requires_confirmation = ["Loading the library before the Host is ready", "Any new field in a Plugin declaration"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Let a provider name what its first request needs, load it on a thread of its own after ready, and let the usage sampler read prices only for turns it counts."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Take the early read of o200k_base out and test which tables a process holds after a turn."

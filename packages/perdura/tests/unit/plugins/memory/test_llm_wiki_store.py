@@ -19,7 +19,10 @@ from perdura.abi.plugin.memory_records import (
     MemoryRecord,
     MemorySearchFilters,
 )
-from perdura.plugins.builtin.llm_wiki.store import INDEX_FILE_NAME
+from perdura.plugins.builtin.llm_wiki.store import (
+    INDEX_FILE_NAME,
+    UnreadableMemoryDocument,
+)
 
 
 def _store_root(root: Path) -> Path:
@@ -388,3 +391,23 @@ async def test_a_write_that_fails_before_its_rename_leaves_the_old_document_whol
         INDEX_FILE_NAME,
         "p01.md",
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_index_is_named_and_denies_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "memory"
+    store = AuthorizedMemoryStore(
+        root, implementations=builtin_implementations("llm-wiki")
+    )
+    await store.upsert(
+        MemoryRecord(path="kept.md", type="insight", title="Kept", content="body")
+    )
+    (root / "index.md").write_bytes(b"\xff\xfe not UTF-8")
+
+    assert (await store.get("kept.md")).content == "body"
+    assert [item.path for item in store.diagnostics()] == ["index.md"]
+    with pytest.raises(UnreadableMemoryDocument, match="cannot be read"):
+        await store.get("index.md")
+
+    (root / "index.md").write_text("* [Kept](kept.md)\n", encoding="utf-8")
+    assert store.diagnostics() == ()

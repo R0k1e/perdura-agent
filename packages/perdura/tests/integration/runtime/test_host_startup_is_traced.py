@@ -106,6 +106,3 @@ async def test_http_host_projects_http_ready(
             _assert_recorded_phases(startup.phases, expected)
     finally:
         listener.close()
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

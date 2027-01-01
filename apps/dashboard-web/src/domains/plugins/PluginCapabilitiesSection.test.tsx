@@ -108,6 +108,7 @@ const ALL_SURFACES: readonly PluginSurface[] = [
 const FULL_DETAIL: DashboardPluginDetailViewOutput = {
   components: [],
   mcp_servers: [],
+  warnings: [],
   name: "acme",
   version: "1.0.0",
   filesystem: [
@@ -171,7 +172,13 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       ],
     },
   ],
-  hooks: [{ phase: "tool.pre_use", hook_name: "guard", tool_names: ["web.fetch"] }],
+  hooks: [
+    {
+      phase: "tool.pre_use",
+      hook_name: "guard",
+      tool_names: ["web.fetch"],
+    },
+  ],
   tools: [
     {
       availability: { own_context: false, roles: ["personal", "workspace", "child"] },
@@ -189,6 +196,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       external_ref_path: [],
       handle_type: "",
       owner: "",
+      released_as: [],
       result_authority: "runtime",
       result_emission: "emit",
       source: "builtin",
@@ -209,6 +217,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       external_ref_path: [],
       handle_type: "WebDownloadHandle",
       owner: "",
+      released_as: [],
       result_authority: "runtime",
       result_emission: "emit",
       source: "builtin",
@@ -225,6 +234,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       custom_methods: [],
       attributes: [],
       omitted_methods: [],
+      released_as: {},
       // `methods` is the whole callable list the back end derived. It is not a
       // restatement of `protocols`: `cancel` has no declared method object at
       // all, and `state` belongs to no protocol.
@@ -292,6 +302,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
           kind: "async_result",
           required_identity_fields: ["operation_id"],
           result_authority: "runtime",
+          return_handle_type: "",
           method: {
             availability: { own_context: false, roles: ["personal", "workspace", "child"] },
             name: "get",
@@ -329,6 +340,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       custom_methods: [],
       attributes: [],
       omitted_methods: [],
+      released_as: {},
       methods: [
         {
           availability: { own_context: false, roles: ["personal", "workspace", "child"] },
@@ -425,6 +437,13 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       target: "acme.tool_result",
       contributor_id: "acme",
       injection_rule: "Adds the retry budget left for this download.",
+      runs: false,
+    },
+    {
+      target: "communication.message_posted",
+      contributor_id: "acme-posted",
+      injection_rule: "Adds how to answer an order.",
+      runs: true,
     },
   ],
   providers: [
@@ -495,6 +514,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
 const EMPTY_DETAIL: DashboardPluginDetailViewOutput = {
   components: [],
   mcp_servers: [],
+  warnings: [],
   name: "bare",
   version: "1.0.0",
   filesystem: [],
@@ -652,7 +672,7 @@ describe("PluginCapabilitiesSection", () => {
     expect(dataPlane).toContain("Run working directory");
     expect(dataPlane).toContain("Read from files");
     // A provider source has no file to name; it is computed when the host asks.
-    expect(dataPlane).toContain("Computed each Step");
+    expect(dataPlane).toContain("Computed for each model call");
 
     await act(async () => root.unmount());
   });
@@ -814,7 +834,8 @@ describe("PluginCapabilitiesSection", () => {
 
     const messages = sectionTextFor(container, "message_guide");
     // The guide states its trigger and what it adds, never the text it produces.
-    expect(messages).toContain("Runs when acme.tool_result reaches the agent");
+    expect(messages).toContain("Never runs: no agent is given acme.tool_result");
+    expect(messages).toContain("Runs when communication.message_posted reaches the agent");
     expect(messages).toContain("Adds the retry budget left for this download.");
     expect(messages).toContain("Contributed by acme");
     // Top-level payload fields, on first render.
@@ -985,7 +1006,7 @@ describe("PluginCapabilitiesSection", () => {
     mocks.detail.mockReturnValue(FULL_DETAIL);
     mocks.directory.mockReturnValue({ data: { items: [{ context_id: "selected-context", title: "Selected work" }] }, isPending: false, isError: false });
     const application = DashboardContextApplicationView.parse({
-      context_id: "descriptor-context", run_id: "exact-run", id: "application", title: "Report application",
+      context_id: "descriptor-context", inference_id: "exact-run", id: "application", title: "Report application",
       plugin_name: "acme", plugin_version: "1.0.0", content_revision: 3, src: "/bridge/report.html", icon: null, bridge: null, unavailable_reason: null,
     });
     mocks.applications.mockReturnValue({ data: { items: [application] }, isPending: false, isError: false });
@@ -996,11 +1017,11 @@ describe("PluginCapabilitiesSection", () => {
     const selected = document.querySelector<HTMLButtonElement>('[role="option"][data-value="selected-context"]');
     expect(selected).not.toBeNull();
     await act(async () => selected?.click());
-    expect(mocks.applications).toHaveBeenLastCalledWith(expect.any(Object), { connectionId: "backend-a", contextId: "selected-context", runId: null });
+    expect(mocks.applications).toHaveBeenLastCalledWith(expect.any(Object), { connectionId: "backend-a", contextId: "selected-context", inferenceId: null });
     const open = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === application.title);
     expect(open).toBeDefined();
     await act(async () => open?.click());
-    expect(mocks.openContext).toHaveBeenCalledWith({ connectionId: "backend-a", contextId: "descriptor-context", runId: "exact-run" }, "applications", { kind: "application", applicationId: "application" });
+    expect(mocks.openContext).toHaveBeenCalledWith({ connectionId: "backend-a", contextId: "descriptor-context", inferenceId: "exact-run" }, "applications", { kind: "application", applicationId: "application" });
     expect(container.querySelector("iframe")).toBeNull();
     await act(async () => root.unmount());
   });

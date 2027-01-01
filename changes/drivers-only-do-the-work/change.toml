@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "drivers-only-do-the-work"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member moves the shell, MCP and browser drivers and the commands of Apps onto the one runner of external actions."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized closing the core so that each fact has one form, by replacing the old forms and without losing a user-visible feature. The authorization was given before this code was written; drafts of the code were written in a clone before this record was committed."
+
+[change.contract]
+version = 1
+approved_base = "22978a37177d17b21d993c13a8753426dd5568b0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A shell command, an MCP call and a browser wait are functions from arguments to a result with an optional cancel. The runtime owns their start, deadline, cancel and one end."
+acceptance = ["One call leaves one Operation row, and its Handle names that row.", "A finished, failed, cancelled, timed out or interrupted call reads the same end from its Handle and from its row.", "The three drivers keep no completion scheduling of their own."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "What a person and an Agent can do with sessions, commands, MCP servers and pages stays the same."
+acceptance = ["A shell session keeps its bash, with its functions, variables and background jobs, between commands.", "Output, history, waiting, cancelling and leaving a sandbox after an approval work as before.", "Commands of an App run, answer and stop as before."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The authority of a call is read when its work starts."
+acceptance = ["A command outside the sandbox does not start when the permission for it is gone."]
+
+[change.contract.autonomy]
+allowed = ["Replace the background lifecycles of the three drivers and of App commands", "Delete tests that only state the replaced internals and port tests of behavior"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Move shell, MCP, browser waits and App commands onto the runner and delete their completion tasks."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove opening, waiting, cancelling and a restart while running for browser waits and App commands on the real path."

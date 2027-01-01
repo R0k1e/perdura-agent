@@ -183,24 +183,23 @@ def test_every_future_shaped_call_of_the_live_catalog_declares_async_handle() ->
     """
 
     registry = _live_registry()
-    contracts = registry.contract_registry
-    handle_types = tuple(spec.handle_type for spec in registry.list_handle_specs())
+    handles = {spec.handle_type: spec for spec in registry.list_handle_specs()}
+    tools = {spec.qualified_name: spec for spec in registry.iter_tool_specs()}
+    handle_types = tuple(handles)
     read_later = {
         handle_type
         for handle_type in handle_types
-        if contracts.get_handle(handle_type).result_read_later
+        if handles[handle_type].result_read_later
     }
 
     def producer(name: str) -> tuple[ToolReturnKind, str]:
         owner, _, member = name.partition(".")
         if owner in handle_types:
             method = next(
-                method
-                for method in contracts.get_handle(owner).methods
-                if method.name == member
+                method for method in handles[owner].methods if method.name == member
             )
             return method.return_kind, method.return_handle_type
-        tool = contracts.get_tool(name)
+        tool = tools[name]
         return tool.return_kind, tool.handle_type
 
     for name in (
@@ -213,18 +212,18 @@ def test_every_future_shaped_call_of_the_live_catalog_declares_async_handle() ->
         "PageHandle.wait_for_event",
         "LocatorHandle.wait_for",
         "LocatorHandle.wait_for_function",
-        "UserChannelHandle.request_approval",
-        "UserChannelHandle.request_confirmation",
-        "UserChannelHandle.request_input",
-        "UserChannelHandle.request_secret",
-        "UserChannelHandle.request_choice",
-        "UserChannelHandle.request_choices",
+        "ChannelHandle.request_approval",
+        "ChannelHandle.request_confirmation",
+        "ChannelHandle.request_input",
+        "ChannelHandle.request_secret",
+        "ChannelHandle.request_choice",
+        "ChannelHandle.request_choices",
     ):
         return_kind, handle_type = producer(name)
         assert return_kind is ToolReturnKind.ASYNC_HANDLE, name
         assert handle_type in read_later, name
     for handle_type in handle_types:
-        spec = contracts.get_handle(handle_type)
+        spec = handles[handle_type]
         handle_class = registry.handle_classes.resolve(spec.handle_type)
         if issubclass(handle_class, ResultCapability):
             assert spec.result_read_later, spec.handle_type

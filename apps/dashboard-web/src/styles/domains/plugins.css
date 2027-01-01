@@ -605,6 +605,7 @@
   border-top: 1px solid var(--line);
   padding-top: var(--spacing-normal);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .plugin-im-presence-identity,

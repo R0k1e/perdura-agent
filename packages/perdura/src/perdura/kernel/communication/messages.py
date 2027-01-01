@@ -5,30 +5,23 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
-from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.plugin.channel import CommunicationSource
 from perdura.abi.plugin.email import EmailDeliveryRoute
 from perdura.abi.plugin.gateway import GatewayProfileId
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
-from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
     CommunicationEndpoint,
-    MessageAddressing,
-    MessageContent,
 )
 from perdura.primitive.identities import (
     ChannelId,
-    DeliveryId,
     EndpointId,
     MessageId,
-    SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ENDPOINT_REGISTERED: MessageName = parse_message_name(
     "communication.endpoint_registered"
@@ -42,7 +35,6 @@ MEMBER_REMOVED: MessageName = parse_message_name("communication.member_removed")
 READ_CURSOR_ADVANCED: MessageName = parse_message_name(
     "communication.read_cursor_advanced"
 )
-DELIVERY_REQUESTED: MessageName = parse_message_name("communication.delivery_requested")
 
 
 class EndpointRegistered(BaseModel):
@@ -84,14 +76,10 @@ class MemberRemoved(BaseModel):
 
 
 class MessagePosted(BaseModel):
+    """A Message was posted. Its row, under this fact's id, says what it is."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     channel_id: ChannelId
-    sender_endpoint_id: EndpointId
-    content: MessageContent
-    attachments: tuple[ResourceAttachment, ...]
-    origin: CommunicationSource | None
-    addressing: MessageAddressing = MessageAddressing.DIRECTED
-    alert: bool = False
 
 
 class ReadCursorAdvanced(BaseModel):
@@ -211,46 +199,18 @@ def delivery_provider_name(target: ProviderTarget) -> str:
     return target.kind.value
 
 
-_JSON_OBJECT = TypeAdapter(JsonObject)
-
-
-MESSAGE_POSTED_SCHEMA_VERSION = SchemaVersion(1)
-MESSAGE_POSTED_DECODABLE_VERSIONS = frozenset({MESSAGE_POSTED_SCHEMA_VERSION})
-
-
-def decode_message_posted(
-    payload: JsonValue, *, schema_version: SchemaVersion
-) -> MessagePosted:
-    """Decode current posted-message evidence without historical conversion."""
-    if schema_version != MESSAGE_POSTED_SCHEMA_VERSION:
-        raise ValueError(f"Posted message revision is unsupported: {schema_version}")
-    return MessagePosted.model_validate(payload)
-
-
-class DeliveryRequested(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    delivery_id: DeliveryId
-    message_id: MessageId
-    endpoint_id: EndpointId
-    provider_target: ProviderTarget
-
-
 __all__ = [
     "CHANNEL_CLOSED",
     "CHANNEL_CREATED",
     "CHANNEL_RENAMED",
-    "DELIVERY_REQUESTED",
     "ENDPOINT_REGISTERED",
     "ENDPOINT_REMOVED",
     "MEMBER_ADDED",
     "MEMBER_REMOVED",
-    "MESSAGE_POSTED_DECODABLE_VERSIONS",
-    "MESSAGE_POSTED_SCHEMA_VERSION",
     "READ_CURSOR_ADVANCED",
     "ChannelClosed",
     "ChannelCreated",
     "ChannelRenamed",
-    "DeliveryRequested",
     "DeliveryTargetKind",
     "EmailDeliveryTarget",
     "EndpointRegistered",
@@ -258,10 +218,8 @@ __all__ = [
     "ImDeliveryTarget",
     "MemberAdded",
     "MemberRemoved",
-    "MessageAddressing",
     "MessagePosted",
     "ProviderTarget",
     "ReadCursorAdvanced",
-    "decode_message_posted",
     "delivery_provider_name",
 ]

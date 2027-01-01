@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "released-stores-keep-what-they-held"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact and loses nothing a released store kept. This member repairs the upgrade where a store v0.1.4 could write does not pass it, and proves it on stores v0.1.4 wrote."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Covered by the authorization recorded in the change a-call-is-one-operation; this record narrows its scope to repairs of the upgrade of released stores, with their tests and fixtures, and adds none. The coordinating Agent, not the owner, decided on 2026-12-26 that a saved name whose Plugin is switched off keeps its place and comes back with the Plugin, because such names were lost for good before; and that a deadline which fired without the Agent reading it wakes the Agent once. It also decided that a stored prohibition of a workspace, or of a runtime resource no person answers for, is dropped, because it never refused anything and can no longer be stored."
+
+[change.contract]
+version = 1
+approved_base = "e9c9d3ec485d385ea3da59d1bed7edf3c05e1f10" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Instance a person deleted a workspace of upgrades whole."
+acceptance = ["Every other workspace opens, and the deleted one stays deleted.", "An Agent still hears how work it handed over before the upgrade ended."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every store v0.1.4 writes in ordinary use upgrades and keeps what it held."
+acceptance = ["Each partition and record form v0.1.4 can write is compared with the forms the released fixtures hold.", "A form that a person can reach and no fixture holds is written by v0.1.4 and upgraded.", "A real Host opens the upgraded Instance, lists every workspace and lets an Agent take a turn, and a second start changes nothing."]
+
+[change.contract.autonomy]
+allowed = ["Repair the readers and transforms of the upgrade", "Add stores v0.1.4 wrote as fixtures, and the tests that upgrade them"]
+requires_confirmation = ["Losing any user-visible feature or anything a released store kept", "New behaviour outside the upgrade", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Force the fault on a store v0.1.4 left after a deletion, then repair the reader of the directory."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Compare the forms, write the missing ones with v0.1.4, upgrade them and repair what fails."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-002"]
+action = "Take the reader that keeps a saved namespace with parts this build lacks from the member the-code-process-loads-only-what-it-uses (2a7a50901, 59d0fe692, 1e87b422a, d33468f85) without its table of moved names, and let a missing part keep its place."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-002"]
+action = "Carry a time that passed while a workspace was paused, prove that every prohibition a stored rule can still express stays, and open an Instance each earlier release wrote."

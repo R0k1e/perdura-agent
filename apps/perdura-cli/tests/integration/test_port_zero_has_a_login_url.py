@@ -11,7 +11,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import anyio
 import httpx
-import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
 
@@ -19,8 +18,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
     local_launch_effect,
 )
-
-pytestmark = pytest.mark.contract_family("cli.public")
 
 
 @local_launch_effect(

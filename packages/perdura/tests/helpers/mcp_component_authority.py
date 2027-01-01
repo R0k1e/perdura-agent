@@ -30,7 +30,7 @@ def bind_component_authority(
         context_id=owner,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Exercise the selected MCP component resources",
+        instructions="Exercise the selected MCP component resources",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(
                 rules=tuple(

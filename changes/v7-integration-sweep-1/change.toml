@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-integration-sweep-1"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member runs part 1 of the integration tests on the integrated test branch and brings the failing ones to native work."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "3744cac27ab871efd532d873174933157a0d9923" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every integration test in part 1 passes on native work, with product defects fixed in the owner of the rule."
+acceptance = ["Targeted runs over part 1 pass, apart from failures owned by the core and permission members."]
+
+[change.contract.autonomy]
+allowed = ["Change native runtime code and tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16 or decision-constraints"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Run part 1 in chunks, group failures by cause, prove and fix product defects, port Run and Step era tests."

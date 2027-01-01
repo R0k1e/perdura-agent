@@ -254,7 +254,6 @@ def build_gateway_onboarding_harness(
     actor = FakeInstanceActorRef(phase=phase, plugin_bindings=bindings)
     session_registry = GatewaySetupSessionRegistry()
     backend = SecretOperationBackend(
-        config_service.instance_dir / "setup-secret-operations.json",
         LocalSecretBackend(config_service.instance_dir / "setup-secrets.json"),
     )
     settings = SettingsUseCases(backend, config_service)

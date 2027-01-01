@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-greeting-names-its-activation"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member lets an incoming message find the activation of its account from the send that greeted the person."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the authorization recorded in the change a-call-is-one-operation; this record narrows its scope to the activation a greeting names and adds none."
+
+[change.contract]
+version = 1
+approved_base = "a16ac7e6d28c5b04845407510cb13b1142005a63" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A person who writes to a newly activated IM account reaches the Agent that activated it."
+acceptance = ["The commit that posts a greeting names the activation on its send.", "An incoming message finds that activation by its Channel or its sender.", "A greeting whose activation is not recorded refuses no message."]
+
+[change.contract.autonomy]
+allowed = ["Pass the activation to the post of its greeting", "Read a greeting whose activation is not recorded yet"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or an existing use of the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Name the activation when a greeting is posted and prove that an incoming message finds it."

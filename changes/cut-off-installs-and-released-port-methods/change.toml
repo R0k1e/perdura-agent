@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "cut-off-installs-and-released-port-methods"
+
+[change.source]
+kind = "human_direction"
+summary = "Repairs of the change a-code-call-takes-one-path, found by the tests of the whole line and by a package run on release 0.1.4."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Covered by the direction recorded in the change a-code-call-takes-one-path; this record adds no scope to it. The coordinating Agent, not the owner, accepted the repairs on 2026-12-26 and decided which released port methods return. The commits were written on an earlier base before this record."
+
+[change.contract]
+version = 1
+approved_base = "c6294c33cfae71f6076b05d53f3773af488f68fd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An environment whose installer was cut off is known from the record that the start of the installer leaves, not from file times."
+acceptance = ["The next start of the Context rebuilds it, with what was installed before the command.", "An environment whose installer had not been started stays."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A package written for release 0.1.4 commits a public Command and learns whether a timer started a command, as it did there."
+acceptance = ["The same bytes ran on release 0.1.4.", "A command of the Agent's own code is refused."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The tests of a Handle record and of a Plugin view hold the work where it now happens."
+acceptance = ["Each test fails when the behaviour it states is removed."]
+
+[change.contract.autonomy]
+allowed = ["Repair the environment, the released port methods and their tests"]
+requires_confirmation = ["Losing a user-visible feature", "Changing the public Plugin interface or a public schema"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Prove each cause, repair it, and run the integration files that the change can reach: every file that imports a changed module, except the module that only names paths, and every file that loads a released package."

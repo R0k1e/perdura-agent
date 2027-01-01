@@ -1,12 +1,8 @@
-"""Caller-resolved listing of the paths already in me.workspace at first admission.
+"""Bounded listing of paths already present in me.workspace at first Inference.
 
-The host walks; `StartTask` carries this shape so the kernel decision that
-mints `run.opening_brief` performs no I/O. The budget lives here,
-named by this observation rather than borrowed from the write-receipt table.
-
-A path is listed as a path, and a directory carries a trailing slash. No type,
-no size and no statement of where a path came from is recorded: a path that
-was present is not thereby an input.
+A path is listed as a relative path, and a directory carries a trailing slash.
+No size, no body and no provenance claim is recorded: a path already present in
+the workspace is filesystem evidence, never a declared input or instruction.
 """
 
 from __future__ import annotations
@@ -22,7 +18,7 @@ WORKDIR_LISTING_PATH_BYTE_LIMIT = 160
 
 
 class WorkdirListingEntry(BaseModel):
-    """One workdir-relative path the first-admission walk listed."""
+    """One workdir-relative path the first-Inference walk listed."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -30,12 +26,14 @@ class WorkdirListingEntry(BaseModel):
 
 
 class WorkdirListing(BaseModel):
-    """What me.workspace already held, bounded, for one first admission."""
+    """What me.workspace already held, bounded, for one Agent's first Inference."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     entries: tuple[WorkdirListingEntry, ...] = ()
     entries_not_listed: int = Field(default=0, ge=0)
+    # Folders seen whose contents were not read, listed or not.
+    folders_not_opened: int = Field(default=0, ge=0)
     truncated: bool = False
 
 
@@ -49,14 +47,7 @@ def bound_workdir_listing(
     directories: Iterable[str],
     truncated: bool,
 ) -> WorkdirListing:
-    """Project one walk onto the two-level listing the Agent reads.
-
-    Eligible rows are depth 0 (top-level) and depth 1 (one extra level under a
-    top-level directory). Deeper paths are not listed; they count as not
-    listed so a cut and a short tree never read the same. The top level has
-    one bound for files and directories alike, and each listed directory has
-    its own.
-    """
+    """Project one walk onto the bounded two-level listing the Agent reads."""
 
     file_set = frozenset(files)
     directory_set = frozenset(directories)
@@ -116,6 +107,7 @@ def bound_workdir_listing(
     return WorkdirListing(
         entries=tuple(entries),
         entries_not_listed=not_listed + deeper,
+        folders_not_opened=len(directory_set) - len(listed_directories),
         truncated=truncated,
     )
 

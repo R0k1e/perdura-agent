@@ -15,6 +15,5 @@ copying secret state into module globals or returning a secret value. The
 session is illustrative and holds no external transport lease.
 
 Use this example when the agent should call the surface directly.
-Keep public surface declaration thin. Runtime mutation belongs in a typed ACTION
-provider that returns one Actor Command; visible messages belong in exact
-package-owned MessageDefinitions.
+Keep public surface declaration thin. Return what the Agent should read from the
+tool call; the Host records it.

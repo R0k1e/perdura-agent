@@ -14,6 +14,7 @@ because a synchronous caller has no way to hold a live async exchange open.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack
 
@@ -129,7 +130,15 @@ class _ExchangeByteStream(httpx.AsyncByteStream):
             yield block
 
     async def aclose(self) -> None:
-        await self._holder.aclose()
+        # The owner of the exchange may cancel its reader, for a permission that
+        # was taken back. Only the cancellation itself lets the owner say so.
+        ended_by = sys.exception()
+        if isinstance(ended_by, anyio.get_cancelled_exc_class()):
+            await self._holder.__aexit__(
+                type(ended_by), ended_by, ended_by.__traceback__
+            )
+        else:
+            await self._holder.aclose()
 
 
 class EgressAsyncTransport(httpx.AsyncBaseTransport):

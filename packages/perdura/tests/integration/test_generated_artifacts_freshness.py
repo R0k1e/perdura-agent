@@ -49,6 +49,3 @@ def test_sdk_preserves_canonical_literal_enum_identity_and_wire_values(
         invalid_wire = {**wire, name: "invalid-contract-value"}
         with pytest.raises(ValidationError):
             sdk_model.model_validate(invalid_wire)
-
-
-pytestmark = pytest.mark.contract_family("public.api")

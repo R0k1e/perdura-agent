@@ -1,15 +1,17 @@
-"""An Agent closes a Context below its own and Personal reopens any of its workspaces."""
+"""An Agent closes or reopens a Context below its own; Personal reopens any workspace."""
 
 from collections.abc import Callable
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import (
     EndpointMessageSource,
     MessageSourceKind,
 )
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
@@ -23,8 +25,8 @@ from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -35,7 +37,7 @@ from perdura.kernel.messaging.message_log import CommandCommitReceipt
 from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 
-def _reading(state: ContextState) -> JsonObject:
+def _reading(state: ContextNow) -> JsonObject:
     return {
         "context_id": state.record.context_id,
         "lifecycle": state.record.lifecycle.value,
@@ -79,7 +81,7 @@ class ContextAgentLifecycle:
         """
 
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller, ContextHostOperation.CLOSE, {"context_id": context_id}
             )
             directory = self._directory()
@@ -87,8 +89,8 @@ class ContextAgentLifecycle:
                 raise ContextDeletedError(context_id)
             if context_id == caller.context_id:
                 raise ContextAccessDenied(
-                    "An Agent does not close its own Context: end the goal with "
-                    "return, or raise RunFailed"
+                    "An Agent does not close its own Context: settle its "
+                    "WorkItems with item.complete or item.cancel instead"
                 )
             if context_id not in directory.descendant_context_ids(caller.context_id):
                 raise ContextAccessDenied(
@@ -112,7 +114,7 @@ class ContextAgentLifecycle:
                 occurred_at=self._clock(),
                 source=EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=source.run(caller.run_id).responsible_endpoint_id,
+                    endpoint_id=context_endpoint_id(caller.context_id),
                 ),
             )
             await self._access.submit_target(
@@ -141,20 +143,24 @@ class ContextAgentLifecycle:
     async def reopen(
         self, caller: ContextCaller, *, context_id: ContextId
     ) -> JsonObject:
-        """Restore a closed workspace of Personal, whoever opened it, at its observed revision."""
+        """Restore a closed Context below the caller, or any workspace for Personal."""
 
         async with self._coordinator.hold():
-            source = await self._access.validate_call(
+            await self._access.validate_call(
                 caller, ContextHostOperation.REOPEN, {"context_id": context_id}
             )
             directory = self._directory()
             if directory.tombstone(context_id) is not None:
                 raise ContextDeletedError(context_id)
-            if _layer(
+            personal_workspace = _layer(
                 directory, caller.context_id
-            ) is not AgentRole.PERSONAL or not _is_workspace(directory, context_id):
+            ) is AgentRole.PERSONAL and _is_workspace(directory, context_id)
+            if not personal_workspace and context_id not in (
+                directory.descendant_context_ids(caller.context_id)
+            ):
                 raise ContextAccessDenied(
-                    "Agent reopen requires a workspace of the Personal Agent"
+                    "Agent reopen requires a Context below the caller's own "
+                    "or a workspace of the Personal Agent"
                 )
             observed, _ = await self._access.lifecycle_target(
                 caller, context_id, context_id
@@ -174,7 +180,7 @@ class ContextAgentLifecycle:
                 ports,
                 source=EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT,
-                    endpoint_id=source.run(caller.run_id).responsible_endpoint_id,
+                    endpoint_id=context_endpoint_id(caller.context_id),
                 ),
                 clock=self._clock,
             ).restore_held(directory, context_id, observed.record.revision, command_id)
@@ -195,7 +201,7 @@ class _AgentRestorePorts:
         self._workspace_id = workspace_id
         self._preparation = preparation
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    async def now(self, context_id: ContextId) -> ContextNow:
         state, _ = await self._access.lifecycle_target(
             self._caller, self._workspace_id, context_id, preparation=self._preparation
         )
@@ -212,7 +218,7 @@ class _AgentRestorePorts:
             preparation=self._preparation,
         )
 
-    async def lineage(self, state: ContextState) -> ContextLineage:
+    async def lineage(self, state: ContextNow) -> ContextLineage:
         _, lineage = await self._access.lifecycle_target(
             self._caller,
             self._workspace_id,

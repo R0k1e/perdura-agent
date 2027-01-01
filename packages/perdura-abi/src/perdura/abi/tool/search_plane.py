@@ -8,9 +8,14 @@ from enum import StrEnum
 class SearchPlane(StrEnum):
     """One plane `context.search` matches its query against."""
 
+    MESSAGES = "messages"
     CODE = "code"
-    MAILBOX = "mailbox"
-    OBSERVATION = "observation"
+    RESULTS = "results"
+
+    @classmethod
+    def _missing_(cls, value: object) -> SearchPlane | None:
+        # Names earlier builds documented.
+        return {"mailbox": cls.MESSAGES, "observation": cls.RESULTS}.get(str(value))
 
 
 # An observation excerpt spans this many characters on each side of a match,

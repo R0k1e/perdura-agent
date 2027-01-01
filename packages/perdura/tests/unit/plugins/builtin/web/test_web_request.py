@@ -21,8 +21,9 @@ import httpx
 import pytest
 import requests
 from helpers.json_narrowing import as_dict, as_list
+from helpers.result_gist import result_gist
 from helpers.streaming_origin import StreamingOrigin
-from helpers.web_request_execution import web_request_execution
+from helpers.web_calls import web_request_execution
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
@@ -59,10 +60,10 @@ from perdura.abi.tool.gist import HEAD_CHARS, PREVIEW_KEYS
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.execution.public_value_projection import project_runtime_leaf
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.web.driver import WebRequestHandle, WebRequestTool
 from perdura.plugins.builtin.web.http_request import (
     INLINE_BODY_BYTES,
@@ -85,18 +86,9 @@ REFERENCE = OpaqueSecretRef(name=TOKEN_NAME)
 _NETWORK_CONTEXT = ContextId("web-network-context")
 
 
-def _network_off(boundary) -> None:
-    run = boundary.state.runs[-1]
-    configuration = run.configuration.model_copy(
-        update={
-            "settings": run.configuration.settings.model_copy(
-                update={"network": False, "approval": ApprovalPolicy.NEVER}
-            )
-        }
-    )
-    boundary.state = boundary.state.with_execution(
-        run.model_copy(update={"configuration": configuration})
-    )
+def _network_off(context) -> None:
+    context.network = False
+    context.approval = ApprovalPolicy.NEVER
 
 
 class _NetworkLineage:
@@ -108,7 +100,7 @@ class _NetworkLineage:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Web network",
-                    goal="",
+                    instructions="",
                 ),
             ),
             network=network,
@@ -439,7 +431,10 @@ async def test_an_origin_slower_than_the_bound_times_out(
         await _call(
             _Origin(slow), tmp_path, "GET", "https://example.com/slow", timeout=timeout
         )
-    assert timed_out.value.error.category is SyscallErrorCategory.TIMEOUT
+    error = timed_out.value.error
+    assert error.category is SyscallErrorCategory.TIMEOUT
+    assert error.code == "web_request_timed_out"
+    assert "0.02 to wait for data" in error.agent_sentence
 
 
 @pytest.mark.asyncio
@@ -736,7 +731,7 @@ async def test_a_body_at_the_inline_limit_stays_in_the_value(tmp_path: Path) -> 
 
 def _row(snapshot: dict[str, object]) -> dict[str, object]:
     return as_dict(
-        WebRequestHandle.result_gist(WebRequestHandle.result_value(snapshot)),
+        result_gist(WebRequestHandle, WebRequestHandle.result_value(snapshot)),
         description="web.request row",
     )
 
@@ -1125,7 +1120,7 @@ async def test_every_redirect_hop_is_authorised_again(tmp_path: Path) -> None:
                 )
                 for port in ports
             )
-            peer.grant(*requirements)
+            await peer.grant(*requirements)
             if denied_port is not None:
                 denied = network_endpoint_requirement(
                     NetworkDestinationRequirement(host="0.0.0.0", port=denied_port),
@@ -1133,7 +1128,7 @@ async def test_every_redirect_hop_is_authorised_again(tmp_path: Path) -> None:
                     namespace=NetworkNamespace.TASK,
                     level=PermissionLevel.READ_WRITE,
                 )
-                peer.grant(denied, level=PermissionLevel.NONE)
+                await peer.grant(denied, level=PermissionLevel.NONE)
             return as_dict(await peer.result(), description="web.request snapshot")
 
     with StreamingOrigin() as entry, StreamingOrigin() as elsewhere:
@@ -1145,7 +1140,7 @@ async def test_every_redirect_hop_is_authorised_again(tmp_path: Path) -> None:
         async with web_request_execution(
             tmp_path, {"method": "GET", "url": redirecting}
         ) as peer:
-            _network_off(peer.boundary)
+            _network_off(peer.context)
             with pytest.raises(PermissionDeniedError):
                 await peer.result()
 
@@ -1328,11 +1323,11 @@ async def test_redirect_uses_the_network_switch_and_preserves_raw_header_rules(
             level=PermissionLevel.READ if download else PermissionLevel.READ_WRITE,
         )
         if policy == "none":
-            peer.grant(endpoint, level=PermissionLevel.NONE)
+            await peer.grant(endpoint, level=PermissionLevel.NONE)
         elif policy == "granted":
-            peer.grant(endpoint)
+            await peer.grant(endpoint)
         elif policy == "network-off":
-            _network_off(peer.boundary)
+            _network_off(peer.context)
         if policy == "network-off":
             with pytest.raises(PermissionDeniedError):
                 await peer.result()
@@ -1380,7 +1375,7 @@ async def test_download_follows_a_cross_origin_redirect_without_opaque_credentia
         secrets={TOKEN_NAME: STORED_TOKEN},
         download=True,
     ) as peer:
-        peer.grant(
+        await peer.grant(
             network_endpoint_requirement(
                 http_destination(target),
                 instance_id=LOCAL_INSTANCE_ID,
@@ -1406,7 +1401,7 @@ async def _driver_refusal_before_values(tmp_path, monkeypatch, *, network_refuse
         secrets={TOKEN_NAME: STORED_TOKEN},
     ) as peer:
         reads = []
-        backend = peer.boundary.template.secret_backend
+        backend = peer.context.backend
         real_resolve = backend.resolve
 
         def read(binding, revision):
@@ -1420,14 +1415,14 @@ async def _driver_refusal_before_values(tmp_path, monkeypatch, *, network_refuse
                 for requirement in peer.prepared.requirements
                 if isinstance(requirement.object, NetworkEndpointPermissionObject)
             )
-            _network_off(peer.boundary)
+            _network_off(peer.context)
             with pytest.raises(PermissionDeniedError) as denied:
                 await peer.start()
             assert selected in denied.value.requirements
             assert reads == []
             assert origin.requests == []
             return
-        peer.grant(*peer.secret_requirements, level=PermissionLevel.NONE)
+        await peer.grant(*peer.secret_requirements, level=PermissionLevel.NONE)
         await peer.result()
         assert origin.requests
         assert reads

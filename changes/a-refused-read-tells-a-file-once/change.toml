@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-refused-read-tells-a-file-once"
+
+[change.source]
+kind = "agent_direction"
+summary = "On Linux a watched file that was created or deleted is told twice when its folder may not be read at the moment the notification arrives. The census keeps its earlier reading of the folder, the notification alone tells the file, and the next census finds the same change against that earlier reading."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 after a Linux run told two files twice: find which path tells them the second time and repair it. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A file that changes while its folder cannot be read is told once, by the census that can read the folder again."
+acceptance = ["With any one read of the policy failed or refused, each file is told once where the notifications name the files and where they do not."]
+
+[change.contract.autonomy]
+allowed = ["Let the test name the files on macOS as inotify does on Linux"]
+requires_confirmation = ["Dropping a notification of a folder that was read"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Leave a named notification to the next census when this one kept an earlier reading of the folder, and force it on macOS with a watcher that names files."

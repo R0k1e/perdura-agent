@@ -1,12 +1,12 @@
-"""Current Context state, kept receipt facts and File roots for operator search."""
+"""The rows of each Context and its File roots, for operator search."""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
 from perdura.app.application_boundary import BoundaryCallContext, BoundaryError
-from perdura.app.file_use_cases import ContextFileSearch, FileApplicationService
-from perdura.app.receipt_work_history import ReceiptWorkHistory
-from perdura.kernel.context.state import ContextState
+from perdura.app.file_use_cases import ContextFileSearch, FileUseCases
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.primitive.identities import ContextId
 from returns.result import Result
@@ -14,17 +14,20 @@ from returns.result import Result
 
 class OperatorSearchContextReads(Protocol):
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory: ...
-    async def current(
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT: ...
+    async def stored_title(
         self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
-    async def read_receipt_work(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptWorkHistory | None: ...
+    ) -> str | None: ...
 
 
 class DashboardSearchSources:
     def __init__(
-        self, reads: OperatorSearchContextReads, *, files: FileApplicationService
+        self, reads: OperatorSearchContextReads, *, files: FileUseCases
     ) -> None:
         self._reads = reads
         self._files = files
@@ -32,15 +35,18 @@ class DashboardSearchSources:
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
         return await self._reads.directory(call)
 
-    async def current(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState:
-        return await self._reads.current(call, context_id)
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
+        return await self._reads.read(call, context_id, question)
 
-    async def read_receipt_work(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptWorkHistory | None:
-        return await self._reads.read_receipt_work(call, state)
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        return await self._reads.stored_title(call, context_id)
 
     async def files(
         self,

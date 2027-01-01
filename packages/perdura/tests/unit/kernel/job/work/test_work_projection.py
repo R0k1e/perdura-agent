@@ -1,15 +1,14 @@
 """The Handle reads the latest version of its own WorkItem."""
 
-from perdura.kernel.context.work.projection import project_work_item_handle_data
-from perdura.kernel.context.work.records import (
-    WorkItemRecord,
-    WorkResultHead,
-    WorkState,
-)
+from pathlib import Path
+
+from helpers.context_store import open_context_store
+from perdura.kernel.context.work.projection import work_item_handle_data
+from perdura.kernel.context.work.records import WorkItemRecord, WorkResultHead
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, WorkItemId
 
 
-def test_handle_result_is_latest_per_item() -> None:
+async def test_handle_result_is_latest_per_item(tmp_path: Path) -> None:
     item = WorkItemRecord(
         work_item_id=WorkItemId("report"),
         context_id=ContextId("context"),
@@ -36,14 +35,13 @@ def test_handle_result_is_latest_per_item() -> None:
     other = WorkItemRecord(
         work_item_id=WorkItemId("other"), context_id=item.context_id, goal="Other"
     )
-    state = WorkState(items=(item, other))
-    result = project_work_item_handle_data(
-        state, item.work_item_id, user_timezone=None, ref_locations={}
-    )["result"]
-    assert result == {"version": 2, "title": "Final", "files": ["report.md"], "at": 2.0}
-    assert (
-        project_work_item_handle_data(
-            state, other.work_item_id, user_timezone=None, ref_locations={}
-        )["result"]
-        is None
+    store = await open_context_store(tmp_path / "domain.db")
+    await store.step(lambda tx: (tx.put(item), tx.put(other)))
+    result, none = await store.read(
+        lambda rows: tuple(
+            work_item_handle_data(rows, held)["result"] for held in (item, other)
+        )
     )
+    await store.log.close()
+    assert result == {"version": 2, "title": "Final", "files": ["report.md"], "at": 2.0}
+    assert none is None

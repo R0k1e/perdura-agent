@@ -79,7 +79,8 @@ def module_temp_root(
     scratch_tree_deleter: BackgroundTreeDeleter,
 ) -> Iterator[Path]:
     """Own one disposable scratch root for a module's shared observations."""
-    root = Path(tmp_path_factory.mktemp("module-temp"))
+    name = scratch_tree_deleter.unused_name("module-temp")
+    root = Path(tmp_path_factory.mktemp(name, numbered=False))
     try:
         yield root
     finally:

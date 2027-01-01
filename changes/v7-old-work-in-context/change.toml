@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-old-work-in-context"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member carries the work of old Steps into the native path, so that the Step executor can be deleted."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "0661fb78bb00cf2d2cf6bb0342b1ece68ef393a6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The first native inference of an Agent with old Steps knows its recent work: the code, results and failures since its last Maintenance, and an earlier compressed summary with its source, in time order."
+acceptance = ["After an upgrade the model is asked about work done just before it, and the request it receives contains that work."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Run that an old Host left executing, pausing or cancelling settles without the Step executor, and a new inference answers its input without running the interrupted code again."
+acceptance = ["Each stop state written by main ends as the plan's table states, effects that had started are recorded as unknown, and no effect happens twice."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A settings change stores only what changed, not another copy of the whole run configuration."
+acceptance = ["The number and size of stored configuration bodies are measured first on a store with many settings changes, and old bodies stay readable."]
+
+[change.contract.autonomy]
+allowed = ["Extend the context seed, Run settlement and configuration storage owners"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Open stores written by main in each stop state and read the first native request, then extend the owners."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Measure where repeated configuration bodies come from before changing their storage."

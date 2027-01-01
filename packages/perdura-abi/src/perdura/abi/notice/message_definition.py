@@ -48,6 +48,10 @@ class MessageDefinition(BaseModel):
     `migration_chain` is `None` for the ordinary case, where `schema_version`
     is the only version any build has ever written and `decode_payload`
     validates raw bytes against `payload` directly.
+
+    The runtime does not call `reducer`: a Command writes its rows and records
+    the Message beside them. The field stays part of the contract, so a package
+    that names one installs and its stored declaration reads the same.
     """
 
     model_config = ConfigDict(
@@ -102,17 +106,26 @@ class MessageDefinition(BaseModel):
             )
         return self.payload.json_schema()
 
-    def payload_field_names(self) -> frozenset[str]:
-        if isinstance(self.payload, type):
-            if not issubclass(self.payload, BaseModel):
-                raise ValueError("MessageDefinition.payload must be a model type")
-            return frozenset(self.payload.model_fields)
-        properties = self.payload.json_schema().get("properties", {})
-        if not isinstance(properties, dict):
+    def current_json(
+        self,
+        raw_payload: object,
+        *,
+        from_version: SchemaVersion,
+    ) -> object:
+        """Return one stored JSON payload in the current stored shape."""
+
+        if from_version == self.schema_version:
+            return raw_payload
+        if self.migration_chain is None:
             raise ValueError(
-                "Stored Message payload schema must have object properties"
+                f"MessageDefinition[{self.name}].current_json: no migration_chain "
+                "to bridge a version other than the current one; "
+                f"from_version={from_version!r} schema_version={self.schema_version!r}"
             )
-        return frozenset(properties)
+        return self.migration_chain.migrate_from(
+            _JSON_OBJECT_ADAPTER.validate_python(raw_payload),
+            from_version=from_version,
+        ).payload
 
     def decode_payload(
         self,
@@ -120,20 +133,9 @@ class MessageDefinition(BaseModel):
         *,
         from_version: SchemaVersion,
     ) -> BaseModel:
-        if from_version == self.schema_version:
-            return self.payload_model().model_validate(raw_payload)
-        if self.migration_chain is None:
-            raise ValueError(
-                f"MessageDefinition[{self.name}].decode_payload: no migration_chain "
-                "to bridge a version other than the current one; "
-                f"from_version={from_version!r} schema_version={self.schema_version!r}"
-            )
-        json_payload = _JSON_OBJECT_ADAPTER.validate_python(raw_payload)
-        migrated = self.migration_chain.migrate_from(
-            json_payload,
-            from_version=from_version,
+        return self.payload_model().model_validate(
+            self.current_json(raw_payload, from_version=from_version)
         )
-        return self.payload_model().model_validate(migrated.payload)
 
 
 __all__ = [

@@ -7,8 +7,16 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+from anyio import to_thread
+from loguru import logger
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.workdir import RUNTIME_MEDIA_INPUTS_DIRECTORY
+from perdura.abi.execution.handle_work import handle_token
+from perdura.abi.execution.workdir import (
+    PRIVATE_DOWNLOADS_ROOT_RELATIVE,
+    RUNTIME_MEDIA_INPUTS_DIRECTORY,
+    runtime_environment_root,
+    staged_download_name,
+)
 from perdura.abi.plugin.manifest import plugin_name
 from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
@@ -18,7 +26,7 @@ from perdura.infra.persistence.instance.store_layout import (
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.termination import core_dump_path
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 
 if TYPE_CHECKING:
     from perdura.kernel.instance.context_provisioning import ContextDirectory
@@ -57,6 +65,30 @@ def context_shared_root(instance_root: Path, context_id: ContextId) -> Path:
     return context_store_root(instance_root, context_id) / "shared"
 
 
+async def discard_staged_download(
+    instance_root: Path, context_id: ContextId, operation_id: OperationId
+) -> None:
+    """Remove what a stopped Host left of a file this call was writing."""
+
+    downloads = context_shared_root(instance_root, context_id) / (
+        PRIVATE_DOWNLOADS_ROOT_RELATIVE
+    )
+    left = staged_download_name("*", handle_token(operation_id))
+
+    def discard() -> None:
+        for file in downloads.glob(left):
+            file.unlink(missing_ok=True)
+
+    try:
+        await to_thread.run_sync(discard)
+    except OSError as error:
+        logger.warning(
+            "[context] a half written download stays; operation_id={} error={}",
+            operation_id,
+            error,
+        )
+
+
 def context_app_data_dir(instance_root: Path, context_id: ContextId, name: str) -> Path:
     """Resolve an admitted app name under the using Context's Agent directory."""
     path = (
@@ -67,14 +99,6 @@ def context_app_data_dir(instance_root: Path, context_id: ContextId, name: str) 
     if path.resolve() != path:
         raise ValueError("App data directory must stay at its Context-owned path")
     return path
-
-
-def context_runtime_state_root(instance_root: Path, context_id: ContextId) -> Path:
-    """Runtime bookkeeping of the Context, outside every Agent-visible directory.
-
-    Plugin artifact materialization markers live here, never below `me.agentdir`.
-    """
-    return context_store_root(instance_root, context_id) / "runtime-state"
 
 
 def context_memory_root(instance_root: Path, context_id: ContextId) -> Path:
@@ -213,40 +237,6 @@ class ContextDirectories:
         )
 
 
-def folded_stdout_relative(step_seq: int) -> PurePosixPath:
-    """The path beneath `me.agentdir` holding one Step's folded stdout."""
-    return PurePosixPath("stdout") / f"{int(step_seq)}.txt"
-
-
-def folded_stdout_path(agentdir: Path, step_seq: int) -> Path:
-    return agentdir / folded_stdout_relative(step_seq)
-
-
-def step_output_root(runtime_artifacts_root: Path) -> Path:
-    """Private transport spool under the Context's runtime artifacts root."""
-    return runtime_artifacts_root / "step-output"
-
-
-def writable_artifact_roots(
-    runtime_artifacts_root: Path,
-    media_inputs_root: Path,
-    *,
-    is_symlink: Callable[[Path], bool],
-) -> tuple[Path, ...]:
-    """Runtime output staging and media inputs that the sandbox itself produces."""
-    roots = (
-        step_output_root(runtime_artifacts_root),
-        media_inputs_root,
-    )
-    for root in roots:
-        if is_symlink(root):
-            raise ValueError(
-                "Sandbox writable artifact root cannot be a symbolic link; "
-                f"path={str(root)!r}"
-            )
-    return roots
-
-
 def core_dump_root(runtime_artifacts_root: Path, runtime_identity: str) -> Path:
     """The current residency's trusted diagnostic writer directory."""
     root = core_dump_path(runtime_artifacts_root, runtime_identity).parent
@@ -314,13 +304,8 @@ def context_protected_storage_files(instance_root: Path) -> tuple[Path, ...]:
     return files
 
 
-BOOT_STATE_FILENAME = "sandbox-boot.json"
 BOOT_PROFILE_FILENAME = "sandbox-profile.txt"
 BOOT_PATCH_CONFIG_FILENAME = "patch-config.json"
-
-
-def runtime_environment_root(runtime_root: Path) -> Path:
-    return runtime_root / ".venv"
 
 
 def runtime_environment_uv_cache(runtime_root: Path) -> Path:
@@ -345,13 +330,6 @@ def sandbox_boot_root(runtime_artifacts_root: Path, runtime_identity: str) -> Pa
     ):
         raise ValueError("Sandbox runtime identity must be one path segment")
     return runtime_boot_root(runtime_artifacts_root) / runtime_identity
-
-
-def sandbox_boot_path(runtime_artifacts_root: Path, runtime_identity: str) -> Path:
-    return (
-        sandbox_boot_root(runtime_artifacts_root, runtime_identity)
-        / BOOT_STATE_FILENAME
-    )
 
 
 def sandbox_profile_path(runtime_artifacts_root: Path, runtime_identity: str) -> Path:

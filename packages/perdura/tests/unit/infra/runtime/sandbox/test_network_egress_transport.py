@@ -20,11 +20,12 @@ import httpx
 import pytest
 from helpers.scripted_mail_servers import create_tls_material
 from helpers.streaming_origin import EchoOrigin, StreamingOrigin, block_payload
-from helpers.web_request_execution import web_request_execution
+from helpers.web_calls import web_request_execution
 from perdura.abi.execution.network import (
     DEFAULT_NETWORK_STREAM_POLICY,
     NetworkDestinationRequirement,
     NetworkHttpRequestHead,
+    NetworkStreamPolicy,
     TaskEgressUpstreamProxy,
     TaskSessionControlledEgressRoute,
     TaskSessionNetworkRoutes,
@@ -98,7 +99,7 @@ class _CurrentLineage:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Bridge",
-                    goal="",
+                    instructions="",
                     declarations=ContextDeclarations(
                         permissions=PermissionConfiguration(
                             rules=tuple(
@@ -164,12 +165,14 @@ def _authority(
     network: bool = True,
     approval: ApprovalPolicy = ApprovalPolicy.ON_REQUEST,
     isolation_released: bool = False,
+    policy: NetworkStreamPolicy = DEFAULT_NETWORK_STREAM_POLICY,
 ) -> TaskEgressAuthority:
     return TaskEgressAuthority(
         admission=_Admission(grants, network=network, approval=approval),
         instance_id=_INSTANCE,
         upstream_proxy=upstream_proxy,
         isolation_released=isolation_released,
+        policy=policy,
     )
 
 
@@ -1189,35 +1192,36 @@ async def test_no_proxy_destinations_never_open_the_proxy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     original = socket.getaddrinfo
+    origin = EchoOrigin()
 
     def resolve(host, port, *args, **kwargs):
         if host in ("direct.internal.invalid", b"direct.internal.invalid"):
-            return original("203.0.113.1", port, *args, **kwargs)
+            return original(origin.host, port, *args, **kwargs)
         return original(host, port, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
-    async with _connect_proxy(1) as (proxy_port, requests):
-        destination = NetworkDestinationRequirement(
-            host="direct.internal.invalid", port=9
-        )
-        proxy = TaskEgressUpstreamProxy(
-            endpoint=f"http://127.0.0.1:{proxy_port}", no_proxy=(".internal.invalid",)
-        )
-        bridge = await _bridge(
-            tmp_path,
-            _authority(
-                grants=_grants(destination.host, 9),
-                upstream_proxy=proxy,
-            ),
-        )
-        try:
-            # The direct connection to an unrouted address fails or times out;
-            # what matters is that the proxy was never asked.
-            with pytest.raises(OSError):
-                async with bridge.client.open_tcp(destination):
-                    pass  # pragma: no cover
-        finally:
-            await bridge.server.close()
+    with origin:
+        async with _connect_proxy(origin.port) as (proxy_port, requests):
+            destination = NetworkDestinationRequirement(
+                host="direct.internal.invalid", port=origin.port
+            )
+            proxy = TaskEgressUpstreamProxy(
+                endpoint=f"http://127.0.0.1:{proxy_port}",
+                no_proxy=(".internal.invalid",),
+            )
+            bridge = await _bridge(
+                tmp_path,
+                _authority(
+                    grants=_grants(destination.host, origin.port),
+                    upstream_proxy=proxy,
+                ),
+            )
+            try:
+                async with bridge.client.open_tcp(destination) as stream:
+                    await stream.send(b"hello")
+                    assert await stream.receive() == b"hello"
+            finally:
+                await bridge.server.close()
     assert requests == []
 
 

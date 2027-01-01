@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
+from helpers.context_view import ContextView
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     wait_for_context_state,
@@ -13,40 +14,44 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import (
     allow_instance_leavings,
     create_agent_context,
-    patch_context_permission_rules,
 )
-from perdura.abi.plugin.permission import (
-    ObjectPermissionRuleDraft,
-    PermissionLevel,
-    PermissionRuleLifetime,
-    PermissionRulesDraft,
-    PluginBindingPermissionObject,
-)
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from returns.result import Success
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.anyio
 
 _PARK = (execute_python_turn("Park for plugin disablement.", PARK_PROGRAM),)
-CORE = ("primitives", "tool-context", "tool-file", "plugin")
+CORE = (
+    "primitives",
+    "tool-context",
+    "tool-events",
+    "tool-file",
+    "tool-work",
+    "plugin",
+)
 
 
 async def _open_parked_context(host: LaneHost, key: str) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Open a Context for plugin disablement.",
+            instructions="Open a Context for plugin disablement.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),
@@ -87,6 +92,15 @@ async def _binding(
         f"/ui-api/v1/contexts/{context_id}/plugins/{name}/binding",
         json=body,
         headers=headers(f"{key}-request", key),
+    )
+
+
+def _inferences_settled(state: ContextView, count: int) -> bool:
+    facts = state.inference_facts
+    return (
+        len(facts) == count
+        and all(fact.phase in SETTLED_PHASES for fact in facts)
+        and state.active_inference is None
     )
 
 
@@ -161,46 +175,32 @@ async def test_a_plugin_others_depend_on_is_disabled_after_its_dependents(
             )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed script attempts only denied core-plugin toggles and makes no process or package changes.",
+)
 async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = execute_python_turn(
         "Try to disable every core plugin.",
         "refused = []\n"
-        'for name in ["primitives", "tool-context", "tool-file", "plugin"]:\n'
+        f"for name in {list(CORE)!r}:\n"
         "    try:\n"
         "        await workspace.plugins.disable(name)\n"
         "    except OperationFailed:\n"
         "        refused.append(name)\n"
-        "assert len(refused) == 4\n"
-        "return {}",
+        f"assert len(refused) == {len(CORE)}\n" + return_expression("{}"),
     )
-    second = execute_python_turn("Continue after the refusals.", "return {}")
+    second = execute_python_turn(
+        "Continue after the refusals.", return_expression("{}")
+    )
     async with scripted_inference(
         tmp_path / "instance", monkeypatch, (first, second)
     ) as inference:
         async with open_lane_host(tmp_path / "instance") as host:
 
             async def configure(created) -> None:
-                await patch_context_permission_rules(
-                    host.http,
-                    created.context_id,
-                    PermissionRulesDraft(
-                        rules=tuple(
-                            ObjectPermissionRuleDraft(
-                                object=PluginBindingPermissionObject(
-                                    instance_id=LOCAL_INSTANCE_ID,
-                                    context_id=ContextId(created.context_id),
-                                    package_name=name,
-                                ),
-                                level=PermissionLevel.READ_WRITE,
-                                lifetime=PermissionRuleLifetime.CONTINUING,
-                            )
-                            for name in CORE
-                        )
-                    ),
-                    idempotency_key="core-plugin-authority",
-                )
                 await allow_instance_leavings(
                     host.http,
                     tuple(("plugin-change", name) for name in CORE),
@@ -218,9 +218,8 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and all(run.phase.value == "succeeded" for run in state.runs),
-                what="the first run succeeding",
+                predicate=lambda state: _inferences_settled(state, 1),
+                what="the first inference succeeding",
             )
             posted = await host.http.post(
                 f"/api/v1/contexts/{context_id}/channels/"
@@ -232,11 +231,10 @@ async def test_the_agent_cannot_disable_a_core_plugin_and_keeps_working(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: len(state.runs) == 2
-                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
-                what="the follow-up run settling",
+                predicate=lambda state: _inferences_settled(state, 2),
+                what="the follow-up inference settling",
             )
-            runs = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+            runs = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
             assert [row["phase"] for row in runs.json()["items"]] == [
                 "succeeded",
                 "succeeded",

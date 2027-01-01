@@ -21,7 +21,6 @@ from perdura.contracts.dashboard.backend import (
 from perdura.contracts.dashboard.setup import ProviderTestRequest, ProviderTestResponse
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.transport.remote_access.login import RemoteLoginState
-from perdura.sdk import ContextCompletionReport, UsageMetrics
 
 
 @pytest.fixture
@@ -31,35 +30,16 @@ def owner_token_file(tmp_path: Path) -> Path:
     return authority.path
 
 
-def _run_result() -> ContextCompletionReport:
-    return ContextCompletionReport(
-        context_id="context-cli",
-        output={"answer": 4},
-        status="returned",
-        execution_status="idle",
-        active_duration_ms=2.5,
-        retry_count=0,
-        own_step_count=1,
-        step_count=1,
-        duration_ms=2.5,
-        usage=UsageMetrics(input_tokens=2, output_tokens=1, total_tokens=3),
-    )
+def _messages() -> dict[str, object]:
+    return {"messages": [], "has_more": False, "stream_cursor": "message-cursor"}
 
 
 class _RunHttpFixture:
-    def __init__(
-        self,
-        *,
-        completion_status: int = 200,
-        completion_body: bytes | None = None,
-        early_completions: tuple[tuple[int, bytes], ...] = (),
-    ) -> None:
+    """A Host whose Context completes, once a first wait reached its limit."""
+
+    def __init__(self, *, refuse: bool = False) -> None:
         self.request_body = b""
-        self.completion_reads = 0
-        self._completion_status = completion_status
-        self._completion_body = completion_body
-        # Answers the first completion reads receive, before the steady one.
-        self._early_completions = early_completions
+        self.waits: list[str] = []
         outer = self
 
         class _Handler(BaseHTTPRequestHandler):
@@ -80,18 +60,28 @@ class _RunHttpFixture:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:
-                read = outer.completion_reads
-                outer.completion_reads += 1
-                status, body = (
-                    outer._early_completions[read]
-                    if read < len(outer._early_completions)
-                    else (
-                        outer._completion_status,
-                        outer._completion_body
-                        if outer._completion_body is not None
-                        else _run_result().model_dump_json().encode("utf-8"),
-                    )
-                )
+                status, answer = 200, _messages()
+                if self.path.startswith("/api/v1/contexts/context-cli/completion?"):
+                    outer.waits.append(self.path)
+                    if len(outer.waits) == 1:
+                        status = 400 if refuse else 504
+                        answer = {
+                            "detail": {
+                                "code": "refused" if refuse else "timeout",
+                                "message": "The wait reached its limit.",
+                                "request_id": self.headers["X-Request-ID"],
+                                "detail": None,
+                            }
+                        }
+                    else:
+                        answer = {
+                            "context_id": "context-cli",
+                            "stop": "completed",
+                            "error": None,
+                            "question": None,
+                            "remaining": [],
+                        }
+                body = json.dumps(answer).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -209,9 +199,14 @@ def test_provider_test_cli_submits_the_complete_model_entry(
             )
 
     smoke_tester = CapturingSmokeTester()
+
+    async def no_default_test() -> ProviderTestResponse:
+        raise AssertionError("a named model is tested, not the default")
+
     dependencies = CliProviderDependencies(
         configuration=ProviderListResult(providers=(), default_model_id="", models=()),
         smoke_tester=smoke_tester,
+        test_default_model=no_default_test,
     )
 
     exit_code = run_provider_test(
@@ -245,19 +240,46 @@ def test_provider_test_cli_submits_the_complete_model_entry(
     }
 
 
-def test_connected_run_emits_result_and_accepts_composed_json_flags(
-    tmp_path: Path,
+def test_connected_run_reports_how_to_read_and_wait_after_creation(
+    capsys: pytest.CaptureFixture[str], owner_token_file: Path
+) -> None:
+    with _RunHttpFixture(refuse=True) as server:
+        origin = f"http://127.0.0.1:{server.port}"
+        status = cli_entrypoint.main(
+            [
+                "run",
+                "test",
+                "--model",
+                "fixture-model",
+                "--mcp-servers",
+                "[]",
+                "--connect",
+                origin,
+                "--api-token-file",
+                str(owner_token_file),
+            ]
+        )
+    assert status == 2
+    error = json.loads(capsys.readouterr().err.splitlines()[-1])
+    assert error["context_id"] == "context-cli"
+    for name, wait in (("read", False), ("wait", True)):
+        assert error[name] == {
+            "context_id": "context-cli",
+            "path": "/api/v1/contexts/context-cli/completion",
+            "connect": origin,
+            "wait_for_result": wait,
+        }
+
+
+def test_connected_run_waits_for_the_result_and_accepts_composed_json_flags(
     capsys: pytest.CaptureFixture[str],
     owner_token_file: Path,
 ) -> None:
-    args_file = tmp_path / "args.json"
-    args_file.write_text('{"value": 4}', encoding="utf-8")
-
     with _RunHttpFixture() as server:
         exit_code = cli_entrypoint.main(
             [
                 "run",
-                "calculate",
+                "ship the CLI contract",
                 "--connect",
                 f"http://127.0.0.1:{server.port}",
                 "--api-token-file",
@@ -266,12 +288,8 @@ def test_connected_run_emits_result_and_accepts_composed_json_flags(
                 "fixture-model",
                 "--name",
                 "cli-contract",
-                "--goal",
-                "ship the CLI contract",
                 "--user-timezone",
                 "Asia/Singapore",
-                "--args",
-                f"@{args_file}",
                 "--sandbox",
                 "read-only",
                 "--initial-messages",
@@ -282,19 +300,44 @@ def test_connected_run_emits_result_and_accepts_composed_json_flags(
         )
 
     assert exit_code == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "returned"
-    assert result["output"] == {"answer": 4}
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    expected = {
+        "context_id": "context-cli",
+        "code_run_count": 0,
+        "changed_files": [],
+        "outcome": "completed",
+        "answer": None,
+        "error": None,
+        "question": None,
+        "remaining": [],
+    }
+    assert report == {
+        **expected,
+        "summary": None,
+        "missing_delegates": [],
+        "own_usage": None,
+        "usage": None,
+        "model_calls": 0,
+        "own_code_run_count": 0,
+        "duration_ms": None,
+        "active_duration_ms": 0.0,
+        "retry_count": 0,
+    }
+    # The Host ended the first wait at its own limit; the run said so and waited on.
+    assert len(server.waits) == 2
+    (waiting,) = (json.loads(line) for line in captured.err.splitlines())
+    assert waiting["context_id"] == "context-cli"
+    assert waiting["waiting"] is True
     submitted = json.loads(server.request_body)
-    assert submitted["goal"] == "ship the CLI contract"
-    assert submitted["args"] == {"value": 4}
+    assert submitted["instructions"] == "ship the CLI contract"
     assert submitted["spec"] == {
         "name": "cli-contract",
+        "layer": "workspace",
         "user_timezone": "Asia/Singapore",
         "sandbox": "read-only",
         "approval": None,
         "folder": None,
-        "layer": "workspace",
         "model_id": "fixture-model",
         "interaction_mode": "interactive",
         "initial_channel_history": [],
@@ -304,88 +347,6 @@ def test_connected_run_emits_result_and_accepts_composed_json_flags(
         "mcp_eager_activation": True,
         "skill_eager_activation": [],
     }
-
-
-def _problem_body(code: str, message: str) -> bytes:
-    return json.dumps(
-        {
-            "detail": {
-                "code": code,
-                "message": message,
-                "detail": None,
-                "request_id": f"request-cli-{code}",
-            }
-        }
-    ).encode("utf-8")
-
-
-def _connected_run(origin: str, owner_token_file: Path) -> int:
-    return cli_entrypoint.main(
-        [
-            "run",
-            "calculate",
-            "--connect",
-            origin,
-            "--api-token-file",
-            str(owner_token_file),
-            "--model",
-            "fixture-model",
-            "--mcp-servers",
-            "[]",
-        ]
-    )
-
-
-def test_connected_run_keeps_waiting_past_the_host_wait_deadline(
-    capsys: pytest.CaptureFixture[str],
-    owner_token_file: Path,
-) -> None:
-    """A job still working when the Host's wait deadline passes is waited for."""
-
-    deadline_passed = (
-        504,
-        _problem_body(
-            "timeout",
-            "Context work has not reached an observable stop within the wait deadline",
-        ),
-    )
-    with _RunHttpFixture(early_completions=(deadline_passed,) * 3) as server:
-        exit_code = _connected_run(f"http://127.0.0.1:{server.port}", owner_token_file)
-        reads = server.completion_reads
-
-    assert exit_code == 0
-    assert reads == 4
-    result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "returned"
-    assert result["output"] == {"answer": 4}
-
-
-def test_connected_run_failure_names_the_created_context(
-    capsys: pytest.CaptureFixture[str],
-    owner_token_file: Path,
-) -> None:
-    unavailable = _problem_body("unavailable", "The Host is stopping")
-
-    with _RunHttpFixture(completion_status=503, completion_body=unavailable) as server:
-        origin = f"http://127.0.0.1:{server.port}"
-        exit_code = _connected_run(origin, owner_token_file)
-
-    assert exit_code == 2
-    stderr_lines = [
-        line for line in capsys.readouterr().err.splitlines() if line.startswith("{")
-    ]
-    failure = json.loads(stderr_lines[-1])
-    completion_path = "/api/v1/contexts/context-cli/completion"
-    assert failure["context_id"] == "context-cli"
-    assert failure["code"] == "unavailable"
-    assert failure["wait"]["context_id"] == "context-cli"
-    assert failure["wait"]["path"] == completion_path
-    assert failure["wait"]["wait_for_result"] is True
-    assert failure["wait"]["connect"] == origin
-    assert failure["read"]["context_id"] == "context-cli"
-    assert failure["read"]["path"] == completion_path
-    assert failure["read"]["wait_for_result"] is False
-    assert failure["read"]["connect"] == origin
 
 
 @pytest.mark.parametrize(
@@ -553,7 +514,7 @@ def test_retired_domain_widening_flags_have_no_http_effect(
     capsys.readouterr()
     assert exit_code == 2
     assert server.request_body == b""
-    assert server.completion_reads == 0
+    assert server.waits == []
 
 
 def test_the_retired_all_http_flag_is_rejected(
@@ -672,7 +633,7 @@ class _WorkspaceHttpFixture:
                             {
                                 "workspace_id": "work",
                                 "title": "Research",
-                                "goal": "Prepare the report",
+                                "instructions": "Prepare the report",
                                 "revision": 2,
                                 "lifecycle": "open",
                                 "cursor": "cursor-2",

@@ -2,49 +2,59 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
+from perdura.abi.execution.context_operations import ContextCaller
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
+    CodeRunOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
+from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.plugin.endpoint import context_endpoint_id, im_session_endpoint_id
+from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
     GatewaySession,
     GatewaySessionId,
 )
+from perdura.abi.plugin.permission import (
+    PUBLIC_PERMISSION_DISCLOSURE,
+    PermissionRulesDraft,
+)
 from perdura.app.context_live_permissions import ContextLivePermissions
+from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    RunGatewaySessionAdmission,
+    GatewaySessionAdmission,
 )
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.kernel.actor.ref import ActorFaultedError
-from perdura.kernel.context.commands import AdmitRun
-from perdura.kernel.context.definitions import ADMIT_RUN
-from perdura.kernel.context.resolution import resolve_context
-from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.models import CancellationMode
+from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
+from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.context.security_commands import ChangeContextPermissions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.run.commands import CancelRun
-from perdura.kernel.run.definitions import CANCEL_RUN
-from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_REQUEST,
+    RECORD_OPERATION,
+    RecordOperation,
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
 )
 from perdura.primitive.identities import (
     CommandId,
+    CommandName,
     ContextId,
     MessageId,
     OccurredAt,
@@ -54,31 +64,93 @@ from perdura.primitive.identities import (
 )
 
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import fixture_delivery_policy
+from helpers.context_view import ContextView, view_context
 from helpers.interaction_support import AcceptingInteractionSupport
-from helpers.native_active_run import native_active_run, start_native_run
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.native_active_run import native_active_run, start_native_code
+from helpers.recorded_call_operations import recorded_call_operations
 
 
 @dataclass(frozen=True)
 class _RunSessions(GatewaySessionUseCases):
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
+
+
+class _NoWorkspaceMessages:
+    """No workspace exists beside this Context to restore or deliver to."""
+
+    def workspace_sender(self, caller: ContextCaller) -> None:
+        del caller
+
+    async def send_channel(self, caller: ContextCaller, intent, **sent) -> None:
+        del caller, intent, sent
+
+
+class NativeCallPorts:
+    """What a Plugin operation is handed for one recorded call of code."""
+
+    run_id = None
+    step_id = None
+    pending_signals = frozenset()
+    instance_id = LOCAL_INSTANCE_ID
+
+    def __init__(self, executor: RunOwnedOperations) -> None:
+        self.run_owned_operations = executor
+        self.context_id = executor.call.context_id
+        self.operation_id = executor.call.operation_id
+
+    @property
+    def request(self) -> SyscallRequest:
+        identity = str(self.operation_id)
+        return self.run_owned_operations.call.read_at_once(
+            lambda rows: rows.get(OPERATION, identity)
+        ).request
+
+    @property
+    def live_permissions(self) -> object:
+        return self.run_owned_operations.call.live_permissions
+
+    async def require_permissions(
+        self,
+        requirements,
+        *,
+        reason: str = "Permission required for this effect",
+        ownership=(),
+        disclosure=PUBLIC_PERMISSION_DISCLOSURE,
+        refusal_aliases=(),
+        display=None,
+    ) -> None:
+        del display
+        await self.run_owned_operations.require_permissions(
+            requirements,
+            reason=reason,
+            ownership=ownership,
+            disclosure=disclosure,
+            refusal_aliases=refusal_aliases,
+        )
 
 
 class NativeIMRuntime:
-    def __init__(self, opened, root, context_id, run_id, step_id):
+    def __init__(
+        self,
+        opened,
+        root,
+        context_id: ContextId,
+        admission: InferenceAdmission,
+        claim: CodeRunClaim,
+    ):
         self.opened = opened
         self.root = root
         self.context_id = context_id
-        self.run_id = run_id
-        self.step_id = step_id
+        self.admission = admission
+        self.claim = claim
+        # A CodeRun's calls name no Run: its Context owns their sessions.
+        self.run_id = None
         self.context_commands = []
         self.instance_commands = []
         self._time = 10
         self.fail_submissions = False
-        self.template = NativeRunOperationBoundary(root / "isolated-ports").template
-        self.sessions = _RunSessions(self, context_id, run_id)
+        self.sessions = _RunSessions(self, context_id, None)
         self.access = LocalContextExecutionAccess(
             instance_root=root,
             contexts=opened.contexts,
@@ -92,18 +164,21 @@ class NativeIMRuntime:
     def state(self):
         return self.opened.instance.state
 
-    @property
-    def context(self):
-        return self.opened.contexts.resident_state(self.context_id)
+    async def view(self) -> ContextView:
+        """Every row of this Context as its log stands now."""
+
+        return await view_context(self.opened.contexts, self.context_id)
 
     def context_ids(self):
         return tuple(entry.intent.context_id for entry in self.state.contexts.entries)
 
-    async def current(self, context_id):
-        return (await self.snapshot(context_id)).current_view()
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.opened.contexts.read(context_id, question)
 
-    async def snapshot(self, context_id):
-        return await self.opened.contexts.snapshot(context_id)
+    async def now(self, context_id: ContextId):
+        return await self.opened.contexts.now(context_id)
 
     def command_time(self):
         return OccurredAt(self._time)
@@ -113,6 +188,12 @@ class NativeIMRuntime:
 
     async def read_instance_command_receipt(self, command_id):
         return await self.opened.instance.read_instance_command_receipt(command_id)
+
+    async def read_command_receipt(self, context_id, command_id):
+        return await self.opened.contexts.read_command_receipt(context_id, command_id)
+
+    async def get_message(self, context_id, message_id):
+        return await self.opened.contexts.get_message(context_id, message_id)
 
     async def submit_instance(self, command):
         receipt = await self.opened.instance.submit_instance(command)
@@ -167,146 +248,156 @@ class NativeIMRuntime:
             operation_id=OperationId("session-discovered"),
         )
 
-    async def start_later_run(self, run_id):
-        source = RuntimeMessageSource(
-            kind=MessageSourceKind.RUNTIME,
-            content_authority=MessageAuthority.RUNTIME,
-            component_id=RuntimeComponentId("test:native-im-owner"),
-        )
-        await self.opened.commands.submit(
+    async def permit(self, *targets, key: str = "native-im-authority") -> None:
+        """The operator allows these objects, continuing, by the product Command."""
+
+        command_id = CommandId(key)
+        record = (await self.view()).record
+        rules = [
+            {
+                "object": target.model_dump(mode="json"),
+                "level": "read_write",
+                "lifetime": "continuing",
+            }
+            for target in targets
+        ]
+        await self.submit(
             self.context_id,
             Command(
-                command_id=CommandId(f"{self.run_id}:cancel"),
-                name=CANCEL_RUN,
-                data=CancelRun(
+                command_id=command_id,
+                name=CommandName("context.change_permissions"),
+                data=ChangeContextPermissions(
                     context_id=self.context_id,
-                    run_id=self.run_id,
-                    message_id=MessageId(f"{self.run_id}:cancelled"),
-                    occurred_at=OccurredAt(30),
-                    source=source,
-                    mode=CancellationMode.HARD,
-                ),
-            ),
-            deadline=actor_test_deadline(),
-        )
-        async with self.opened.coordinator.hold():
-            current = await self.opened.contexts.snapshot(self.context_id)
-            lineage = await self.opened.configurations.lineage_for_held(current)
-            configuration = resolve_context(lineage)
-        responsible = current.communication.endpoint(
-            context_endpoint_id(self.context_id)
-        ).endpoint.descriptor
-        await self.opened.commands.submit(
-            self.context_id,
-            Command(
-                command_id=CommandId(f"{run_id}:admit"),
-                name=ADMIT_RUN,
-                data=AdmitRun(
-                    invocation=RunInvocation(
+                    expected_revision=record.revision,
+                    permissions=materialize_permission_rules(
+                        PermissionRulesDraft.model_validate({"rules": rules}),
                         context_id=self.context_id,
-                        run_id=run_id,
-                        operation_id=OperationId(f"{run_id}:invoked"),
+                        goal_epoch=record.permission_goal_epoch,
+                        command_id=command_id,
                     ),
-                    lineage=lineage,
-                    configuration=configuration,
-                    responsible=responsible,
-                    message_id=MessageId(f"{run_id}:admitted"),
-                    occurred_at=OccurredAt(31),
-                    source=source,
-                    system_recovery_ceiling=3,
+                    edit_intent_digest=None,
+                    message_id=MessageId(f"{key}-changed"),
+                    occurred_at=OccurredAt(9),
+                    source=RuntimeMessageSource(
+                        kind=MessageSourceKind.RUNTIME,
+                        content_authority=MessageAuthority.RUNTIME,
+                        component_id=RuntimeComponentId("native-im-fixture-operator"),
+                    ),
                 ),
             ),
             deadline=actor_test_deadline(),
         )
-        self.run_id = run_id
-        self.step_id = await start_native_run(self.opened, self.context_id, run_id)
-        self.sessions = _RunSessions(self, self.context_id, run_id)
+
+    async def start_later_code(self, label: str) -> None:
+        """Claim a later CodeRun of the same Inference; its calls are the Context's."""
+
+        self.claim = await start_native_code(
+            self.opened, self.context_id, self.admission, started_at=31, label=label
+        )
         self._time = 50
 
-    async def executor(self, name, arguments, suffix):
+    async def executor(
+        self,
+        name: str,
+        arguments: JsonObject,
+        suffix: str,
+        *,
+        request: SyscallRequest | None = None,
+        **collaborators: object,
+    ):
+        """The product's executor of one call the running code makes.
+
+        Naming a call again reaches the call already recorded.
+        """
+
         operation_id = OperationId(f"native:{suffix}")
-        origin = StepOperationOrigin(step_id=self.step_id)
-        for command_name, payload in (
-            (
-                RECORD_SYSCALL_REQUEST,
-                RecordSyscallRequest(
+        origin = CodeRunOperationOrigin(claim_message_id=self.claim.claim_id)
+        recorded = await self.opened.contexts.read(
+            self.context_id, lambda rows: rows.get(OPERATION, str(operation_id))
+        )
+        if recorded is None:
+            requested_at = OccurredAt(self._time - 2)
+            started_at = OccurredAt(self._time - 1)
+            payload = RecordOperation(
+                operation_id=operation_id,
+                occurred_at=started_at,
+                request=RecordSyscallRequest(
                     host_handle_source_operation_id=None,
                     context_id=self.context_id,
-                    run_id=self.run_id,
+                    run_id=None,
                     operation_id=operation_id,
                     origin=origin,
-                    request=SyscallRequest(
+                    request=request
+                    or SyscallRequest(
                         name=SyscallName(name),
                         result_authority=MessageAuthority.RUNTIME,
                         arguments=arguments,
                     ),
                     message_id=MessageId(f"{operation_id}:requested"),
-                    occurred_at=OccurredAt(self._time - 2),
+                    occurred_at=requested_at,
                     deadline_at=None,
                 ),
-            ),
-            (
-                RECORD_SYSCALL_EXECUTION_STARTED,
-                RecordSyscallExecutionStarted(
+                started=RecordSyscallExecutionStarted(
                     operation_id=operation_id,
                     message_id=MessageId(f"{operation_id}:executing"),
-                    occurred_at=OccurredAt(self._time - 1),
+                    occurred_at=started_at,
                 ),
-            ),
-        ):
+            )
             await self.opened.commands.submit(
                 self.context_id,
                 Command(
-                    command_id=CommandId(str(payload.message_id)),
-                    name=command_name,
+                    command_id=CommandId(f"{operation_id}:recorded"),
+                    name=RECORD_OPERATION,
                     data=payload,
                 ),
                 deadline=actor_test_deadline(),
             )
-        run = self.context.run(self.run_id)
-        services = replace(
-            self.template.services,
-            interaction_support=AcceptingInteractionSupport(),
-            live_permissions=ContextLivePermissions(
-                self.context_id,
-                self.opened.configurations,
+        stated = {
+            "interaction_support": AcceptingInteractionSupport(),
+            "context_messages": _NoWorkspaceMessages(),
+            "live_permissions": ContextLivePermissions(
+                self.context_id, self.opened.configurations
             ),
-            im_admission=RunGatewaySessionAdmission(
-                RunActivation(
-                    goal_signature=self.context.record.goal_signature,
-                    run=run,
-                    attempt=run.attempt,
-                    settings=run.configuration.settings,
-                    file_policy=await self.opened.configurations.runtime_file_policy(
-                        self.context
-                    ),
-                ),
-                self.sessions,
+            "im_admission": GatewaySessionAdmission(
+                context_id=self.context_id, run_id=None, sessions=self.sessions
             ),
-        )
-        return replace(
-            self.template,
+            "configurations": self.opened.configurations,
+            "instance_state": lambda: self.state,
+            "filesystem_projection": ContextFilesystemProjection(
+                context_id=self.context_id,
+                run_id=None,
+                workdir=self.root,
+                workspace_access=FileAccess.READ_WRITE,
+                shared_root=self.root / "shared",
+                user_root=self.root,
+                workspace_namespace=FilesystemNamespace.HOST,
+                user_namespace=FilesystemNamespace.HOST,
+            ),
+        }
+        stated.update(collaborators)
+        return recorded_call_operations(
+            stated,
             contexts=self.opened.contexts,
             access=self.access,
             commands=self.opened.commands,
             coordinator=self.opened.coordinator,
             context_id=self.context_id,
-            run_id=self.run_id,
-            step_id=self.step_id,
             operation_id=operation_id,
             operation_origin=origin,
             instance_root=self.root,
             clock=self.command_time,
-            services=services,
+            deadline_factory=actor_test_deadline,
+            user_timezone="UTC",
+            secret_backend=self.opened.secret_backend,
         )
 
 
 @asynccontextmanager
-async def native_im_run(tmp_path, *, delivery_policies=fixture_delivery_policy):
-    async with native_active_run(tmp_path, delivery_policies=delivery_policies) as (
+async def native_im_run(tmp_path):
+    async with native_active_run(tmp_path) as (
         opened,
         context_id,
-        run_id,
-        step_id,
+        admission,
+        claim,
     ):
-        yield NativeIMRuntime(opened, tmp_path, context_id, run_id, step_id)
+        yield NativeIMRuntime(opened, tmp_path, context_id, admission, claim)

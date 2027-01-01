@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-call-ended-by-its-limit-did-run"
+
+[change.source]
+kind = "human_direction"
+summary = "A command that wrote a file and was then ended by its own time limit, or cancelled, is reported to the Agent as not started, so repeating it reads as safe."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "Directed that a fault is traced to its cause and repaired there. The coordinating Agent ordered this work; the repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Whether a call may have taken effect follows from the stored fact that it started, not from the name of its outcome."
+acceptance = ["The row of a call keeps when it started.", "A started call that its limit or a cancel ended may have taken effect; one ended before its start has not.", "Shell commands, server calls and web requests follow the one rule."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every reader says the same of such a call."
+acceptance = ["The settlement, the next request to the model and the Dashboard say that it may have run.", "The rule on an unknown effect of interrupted code sees it.", "The sentence of the failure says whether the call had started."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Calls recorded by v0.1.4 read by the same rule."
+acceptance = ["The upgrade takes the start of a call from the log of its Context."]
+
+[change.contract.autonomy]
+allowed = ["Add the start to the row of a call", "Reword the failures of calls that ran out of time"]
+requires_confirmation = ["Any relaxed expectation", "Another outcome or exception for a call that ran out of time"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Show on a real Host what each reader says of a command its limit ended, then store the start and derive the certainty from it in one place."

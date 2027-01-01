@@ -31,7 +31,7 @@ describe("ObservabilityBreadcrumb", () => {
           contextLabel={null}
           onSelectBackend={vi.fn()}
           onSelectContext={vi.fn()}
-          runId={null}
+          inferenceId={null}
           runLabel={null}
         />,
       ),
@@ -57,7 +57,7 @@ describe("ObservabilityBreadcrumb", () => {
           contextLabel="Nightly ingest sweep"
           onSelectBackend={onSelectBackend}
           onSelectContext={vi.fn()}
-          runId={null}
+          inferenceId={null}
           runLabel={null}
         />,
       ),
@@ -90,7 +90,7 @@ describe("ObservabilityBreadcrumb", () => {
           contextLabel="Nightly ingest sweep"
           onSelectBackend={vi.fn()}
           onSelectContext={onSelectContext}
-          runId="run-1"
+          inferenceId="run-1"
           runLabel="scan-inbox"
         />,
       ),

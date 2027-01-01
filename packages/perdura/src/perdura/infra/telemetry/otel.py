@@ -9,11 +9,12 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
-from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
 from opentelemetry.trace import ProxyTracerProvider, Tracer
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
+from perdura.abi.runtime_diagnostics import DEFAULT_RETENTION_MAX_TRACES
+from perdura.infra.telemetry.span_file import JsonlSpanExporter
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 
 _PROVIDER_LOCK = Lock()
@@ -52,16 +53,16 @@ class LocalTraceCapture:
     posture for every other capture it governs.
     """
 
-    db_path: Path
-    retention_max_traces: int
+    span_path: Path
+    max_traces: int = DEFAULT_RETENTION_MAX_TRACES
     capture_completion_content: bool = False
     completion_content_char_limit: int = 8000
 
     @staticmethod
     def evaluation_preset(
-        db_path: Path,
-        retention_max_traces: int,
+        span_path: Path,
         *,
+        max_traces: int = DEFAULT_RETENTION_MAX_TRACES,
         completion_content_char_limit: int = 8000,
     ) -> LocalTraceCapture:
         """Named "evaluation mode" preset: capture completion content.
@@ -74,8 +75,8 @@ class LocalTraceCapture:
         ``completion_content_char_limit``).
         """
         return LocalTraceCapture(
-            db_path=db_path,
-            retention_max_traces=retention_max_traces,
+            span_path=span_path,
+            max_traces=max_traces,
             capture_completion_content=True,
             completion_content_char_limit=completion_content_char_limit,
         )
@@ -144,6 +145,22 @@ class BindableLocalTraceCapture:
             self._target = target
 
 
+class _ContextInheritance(SpanProcessor):
+    """A span under one that names its Context belongs to that Context too."""
+
+    def on_start(
+        self, span: Span, parent_context: otel_context.Context | None = None
+    ) -> None:
+        parent = trace.get_current_span(parent_context)
+        if not isinstance(parent, ReadableSpan):
+            return
+        context_id = (parent.attributes or {}).get("perdura.context_id")
+        if context_id is not None and "perdura.context_id" not in (
+            span.attributes or {}
+        ):
+            span.set_attribute("perdura.context_id", context_id)
+
+
 def build_tracer_provider(
     config: OTelConfig,
     capture: LocalTraceCapture | None,
@@ -170,10 +187,7 @@ def build_tracer_provider(
     if capture is not None:
         processors.append(
             BatchSpanProcessor(
-                SQLiteSpanExporter(
-                    capture.db_path,
-                    retention_max_traces=capture.retention_max_traces,
-                )
+                JsonlSpanExporter(capture.span_path, max_traces=capture.max_traces)
             )
         )
     if not processors:
@@ -181,7 +195,8 @@ def build_tracer_provider(
     provider = TracerProvider(
         resource=Resource(attributes={SERVICE_NAME: config.service_name})
     )
-    for processor in processors:
+    # First, so that every exporter sees what a span inherited.
+    for processor in (_ContextInheritance(), *processors):
         provider.add_span_processor(processor)
     return provider
 

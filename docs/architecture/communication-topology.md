@@ -22,15 +22,20 @@ external provider
 
 EndpointId names a sender or receiver address. ChannelId names a Context-owned
 conversation. MessageId names one immutable fact. These identities are never
-interchanged. Explicit `ChannelHandle` remains a channel-bound destination
-capability. A mailbox-origin Message instead binds to an anchored
-`ChannelReplyHandle`, or to `UserChannelReplyHandle` when the canonical sender
-is an IM or Dashboard user; the latter adds the existing interaction methods
-without inheriting destination `send()`.
+interchanged. `ChannelHandle` is the one channel-bound capability. A
+mailbox-origin Message binds to a `ChannelHandle` anchored on that Message
+(`reply_to_message_id`), which admits `reply()`; when the canonical sender is an
+IM or Dashboard user the Handle also carries `person_present`, which admits the
+interaction methods. The mailbox item itself does not expose destination
+`send()`.
 
 All IM providers, including Email, Telegram, Feishu, and Weixin, converge on
 this same canonical Message and reply binding. Provider adapters and transport
-topology remain unchanged.
+topology remain unchanged. Which Context an inbound message enters, and which
+consumer inside it takes the message, is decided by the two routing layers
+([Messaging and delivery](messaging-and-delivery.md#routing)); an adapter
+routes by no rule of its own. Agent replies leave only through code, as calls
+on these Handles.
 
 Every inbound IM event carries the provider's own stable identity for it,
 `IMEvent.provider_key`: the event id, else the deduplication key, else the
@@ -58,15 +63,17 @@ follow the [source supervision contract](event-system.md#source-supervision):
 an attachment over the budget, one the provider refuses to serve (a client
 error, or Telegram's `getFile` rejecting a file over its download bound), one
 that names no download location, or one whose content does not decrypt with the
-key the provider gave (Weixin) is refused alone (`refused_inbound_item` in
+key the provider gave (Weixin) is refused alone (`receive_items` in
 `plugins/gateway/common/attachments.py`). The event still arrives with every
 other attachment and carries the refusal in `IMEvent.refused_items`; ingress
 commits `event.source_item_refused` to the routed Context before the Message,
 and an event whose every item was refused commits only that. The provider
 cursor therefore advances past it; on Feishu the websocket callback completes
 instead of failing the connection. A network or server failure while
-enriching is transient: the batch is retried from the same cursor, Weixin and
-the Host waiting `SOURCE_RETRY_BACKOFF` between attempts, and never turns an
+enriching is transient: the batch is retried from the same cursor after
+`SOURCE_RETRY_BACKOFF`, or after the longer wait a provider's rate limit
+states, in the one poll loop Telegram and Weixin share
+(`plugins/gateway/common/polling.py`), and never turns an
 attachment-bearing message into text alone.
 
 Outbound, `classify_media_kind` (`plugins/gateway/common/attachments.py`) sends
@@ -76,6 +83,8 @@ adapter uploads every attachment to the CDN before posting any part of the
 message, so a failed upload sends nothing. A CDN server error is retried up to
 three times, as iLink's own client does; the failure names the HTTP status, the
 CDN's `x-error-message` and the media kind, never the upload URL's signed query.
+Feishu names a file it could not upload in the text, sends the rest and then
+states a partial delivery with the reason.
 
 An event ingress cannot admit is refused alone. `InboundEventRefused`
 (`perdura.abi.plugin.gateway`) is the one type that means the event is
@@ -92,16 +101,24 @@ route -- fails the profile at stage `ingress` and disconnects its adapter, as
 a transport failure does at stage `consume`. A refused answer leaves its
 request's lifecycle as it was; no Message tells the owning Task.
 
-An interaction response names its request one of two ways. A Feishu card
-carries the canonical request MessageId. A Telegram button carries only its
-action and value, within the callback-data budget enforced by the Telegram
-adapter: the press states the card message it was pressed on, and ingress
-resolves that provider message id to the request through the request's
-succeeded `DeliveryRecord` on that Endpoint, the same receipt match that
-threads a provider reply. The reference is Context state, so a press after a
-restart resolves; a press on a message no delivery recorded is refused as
-`unknown_request`. Each Telegram button answers in the intent of the request
-its card renders.
+A button names its request by the canonical MessageId, so a press can arrive
+before the send of its card is recorded, or after a restart that never learned
+how that send ended. A Telegram button names a choice by the number of its option
+in the stored request, which keeps it within the callback-data limit. The id gives
+no right: the card must have been sent to the pressed Endpoint, and as the
+pressed provider message once the receipt is known. A press on a card of
+an earlier release states only that provider message, and ingress resolves it
+through the receipt, as it does for a provider reply. Anything else is refused as
+`unknown_request`. The person whose answer was refused is told so once in the
+chat, without a word about the request, which others there may not know; pressing
+the same card again repeats nothing. This also
+holds for a committed webhook delivery, which a refused event ends.
+
+A provider reply names only a provider message. While a send to its Endpoint is
+under way and the named message is unknown, the reply waits in the pending index
+described below, with the later messages of that conversation behind it in order;
+other conversations go on. When the send has ended the reply is committed with what
+it answers, or without it if the provider's receipt was never learned.
 
 Gateway ingress keeps provider route identity separate from display metadata.
 Validated `IMEvent.title` and `IMEvent.display_name` are committed in the
@@ -133,7 +150,7 @@ Once its full source identity has a reservation, a provider retry stays in this
 source lifecycle. It can resume incomplete registration, but cannot enter ordinary
 bound ingress after cancellation, consumption or a later binding change.
 
-Later unbound messages and exhausted admission limits are explicitly refused,
+Later messages without a destination and exhausted admission limits are explicitly refused,
 without disconnecting the live profile or evicting an accepted first message.
 The bounds are 64 pending messages per profile, 256 per Instance and 64 MiB total,
 in addition to existing message and attachment limits. Successful consumption,
@@ -165,15 +182,22 @@ It sends no second verification message. The bound descriptor retains the exact
 account and setup-person association, so a replacement account cannot inherit
 its ownership. Session listing and attachment derive authenticated setup bindings
 from durable Context state as well as live discovery.
+For native code the greeting identity includes its activation call; a replay
+of that call reads the same greeting. The Context's own endpoint becomes the
+member of the attached conversation. First-message ingress can verify the
+canonical greeting against the originating call even before its activation
+Handle is recorded.
 
 Every canonical greeting, including an immediately acknowledged one, is observed
 through its immutable message correlation. Pending delivery cannot settle the
-Handle. The existing observer emits its terminal outcome and `handle.ready`
-together; startup recovery recognizes the same canonical obligation. Provider
+Handle. The existing observer commits its terminal outcome, which code awaiting
+the Handle receives; startup recovery recognizes the same canonical obligation. Provider
 acceptance is not a recipient read receipt. Repeated reads never send again.
 Completion reacquires the existing admission coordinator and rechecks the exact
 operation before committing, so cancellation that already settled it wins
 without a conflicting terminal fact or a failed delivery observer.
+Native Handle completion commits the same terminal Operation without a Step's
+`handle.ready` sibling.
 Only explicit unsupported bot-first capability permits waiting for the exact
 setup person's first message; network errors, ordinary rejection and uncertain
 outcomes preserve their real classification. No fake-provider test establishes
@@ -189,10 +213,13 @@ Credential-only verification cannot renew an earlier account identity proof for
 rewritten credentials; only accepted fresh proof or the verifier's own account
 proof reaches the credential writer. The normal transport owns the receiver.
 Cancellation of a pending setup routes to the registrar already acquired for
-the source Run's frozen contribution chain and joins that provider worker
-before teardown. Authentication already saved remains available. When that
-chain cannot identify the acquired owner, a still-pending session stays
-pending and the cancellation is owner-unavailable. A cancellation the owner
+the source execution's frozen contribution chain and joins that provider worker
+before teardown. A CodeRun's call reads the Context's current configuration,
+so its cancellation finds that registrar among those the Context's
+materialized views already acquired. Authentication already saved remains
+available. When that chain cannot identify the acquired owner, a still-pending
+session stays pending and the cancellation is owner-unavailable. A
+cancellation the owner
 accepts remains cancelled, including cancellation of transport startup. Later
 residency replay uses the same serialized profile owner, never an overlapping
 receiver. An explicit Context close stops a startup that still holds that
@@ -227,7 +254,7 @@ distinct type.
 
 Opening a child Context records its responsible endpoint and the explicit
 parent communication descriptor in the same native opening transaction.
-`kernel/context/communication.py` derives the parent Channel with those
+`kernel/context/code_run_binding_rows.py` reads the parent Channel with those
 Context endpoints. The Context's `me.parent` is the corresponding ChannelHandle when
 that relation exists; AgentHandle is not a Channel destination. Mailbox sender identity and selected-message reply Handles retain
 canonical Context/Message authority. An interaction still requires an
@@ -245,12 +272,12 @@ renderers refuse the secret form before any request or delivery Message is
 committed. The collected value is never returned to Agent code.
 
 Actor command mailboxes and log-advance observers use bounded anyio streams.
-They carry commands, ids, and cursors but never durable message copies. ZMQ is
-used only across the host/sandbox process boundary.
+They carry commands, ids, and cursors but never durable message copies. A
+private socketpair is used only across the host/sandbox process boundary.
 
 Provider delivery retry is explicit policy. Each delivery-capable provider
-declares its finite timeout and attempt schedule; scheduled retry facts are
-persisted before execution. Provider adapters do not hide independent delivery
+declares its finite timeout and attempts; the time of the next attempt is
+recorded on the send's Operation before the wait. Provider adapters do not hide independent delivery
 retry loops.
 
 The detailed communication and delivery Message lifecycle belongs to
@@ -331,18 +358,24 @@ marks the profile failed without publishing a live adapter.
 
 `IMAdapterRuntime` follows the [source supervision
 contract](event-system.md#source-supervision) for a connection that fails as a
-whole after it was ready: its inbound stream ends with an error or ingress
-fails. The profile is marked failed through its Instance failure fact, and each
-Context it routes to -- every Context with a channel membership on one of its
-endpoints, and the owning Context of a Context-scoped profile -- receives
-`event.source_unavailable` once per episode
-(`CommunicationIngressService.source_contexts` and `state_source`). The
+whole after it was ready: its inbound stream ends unexpectedly or ingress
+fails. An unexpected end includes normal exhaustion of the stream while the
+account is still connected. The profile is marked failed through its Instance
+failure fact, and each Context it routes to -- every Context with a channel
+membership on one of its endpoints, and the owning Context of a Context-scoped
+profile -- receives
+`event.source_unavailable` once, if the outage lasts a minute
+(`CommunicationIngressService.source`). The
 runtime then reconnects in the background with `SOURCE_RETRY_BACKOFF`,
 building each attempt from the profile's retained configuration; while it does,
 the Dashboard guide says so. A reconnect that becomes ready commits
-`event.source_restored` to the same Contexts. An explicit connect replaces the
-background reconnect, and an explicit disconnect, a profile disabled in its
-configuration, the release of its owning Context or a Host stop ends it. A
+`event.source_restored` to every Context that still knows it as unavailable.
+An explicit connect replaces the background reconnect, and an explicit
+disconnect, a profile disabled in its configuration, the release of its owning
+Context or a Host stop ends it. Once that stop has begun, no outage is told. A
+visit that restores the saved accounts of a Context leaves an explicitly
+disconnected one alone until its saved settings change or its setup runs
+again, which connects it; the next Host start restores it. A
 connect requested by a person makes at most four attempts for
 transient network failures (refused/reset connections, DNS, timeouts,
 provider 5xx or 429), waiting by the shared source backoff between attempts
@@ -357,6 +390,25 @@ included, the profile is marked failed with its cause and the background
 reconnect takes it over, so the Host, the Context and the other accounts go on.
 A later restoration leaves an account to its running reconnect, unless its
 credentials or saved settings changed: those are tried at once.
+
+The first connection of a platform may import a large SDK. A thread does that,
+then the attempt that builds the adapter begins again, so the Host answers
+meanwhile. The adapter itself is built on the event loop.
+
+An account whose Plugin packages are missing is not tried again in this Host,
+because only a restart takes up installed packages. Its Contexts are told of it as
+of any other outage, and of its end by the Host that connects it.
+
+Every account, a mailbox included, connects through `open_account`
+(`infra/runtime/gateway/account_connection.py`), which either returns a
+connected transport or closes all it opened. It ends with the Host's stop: once
+that has begun, a connect that is under way is given up, no reconnect goes on
+and no stream reads another event, so an adapter needs no knowledge of the
+stop. A connection that is up stays open for what is still sent until the Host
+closes it. A stopping Host does not state that its accounts stopped, because
+its Instance takes no new command by then; the next Host states it before it
+connects an account (`end_runtimes_of_an_earlier_host`), as it also must after
+a Host that was killed.
 
 An Instance account without a configuration in effect, because the shipped
 Plugin refuses the saved one or none is saved, is not started. The profile is
@@ -378,21 +430,31 @@ leases and closes consumers and all command, watch and SMTP sockets before
 completion notification. Startup checks the recorded execution's canonical phase before
 opening a socket. Terminal or orphan leases are removed. Eligible leases restore
 against their frozen execution configuration. A lease that cannot be restored,
-because its owner is unavailable or the connection fails, commits
-`event.source_unavailable` to its Context and is retried in the background with
-the same backoff until it is restored, released, or the Host stops. Restored Handles cannot adopt another execution's lease.
+because its owner is unavailable or the connection fails, is retried in the
+background with the same backoff until it is restored, released, or the Host
+stops, and its Context is told as of any other outage (`SourceNotices`). Restored Handles cannot adopt another execution's lease.
+
+The opening window for retained Email connections is five seconds for the
+whole pass. A mailbox still waiting for a credential continues in the Host's
+task group. Another connection can open independently. A request for the
+same lease waits for the current attempt and checks its transport. Recovery
+checks the latest permission and lease again after the credential read and
+confirms the lease before adoption. Withdrawal or Host stop ends recovery.
 
 Detail and watch FETCH use BODY.PEEK and leave server flags unchanged. Details
 and Handles report returned FLAGS; explicit mark_read alone sets Seen. Listing
 retains header-only UID batching in `plugins/builtin/email/adapter.py` and the
-summary fields declared by `perdura.abi.plugin.email.EmailMessageSummary`. SEARCH response size
-still depends on the mailbox. Watch retry/high-water and canonical provider-key
+summary fields declared by `perdura.abi.plugin.email.EmailMessageSummary`. A mail
+that cannot be read in full is a row like any other: each header field is read by
+itself, `unreadable` says what cannot be, and a value that is unknown is null. One
+whose whole description cannot be read is asked for its header alone. A header is
+fetched up to 1 MiB. SEARCH response size still depends on the mailbox. Watch retry/high-water and canonical provider-key
 deduplication operate independently of Seen.
 
 `plugins/builtin/email/imap_fetch.py` is the one BODYSTRUCTURE reader: it lists
 a message's parts in `Message.walk()` order with their section numbers, transfer
 encodings, encoded sizes, dispositions and decoded filenames. A listing derives
-`has_attachments` from it. `message.get()` fetches FLAGS, BODYSTRUCTURE and the
+`has_attachments` from it. `message.read()` fetches FLAGS, BODYSTRUCTURE and the
 header, then one PEEK of only the first non-attachment text/plain and text/html
 sections; it never fetches the whole message or an attachment, and reports each
 attachment's zero-based index, name, content type and server-encoded size.
@@ -402,33 +464,36 @@ out-of-range index or a part whose encoded size already proves it exceeds
 `max_bytes`, and returns the bytes to the Host only (`EmailAttachmentContent`).
 The email execution provider requires the account read and the
 `me.agentdir/downloads/` directory together before any fetch, then publishes the
-part through the shared `plugins/tool/download_files.py` reservation used by Web
-downloads: one basename by `attachment_basename`, a numbered suffix on collision,
-a staged write and a rename, leaving no partial file on failure.
+part through the shared `plugins/tool/download_files.py` used by Web downloads: a
+staged write, then one basename by `attachment_basename` with a numbered suffix on
+collision, leaving no partial file on failure.
 
 The watch reads no content either. For each new UID it fetches UID, FLAGS,
 RFC822.SIZE, BODYSTRUCTURE and the header as PEEK, through the same reader, so
 `EmailEvent` carries the header facts, the message size and the attachment
 metadata a read would list, and no body. A message with no text or HTML part,
 attachment-only or empty, is an event like any other and reads as empty bodies
-with its attachments. A message without a From address is refused, and one
-whose BODYSTRUCTURE cannot be read is skipped as a malformed response.
+with its attachments. A message whose From names no sender that can be read, or
+whose BODYSTRUCTURE cannot be read, is handed on with its `refusal`, and
+`EmailInboundService` states it to the Context that watches the folder as
+`event.source_item_refused`; so does it with a mail the Context itself refuses.
+Any other mail is taken in, and its Message says what of it cannot be read.
 `normalize_email_event` renders that event as the
 Message text: the folder and UID `EmailHandle.open` takes, subject, sender,
 recipients, date, size and each attachment's index, name, type and encoded size,
 stating that the body was not fetched. Bodies and attachments are read only by
-`message.get()` and `message.download_attachment(index)`.
+`message.read()` and `message.download_attachment(index)`.
 
 Each folder reconciles before waiting for new mail and retains one fetched unit
 until canonical ingress accepts it or explicitly refuses it. An unbound unit
 parks until a committed attach wakes that exact connection. Infrastructure
 delivery failures retry the same unit at most three times. Exhaustion, a
 watcher failure that reaches the public stream, or a stream that ends while the
-connection is held makes the connection unavailable as a whole: the owning
-Context receives `event.source_unavailable`, the connection is not reported
-held and refuses operations, and the port acquires a replacement adapter from
-the retained transport with `SOURCE_RETRY_BACKOFF` until one connects, which
-commits `event.source_restored`. A release or Host stop ends the retry. UIDVALIDITY qualifies both
+connection is held makes the connection unavailable as a whole: it is not
+reported held and refuses operations, and the port acquires a replacement adapter
+from the retained transport with `SOURCE_RETRY_BACKOFF` until one connects. The
+owning Context hears of an outage that lasts, and then of its end, as
+[source supervision](event-system.md#source-supervision) states. A release or Host stop ends the retry. UIDVALIDITY qualifies both
 the accepted UID watermark and canonical identity, so a new mailbox generation
 starts its own watermark. IDLE drains through its tagged completion; servers
 without IDLE use the bounded watch interval and NOOP. Raw literals are refused

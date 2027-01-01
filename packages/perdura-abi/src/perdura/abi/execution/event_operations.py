@@ -1,9 +1,10 @@
 """Closed requests for subscriptions and owned webhook endpoints."""
 
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.run_owned_operations import EventOperation
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import (
-    EventActionSpec,
+    EventFunctionAction,
     RuntimeEventSourceSpec,
     SubscriptionId,
     SubscriptionName,
@@ -19,7 +20,8 @@ class EventRequest(BaseModel):
 
 class EventRegisterRequest(EventRequest):
     source: RuntimeEventSourceSpec
-    action: EventActionSpec
+    action: EventFunctionAction | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
     name: SubscriptionName = None
 
 
@@ -29,11 +31,6 @@ class EventCancelRequest(EventRequest):
 
 class EventResumeRequest(EventRequest):
     subscription_id: SubscriptionId
-
-
-class EventHistoryRequest(EventRequest):
-    subscription_id: SubscriptionId
-    limit: int = Field(default=50, gt=0)
 
 
 class WebhookRegisterRequest(EventRequest):
@@ -59,7 +56,6 @@ type EventOperationRequest = (
     | EventRegisterRequest
     | EventCancelRequest
     | EventResumeRequest
-    | EventHistoryRequest
     | WebhookRegisterRequest
     | WebhookRemoveRequest
 )
@@ -69,7 +65,6 @@ _REQUEST_TYPES: dict[EventOperation, type[EventRequest]] = {
     EventOperation.CANCEL: EventCancelRequest,
     EventOperation.RESUME: EventResumeRequest,
     EventOperation.LIST: EventRequest,
-    EventOperation.HISTORY: EventHistoryRequest,
     EventOperation.WEBHOOK_REGISTER: WebhookRegisterRequest,
     EventOperation.WEBHOOK_LIST: EventRequest,
     EventOperation.WEBHOOK_REMOVE: WebhookRemoveRequest,

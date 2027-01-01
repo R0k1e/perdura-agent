@@ -1,11 +1,7 @@
-"""The retained payload of the Message a settled IM setup session once emitted.
+"""Retained v0.1.4 IM setup-session settled Message contract.
 
-IM onboarding is asynchronous: a person scans a code or completes a
-verification at a time no Step can predict. A settled session reaches the Task that
-began it through the `IMSetupHandle` that owns it, so nothing produces
-`plugin.im.setup_session_settled`. This payload stays because the Message definition
-that keeps retained logs decodable is declared against it
-(`perdura.plugins.builtin.im.setup_session_settled_message`).
+Nothing emits ``plugin.im.setup_session_settled`` on current hosts; retained
+so v0.1.4 plugins importing these names continue to load unchanged.
 """
 
 from __future__ import annotations

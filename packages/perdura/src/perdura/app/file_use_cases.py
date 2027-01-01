@@ -8,7 +8,7 @@ from enum import StrEnum, unique
 from functools import partial
 from mimetypes import guess_type
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 from urllib.parse import unquote
 
 from anyio import to_thread
@@ -28,12 +28,13 @@ from perdura.app.application_boundary import (
     boundary_result,
     boundary_result_passthrough,
 )
-from perdura.app.context_file_evidence import project_workspace_evidence
+from perdura.app.code_run_files import code_run_file_calls, code_run_files_view
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunFilesView
 from perdura.contracts.dashboard.filesystem import (
     DashboardFileLinkView,
-    DashboardWorkspaceEvidenceView,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.contracts.public.filesystem.browse import BackendDirectoryLevel
@@ -56,16 +57,19 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
 )
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import addressed_inference
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
+from perdura.kernel.resource.context_rows import registered_resource
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     OccurredAt,
     ResourceId,
     RunId,
-    StepId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from returns.result import Failure, Result, Success
@@ -73,13 +77,28 @@ from returns.result import Failure, Result, Success
 _MAX_READ_BYTES = 1_048_576
 
 
-class FileRuntime(PluginCatalogRuntime, Protocol):
-    async def snapshot(
+class _FilesAsked(NamedTuple):
+    now: ContextNow
+    legacy_run_id: RunId | None
+
+
+def _files_asked(
+    rows: ContextRows, *, inference_id: InferenceAddress | None
+) -> _FilesAsked:
+    """The Context, and the released Run an Inference was, whose folder it used."""
+
+    if inference_id is None:
+        return _FilesAsked(now=context_now(rows), legacy_run_id=None)
+    inference = addressed_inference(rows, inference_id)
+    if inference is None:
+        raise ValueError(f"Inference is absent: {inference_id}")
+    return _FilesAsked(now=context_now(rows), legacy_run_id=inference.origin.run_id)
+
+
+class FileRuntime(PluginCatalogRuntime, OperatorRowReads, Protocol):
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
-    async def current(
-        self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
 
     def context_resource_service(
         self, context_id: ContextId
@@ -87,13 +106,13 @@ class FileRuntime(PluginCatalogRuntime, Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
-    async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
+    async def read_configuration(
+        self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
     def filesystem_roots(
-        self, context_id: ContextId, run_id: RunId | None = None
+        self, context_id: ContextId, run_id: InferenceAddress | None = None
     ) -> ContextFilesystemRoots: ...
     async def read_command_receipt(
         self,
@@ -195,86 +214,6 @@ def _backend_read_error(error: BackendFileReadFailure) -> BoundaryError:
     return ValidationBoundaryError(problem=problem)
 
 
-class FileApplicationService(Protocol):
-    async def open_local_file(
-        self, path: Path, *, call_context: BoundaryCallContext
-    ) -> Result[None, BoundaryError]: ...
-    async def resolve_message_links(
-        self,
-        context_id: ContextId,
-        destinations: tuple[str, ...],
-        *,
-        run_id: RunId | None,
-        call_context: BoundaryCallContext,
-    ) -> Result[tuple[DashboardFileLinkView, ...], BoundaryError]: ...
-
-    async def list_backend_directories(
-        self, path: Path | None, *, call_context: BoundaryCallContext
-    ) -> Result[BackendDirectoryLevel, BoundaryError]: ...
-    async def roots(
-        self,
-        context_id: ContextId,
-        run_id: RunId | None = None,
-        *,
-        call_context: BoundaryCallContext,
-    ) -> Result[FilesystemRootsView, BoundaryError]: ...
-    async def list_files(
-        self,
-        context_id: ContextId,
-        root: FilesystemRoot,
-        path: str,
-        *,
-        run_id: RunId | None = None,
-        call_context: BoundaryCallContext,
-    ) -> Result[FilesystemTreeView, BoundaryError]: ...
-    async def search_context_files(
-        self,
-        context_id: ContextId,
-        query: str,
-        *,
-        exclude: frozenset[Path],
-        limit: int,
-        candidate_limit: int,
-        call_context: BoundaryCallContext,
-    ) -> Result[ContextFileSearch, BoundaryError]: ...
-
-    async def read_file(
-        self,
-        context_id: ContextId,
-        root: FilesystemRoot,
-        path: str,
-        *,
-        run_id: RunId | None = None,
-        call_context: BoundaryCallContext,
-    ) -> Result[FileContent, BoundaryError]: ...
-    async def upload_instance(
-        self, request: FileUploadRequest, *, call_context: MutationCallContext
-    ) -> Result[ResourceUploadResponse, BoundaryError]: ...
-    async def upload_context(
-        self,
-        context_id: ContextId,
-        request: FileUploadRequest,
-        *,
-        call_context: MutationCallContext,
-    ) -> Result[ResourceUploadResponse, BoundaryError]: ...
-    async def workspace_evidence(
-        self,
-        context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
-        *,
-        call_context: BoundaryCallContext,
-    ) -> Result[DashboardWorkspaceEvidenceView, BoundaryError]: ...
-
-    async def read_resource(
-        self,
-        context_id: ContextId,
-        resource_id: ResourceId,
-        *,
-        call_context: BoundaryCallContext,
-    ) -> Result[FileContent, BoundaryError]: ...
-
-
 class FileUseCases:
     def __init__(
         self,
@@ -311,11 +250,13 @@ class FileUseCases:
         context_id: ContextId,
         destinations: tuple[str, ...],
         *,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None,
         call_context: BoundaryCallContext,
     ) -> Result[tuple[DashboardFileLinkView, ...], BoundaryError]:
         async def read() -> tuple[DashboardFileLinkView, ...]:
-            _, projection = await self._filesystem(call_context, context_id, run_id)
+            _, projection = await self._filesystem(
+                call_context, context_id, inference_id
+            )
 
             def resolve() -> tuple[DashboardFileLinkView, ...]:
                 roots = (
@@ -376,21 +317,29 @@ class FileUseCases:
         self,
         call_context: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
-    ) -> tuple[ContextState, ContextFilesystemProjection]:
-        # Roots follow current declarations and Runs; history is not read.
-        state = await self._runtime.current(call_context, context_id)
-        if run_id is not None:
-            state.run(run_id)
-        configuration = await self._runtime.configuration_for(state, run_id)
+        inference_id: InferenceAddress | None = None,
+    ) -> tuple[ContextNow, ContextFilesystemProjection]:
+        # Roots follow the selected immutable configuration, or current declarations.
+        state, legacy_run_id = await self._runtime.read(
+            call_context, context_id, partial(_files_asked, inference_id=inference_id)
+        )
+        configuration = await self._runtime.configuration_for(state, inference_id)
+        return state, self._project_filesystem(context_id, legacy_run_id, configuration)
+
+    def _project_filesystem(
+        self,
+        context_id: ContextId,
+        legacy_run_id: RunId | None,
+        configuration: ResolvedContext,
+    ) -> ContextFilesystemProjection:
         workspace_owner = (
             configuration.workspace_id or configuration.lineage[0].context_id
         )
         workspace_roots = self._runtime.filesystem_roots(workspace_owner)
         user_roots = self._runtime.filesystem_roots(configuration.lineage[0].context_id)
-        projection = build_context_filesystem_projection(
+        return build_context_filesystem_projection(
             context_id=context_id,
-            run_id=run_id,
+            run_id=legacy_run_id,
             roots=ContextFilesystemRoots(
                 workspace=workspace_roots.workspace,
                 shared=self._runtime.filesystem_roots(context_id).shared,
@@ -401,29 +350,30 @@ class FileUseCases:
             user_owner_context_id=user_roots.workspace_owner_context_id,
             user_namespace=user_roots.workspace_namespace,
         )
-        return state, projection
 
     async def projection(
         self,
         call_context: BoundaryCallContext,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
     ) -> ContextFilesystemProjection:
-        _, projection = await self._filesystem(call_context, context_id, run_id)
+        _, projection = await self._filesystem(call_context, context_id, inference_id)
         return projection
 
     async def roots(
         self,
         context_id: ContextId,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
         *,
         call_context: BoundaryCallContext,
     ) -> Result[FilesystemRootsView, BoundaryError]:
         async def read() -> FilesystemRootsView:
-            state, projection = await self._filesystem(call_context, context_id, run_id)
+            state, projection = await self._filesystem(
+                call_context, context_id, inference_id
+            )
             return FilesystemRootsView(
                 context_id=context_id,
-                cursor=encode_message_log_cursor(state.log_position),
+                cursor=encode_message_log_cursor(state.position),
                 observed_at=self._clock(),
                 roots=(
                     FilesystemRootView(
@@ -448,11 +398,13 @@ class FileUseCases:
         root: FilesystemRoot,
         path: str,
         *,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
         call_context: BoundaryCallContext,
     ) -> Result[FilesystemTreeView, BoundaryError]:
         async def read() -> Result[FilesystemTreeView, BoundaryError]:
-            state, projection = await self._filesystem(call_context, context_id, run_id)
+            state, projection = await self._filesystem(
+                call_context, context_id, inference_id
+            )
             result = self._backend_files.list_files(_files_root(projection, root), path)
             return (
                 Failure(_backend_read_error(result.failure()))
@@ -460,7 +412,7 @@ class FileUseCases:
                 else Success(
                     FilesystemTreeView(
                         context_id=context_id,
-                        cursor=encode_message_log_cursor(state.log_position),
+                        cursor=encode_message_log_cursor(state.position),
                         observed_at=self._clock(),
                         nodes=tuple(result.unwrap()),
                     )
@@ -537,11 +489,11 @@ class FileUseCases:
         root: FilesystemRoot,
         path: str,
         *,
-        run_id: RunId | None = None,
+        inference_id: InferenceAddress | None = None,
         call_context: BoundaryCallContext,
     ) -> Result[FileContent, BoundaryError]:
         async def read() -> Result[FileContent, BoundaryError]:
-            projection = await self.projection(call_context, context_id, run_id)
+            projection = await self.projection(call_context, context_id, inference_id)
             result = self._backend_files.read_file(
                 _files_root(projection, root),
                 path,
@@ -583,7 +535,7 @@ class FileUseCases:
     ) -> Result[ResourceUploadResponse, BoundaryError]:
         async def upload() -> ResourceUploadResponse:
             async with self._runtime.hold():
-                await self._runtime.snapshot(call_context.call, context_id)
+                await self._runtime.now(call_context.call, context_id)
                 await self._runtime.require_context_access_held(context_id)
                 return await self._upload(
                     self._runtime.context_resource_service(context_id),
@@ -612,24 +564,30 @@ class FileUseCases:
             filename=attachment_basename(request.filename or "upload"),
         )
 
-    async def workspace_evidence(
+    async def code_run_files(
         self,
         context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
+        code_run_id: str,
         *,
         call_context: BoundaryCallContext,
-    ) -> Result[DashboardWorkspaceEvidenceView, BoundaryError]:
-        async def read() -> DashboardWorkspaceEvidenceView:
-            state = await self._runtime.snapshot(call_context, context_id)
-            configuration = await self._runtime.configuration_for(state, run_id)
-            return project_workspace_evidence(
-                state,
-                run_id,
-                step_id,
+    ) -> Result[DashboardCodeRunFilesView, BoundaryError]:
+        async def read() -> DashboardCodeRunFilesView:
+            calls = await self._runtime.read(
+                call_context,
+                context_id,
+                partial(code_run_file_calls, code_run_id=code_run_id),
+            )
+            # Labelling recorded paths only needs the stored roots, even if
+            # the Plugin packages that ran the code have since changed.
+            configuration = await self._runtime.read_configuration(
+                calls.now, calls.inference_id
+            )
+            return code_run_files_view(
+                calls,
                 configuration,
-                await self.projection(call_context, context_id, run_id),
-                observed_at=self._clock(),
+                self._project_filesystem(
+                    context_id, calls.legacy_run_id, configuration
+                ),
             )
 
         return await boundary_result(read)
@@ -642,11 +600,14 @@ class FileUseCases:
         call_context: BoundaryCallContext,
     ) -> Result[FileContent, BoundaryError]:
         async def read() -> FileContent:
-            state = await self._runtime.snapshot(call_context, context_id)
             service = self._runtime.context_resource_service(context_id)
-            record = state.resources.require(resource_id)
+            record = await self._runtime.read(
+                call_context,
+                context_id,
+                partial(registered_resource, resource_id=resource_id),
+            )
             return FileContent(
-                content=await to_thread.run_sync(service.read, resource_id),
+                content=await to_thread.run_sync(service.content, record),
                 media_type=str(record.media_type),
             )
 
@@ -667,7 +628,6 @@ __all__ = [
     "BackendFileReadFailureKind",
     "ContextFileMatch",
     "ContextFileSearch",
-    "FileApplicationService",
     "FileRuntime",
     "FileUseCases",
 ]

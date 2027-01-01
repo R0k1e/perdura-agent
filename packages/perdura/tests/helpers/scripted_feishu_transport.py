@@ -7,12 +7,10 @@ import time
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
+from lark_oapi.api.im.v1 import CreateMessageResponse
+from lark_oapi.core.model import RawRequest
 
 from helpers.builtin_plugins import builtin_plugin_module
-
-CreateMessageResponse = _feishu_attr("api.im.v1.CreateMessageResponse")
-RawRequest = _feishu_attr("core.model.RawRequest")
 
 
 class _SDKConnection:
@@ -68,7 +66,10 @@ class _SDKBuilder:
             config=SimpleNamespace(domain="https://open.feishu.cn"),
             im=SimpleNamespace(
                 v1=SimpleNamespace(
-                    message=SimpleNamespace(create=self.owner.create_message),
+                    message=SimpleNamespace(
+                        create=self.owner.create_message,
+                        get=self.owner.get_message,
+                    ),
                     chat=SimpleNamespace(get=self.owner.identity),
                 )
             ),
@@ -121,6 +122,12 @@ class ScriptedFeishuTransport:
             ),
         )
 
+    def get_message(self, request):
+        return SimpleNamespace(
+            success=lambda: True,
+            data=SimpleNamespace(items=[]),
+        )
+
     def create_message(self, request):
         body = request.request_body
         content = json.loads(body.content)
@@ -139,8 +146,23 @@ class ScriptedFeishuTransport:
             }
         )
 
-    async def message(self, identity: str, text: str):
+    async def message(
+        self, identity: str, text: str, *, parent_id: str = "", group: bool = False
+    ):
         self.acknowledged.clear()
+        payload_message: dict[str, object] = {
+            "message_id": identity,
+            "chat_id": self.chat_id,
+            "chat_type": "group" if group else "p2p",
+            "message_type": "text",
+            "content": json.dumps({"text": text}),
+        }
+        if group:
+            payload_message["mentions"] = [
+                {"key": "@_user_1", "id": {"open_id": "synthetic-bot"}, "name": "Bot"}
+            ]
+        if parent_id:
+            payload_message["parent_id"] = parent_id
         self.incoming.put(
             json.dumps(
                 {
@@ -151,13 +173,7 @@ class ScriptedFeishuTransport:
                     },
                     "event": {
                         "sender": {"sender_id": {"open_id": "synthetic-operator"}},
-                        "message": {
-                            "message_id": identity,
-                            "chat_id": self.chat_id,
-                            "chat_type": "p2p",
-                            "message_type": "text",
-                            "content": json.dumps({"text": text}),
-                        },
+                        "message": payload_message,
                     },
                 }
             ).encode()

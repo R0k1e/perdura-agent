@@ -1,18 +1,20 @@
-"""Pure text-size and namespace delta primitives.
+"""Pure namespace delta primitives.
 
-Shared by the observability plugin (``perdura.infra.diagnostics``), the
-Dashboard Step projection and the committing executor, so none of them computes
-this math independently. What a Step lists as changed and what it counts as
-changed are read from here.
+Shared by the native namespace writer projection, observability plugin
+(``perdura.infra.diagnostics``), Dashboard Step projection and committing
+executor, so none computes this comparison independently. What a Step lists
+and counts as changed and the values a native namespace writer changed are
+read from here.
 """
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable, Sequence
 from enum import StrEnum, unique
 from typing import NamedTuple
 
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
@@ -20,33 +22,9 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 
-
-class TextSizeMeasurement(NamedTuple):
-    characters: int
-    utf8_bytes: int
-
-
-class TextSizeDelta(NamedTuple):
-    current: TextSizeMeasurement
-    character_delta: int
-    utf8_byte_delta: int
-
-
-def text_size(value: str) -> TextSizeMeasurement:
-    return TextSizeMeasurement(
-        characters=len(value),
-        utf8_bytes=len(value.encode("utf-8")),
-    )
-
-
-def text_size_delta(current: str, previous: str) -> TextSizeDelta:
-    current_size = text_size(current)
-    previous_size = text_size(previous)
-    return TextSizeDelta(
-        current=current_size,
-        character_delta=current_size.characters - previous_size.characters,
-        utf8_byte_delta=current_size.utf8_bytes - previous_size.utf8_bytes,
-    )
+_HEAD_CALL_MAX_CHARS = 80
+_HEAD_CALL_MAX_SOURCE_CHARS = 32_768
+_HEAD_CALL_MAX_WALK_NODES = 4_096
 
 
 @unique
@@ -139,13 +117,6 @@ def namespace_category_diff[T](
     return tuple(deltas)
 
 
-class HandleDelta(NamedTuple):
-    public_path: str
-    kind: NamespaceDiffKind
-    current: AgentDataPlaneHandleObservation | None
-    previous: AgentDataPlaneHandleObservation | None
-
-
 def variable_deltas_between(
     current: AgentDataPlaneNamespaceObservation | None,
     previous: AgentDataPlaneNamespaceObservation | None,
@@ -168,17 +139,19 @@ def variable_deltas_between(
     )
 
 
+class HandleDelta(NamedTuple):
+    public_path: str
+    type_label: str
+    kind: NamespaceDiffKind
+    current: AgentDataPlaneHandleObservation | None
+    previous: AgentDataPlaneHandleObservation | None
+
+
 def handle_deltas_between(
     current: AgentDataPlaneNamespaceObservation | None,
     previous: AgentDataPlaneNamespaceObservation | None,
 ) -> tuple[HandleDelta, ...]:
-    """The Handles that differ between two observations.
-
-    What a Step's code changed is read from what the sandbox observed on both
-    sides. The Operation facts the Host adds to the prompt observation are not
-    on the post-execution one, so comparing them would report every such Handle
-    changed.
-    """
+    """The Handles that differ between two observations."""
 
     current_by_path = (
         {}
@@ -191,7 +164,8 @@ def handle_deltas_between(
         else {handle.public_path: handle for handle in previous.handles}
     )
     deltas: list[HandleDelta] = []
-    for public_path in sorted(current_by_path.keys() | previous_by_path.keys()):
+    by_path = previous_by_path | current_by_path
+    for public_path in sorted(by_path):
         current_handle = current_by_path.get(public_path)
         previous_handle = previous_by_path.get(public_path)
         if current_handle is None:
@@ -206,7 +180,15 @@ def handle_deltas_between(
             continue
         else:
             kind = NamespaceDiffKind.CHANGED
-        deltas.append(HandleDelta(public_path, kind, current_handle, previous_handle))
+        deltas.append(
+            HandleDelta(
+                public_path,
+                by_path[public_path].handle_type,
+                kind,
+                current_handle,
+                previous_handle,
+            )
+        )
     return tuple(deltas)
 
 
@@ -217,19 +199,16 @@ def _functions_differ(
         current.signature != previous.signature
         or current.documentation_summary != previous.documentation_summary
         or current.is_coroutine != previous.is_coroutine
-        or current.last_modified_step_id != previous.last_modified_step_id
     )
 
 
 def step_namespace_change_counts(
     published: AgentDataPlaneNamespaceObservation,
     shown: AgentDataPlaneNamespaceObservation | None,
+    *,
+    variable_deltas: tuple[NamespaceItemDelta, ...],
 ) -> StepNamespaceChangeCounts:
-    """How many Variables, Functions and Handles differ, per class.
-
-    Counts the rows the same two observations list. A Step that was shown
-    nothing counts against an empty predecessor.
-    """
+    """How many Variables, Functions and Handles differ, per class."""
 
     previous_functions = (
         {}
@@ -240,7 +219,7 @@ def step_namespace_change_counts(
         function.public_path: function for function in published.functions
     }
     return StepNamespaceChangeCounts(
-        variables=len(variable_deltas_between(published, shown)),
+        variables=len(variable_deltas),
         functions=sum(
             public_path not in current_functions
             or public_path not in previous_functions
@@ -253,16 +232,106 @@ def step_namespace_change_counts(
     )
 
 
+def _bound_head_call(text: str) -> str:
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= _HEAD_CALL_MAX_CHARS:
+        return collapsed
+    return f"{collapsed[: _HEAD_CALL_MAX_CHARS - 1].rstrip()}…"
+
+
+def _first_call_node(root: ast.AST) -> tuple[ast.Call, bool] | None:
+    """Return the first Call in source order and whether it is directly awaited."""
+
+    stack: list[ast.AST] = [root]
+    visited = 0
+    while stack:
+        visited += 1
+        if visited > _HEAD_CALL_MAX_WALK_NODES:
+            return None
+        node = stack.pop()
+        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
+            return node.value, True
+        if isinstance(node, ast.Call):
+            return node, False
+        children = list(ast.iter_child_nodes(node))
+        if children:
+            stack.extend(reversed(children))
+    return None
+
+
+def _is_skipped_head_stmt(stmt: ast.stmt) -> bool:
+    if isinstance(
+        stmt,
+        (
+            ast.Import,
+            ast.ImportFrom,
+            ast.Pass,
+            ast.FunctionDef,
+            ast.AsyncFunctionDef,
+            ast.ClassDef,
+        ),
+    ):
+        return True
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
+
+
+def _source_segment(code: str, node: ast.AST) -> str | None:
+    try:
+        return ast.get_source_segment(code, node)
+    except (ValueError, RecursionError, MemoryError):
+        return None
+
+
+def code_head_call(code: str) -> str | None:
+    """First top-level call in canonical Python code, reduced to one bounded line.
+
+    Total on any string: oversized, malformed, or deeply nested inputs return
+    ``None`` instead of raising into a CodeRun submission commit.
+    """
+
+    if not code or len(code) > _HEAD_CALL_MAX_SOURCE_CHARS or "\x00" in code:
+        return None
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    for stmt in tree.body:
+        if _is_skipped_head_stmt(stmt):
+            continue
+        found = _first_call_node(stmt)
+        if found is None:
+            continue
+        segment = _source_segment(code, stmt)
+        if segment is not None and "\n" not in segment.strip():
+            return _bound_head_call(segment.strip())
+        call, awaited = found
+        func_text = _source_segment(code, call.func)
+        if not func_text:
+            continue
+        call_summary = f"{'await ' if awaited else ''}{func_text.strip()}(...)"
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target_text = _source_segment(code, stmt.targets[0])
+            if target_text and "\n" not in target_text:
+                return _bound_head_call(f"{target_text.strip()} = {call_summary}")
+        if isinstance(stmt, ast.AnnAssign):
+            target_text = _source_segment(code, stmt.target)
+            if target_text and "\n" not in target_text:
+                return _bound_head_call(f"{target_text.strip()} = {call_summary}")
+        return _bound_head_call(call_summary)
+    return None
+
+
 __all__ = [
     "HandleDelta",
     "NamespaceDiffKind",
     "NamespaceItemDelta",
-    "TextSizeDelta",
-    "TextSizeMeasurement",
+    "code_head_call",
     "handle_deltas_between",
     "namespace_category_diff",
     "step_namespace_change_counts",
-    "text_size",
-    "text_size_delta",
     "variable_deltas_between",
 ]

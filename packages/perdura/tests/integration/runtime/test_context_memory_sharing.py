@@ -8,8 +8,10 @@ import pytest
 from anyio import Lock
 from helpers.authorized_memory_store import AuthorizedMemoryStore
 from helpers.builtin_plugins import builtin_implementations
-from helpers.context_execution import bind_responsible, read_responsible
+from helpers.conversation_rows import code_call, running_code
+from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.instance_state import build_empty_instance_state
+from helpers.work_rows import queued_inference
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.context_resources import (
     ContextResourceGrant,
@@ -17,12 +19,12 @@ from perdura.abi.context_resources import (
     SharedContextResource,
 )
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_records import MemoryRecord
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_memory_access import NativeMemoryCaller
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.runtime.context_memory_access import LocalContextMemoryAccess
@@ -30,79 +32,82 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     AuthorizedMemoryRuntime,
     SerializedMemoryRuntime,
 )
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.configuration_rows import (
+    keep_configuration,
+    kept_configuration,
+)
+from perdura.kernel.context.inference_commands import active_inference
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    RESOURCE_GRANT,
+    ContextTransaction,
+    context_of,
+)
 from perdura.kernel.instance.context_provisioning import ContextDirectory
-from perdura.kernel.run.models import RunInvocation
-from perdura.primitive.identities import ContextId, MessageId, OperationId, RunId
+from perdura.primitive.identities import ContextId, MessageId, OperationId
 
-pytestmark = pytest.mark.contract_family("runtime.memory")
 ROOT = ContextId("personal")
 CHILD = ContextId("research")
 PREFERENCE = "preferences/report-format.md"
 NOTE = "notes/local.md"
 
 
-class Snapshots:
+class Snapshots(HeldContexts):
     def __init__(self):
         root = ContextRecord(
             context_id=ROOT,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("open-root"),
         )
-        state = bind_responsible(
-            ContextState(
-                record=ContextRecord(
-                    context_id=CHILD,
-                    parent_context_id=ROOT,
-                    layer=AgentRole.WORKSPACE,
-                    title="Research",
-                    goal="",
-                    opened_message_id=MessageId("open-child"),
-                )
-            )
+        child = ContextRecord(
+            context_id=CHILD,
+            parent_context_id=ROOT,
+            layer=AgentRole.WORKSPACE,
+            title="Research",
+            instructions="",
+            opened_message_id=MessageId("open-child"),
         )
-        lineage = ContextLineage(nodes=(root, state.record))
-        state = admit_run(
-            state,
-            RunInvocation(
+        held = HeldContext(child)
+        admitted = resolve_context(ContextLineage(nodes=(root, child)))
+        submission, claim, run = running_code("write")
+        call = code_call("write", "memory.write_entry", {})
+
+        def working(tx: ContextTransaction) -> None:
+            """The Inference's code runs and makes the call that uses memory."""
+
+            turn = queued_inference(
+                "turn",
                 context_id=CHILD,
-                run_id=RunId("report"),
-                operation_id=OperationId("admit"),
-            ),
-            lineage,
-            configuration=resolve_context(lineage),
-            responsible=read_responsible(state),
-            system_recovery_ceiling=3,
-        )
-        run = state.runs[0].model_copy(update={"phase": RunPhase.RUNNING})
-        self.states = {
-            ROOT: ContextState(
-                record=root,
-            ),
-            CHILD: state.model_copy(update={"runs": (run,)}),
-        }
+                configuration_ref=keep_configuration(tx, admitted),
+            )
+            tx.put(
+                turn,
+                submission.model_copy(
+                    update={"context_id": CHILD, "inference_origin": turn.origin}
+                ),
+                claim.model_copy(update={"context_id": CHILD}),
+                run,
+                call.model_copy(update={"context_id": CHILD}),
+            )
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
+        held.write(working)
+        super().__init__((HeldContext(root), held))
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return self.states[context_id]
-
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        return self.states[context_id]
+    async def read_resource_grants(
+        self, context_id: ContextId
+    ) -> tuple[ContextResourceGrant, ...]:
+        return self.now_at_once(context_id).record.declarations.resource_grants
 
     def share(self, access: FileAccess | None) -> None:
-        state = self.states[ROOT]
         grants = (
             ()
             if access is None
@@ -116,13 +121,15 @@ class Snapshots:
                 ),
             )
         )
-        record = state.record.model_copy(
-            update={
-                "revision": state.record.revision + 1,
-                "declarations": ContextDeclarations(resource_grants=grants),
-            }
-        )
-        self.states[ROOT] = state.model_copy(update={"record": record})
+
+        def change(tx: ContextTransaction) -> None:
+            tx.delete(*tx.all(RESOURCE_GRANT))
+            tx.put(
+                tx.context.model_copy(update={"revision": tx.context.revision + 1}),
+                *grants,
+            )
+
+        self.at(ROOT).write(change)
 
 
 class Materializer:
@@ -144,6 +151,25 @@ class Sharing:
     child: AuthorizedMemoryStore
     shared: AuthorizedMemoryRuntime
     local: AuthorizedMemoryRuntime
+
+
+def _reader(context: HeldContext) -> NativeMemoryCaller:
+    """The call of the Context's running code, as a reader of a memory."""
+
+    def question(rows: ContextRows) -> NativeMemoryCaller:
+        inference = active_inference(rows)
+        assert inference is not None
+        return NativeMemoryCaller(
+            context_id=context_of(rows).context_id,
+            configuration=kept_configuration(rows, inference.configuration_ref),
+            permission_goal_epoch=context_of(rows).permission_goal_epoch,
+            security=inference.request_flags,
+            inference=inference,
+            operation_id=OperationId("call-write"),
+            claim_id=MessageId("claim-write"),
+        )
+
+    return context.ask(question)
 
 
 @pytest.fixture
@@ -190,7 +216,7 @@ async def sharing(tmp_path: Path) -> AsyncIterator[Sharing]:
             description="Local research",
         )
     )
-    run = snapshots.states[CHILD].runs[0]
+    reader = _reader(snapshots.at(CHILD))
     root_resource = access.bind_resource(ROOT, root.root)
     child_resource = access.bind_resource(CHILD, child.root)
     try:
@@ -202,14 +228,14 @@ async def sharing(tmp_path: Path) -> AsyncIterator[Sharing]:
             AuthorizedMemoryRuntime(
                 SerializedMemoryRuntime(root, ROOT, Lock()),
                 ROOT,
-                run,
+                reader,
                 access,
                 root_resource,
             ),
             AuthorizedMemoryRuntime(
                 SerializedMemoryRuntime(child, CHILD, Lock()),
                 CHILD,
-                run,
+                reader,
                 access,
                 child_resource,
             ),
@@ -280,12 +306,10 @@ async def test_closed_sibling_source_refuses_retained_grant_without_closing_read
 ) -> None:
     source_id = ContextId("shared-sibling")
     sharing.snapshots.share(FileAccess.READ_ONLY)
-    source_record = sharing.snapshots.states[ROOT].record.model_copy(
+    source_record = sharing.snapshots.now_at_once(ROOT).record.model_copy(
         update={"context_id": source_id, "parent_context_id": ROOT}
     )
-    sharing.snapshots.states[source_id] = ContextState(
-        record=source_record,
-    )
+    sharing.snapshots.add(HeldContext(source_record))
     source = AuthorizedMemoryStore(
         sharing.access.directories.memory(source_id),
         context_id=source_id,
@@ -299,21 +323,20 @@ async def test_closed_sibling_source_refuses_retained_grant_without_closing_read
         borrowed = AuthorizedMemoryRuntime(
             SerializedMemoryRuntime(source, source_id, Lock()),
             source_id,
-            sharing.snapshots.states[CHILD].runs[0],
+            _reader(sharing.snapshots.at(CHILD)),
             sharing.access,
             resource,
         )
         assert (await borrowed.get(PREFERENCE)).content == record.content
-        state = sharing.snapshots.states[source_id]
-        sharing.snapshots.states[source_id] = state.model_copy(
-            update={
-                "record": state.record.model_copy(
+        sharing.snapshots.at(source_id).write(
+            lambda tx: tx.put(
+                tx.context.model_copy(
                     update={
                         "lifecycle": ContextLifecycle.CLOSED,
-                        "revision": state.record.revision + 1,
+                        "revision": tx.context.revision + 1,
                     }
                 )
-            }
+            )
         )
         with pytest.raises(ContextAccessDenied):
             await borrowed.get(PREFERENCE)

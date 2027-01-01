@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -14,7 +14,6 @@ from perdura.abi.execution.context import (
     FilesystemCreationPort,
     FilesystemSourcePort,
     FilesystemTargetPort,
-    StepKernelCtx,
 )
 from perdura.abi.execution.context_operations import ContextOperationPort
 from perdura.abi.execution.deadline import LocalDeadline
@@ -43,6 +42,7 @@ from perdura.abi.execution.verified_route import (
     VerifiedRoute,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.email import (
     EmailConnectionLifecyclePort,
     EmailOperationPort,
@@ -55,7 +55,6 @@ from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.observation_shown import ObservationShownFact
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
-    FilesystemObjectExtent,
     FilesystemRefusalAliases,
     LivePermissionResolver,
     PermissionDisclosureContext,
@@ -72,25 +71,27 @@ from perdura.abi.plugin.runtime_settings import (
 )
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
+from perdura.app.plugin_host.runtime_config_binding import RuntimeConfigResolver
 from perdura.infra.runtime.execution.host_execution_file_admission import (
     CurrentFilePolicyResolver,
     HostExecutionFileAdmission,
     filesystem_refusal_error,
 )
-from perdura.infra.runtime.execution.provider_owned_tool_effects import (
-    ProviderSessionOwnership,
+from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
+from perdura.infra.runtime.execution.provider_session_ownership import (
+    RuntimeProviderSessionOwnership,
 )
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.infra.runtime.filesystem_grant import (
     grant_filesystem_route,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
+    FilesystemViewLookup,
     HostFilesystemResources,
-    NativeFilesystemViews,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
@@ -102,33 +103,8 @@ from perdura.primitive.identities import (
 from returns.result import Success
 
 
-class RuntimeConfigResolver(Protocol):
-    async def __call__(self, plugin_name: str) -> ToolRuntimeConfigServicePort: ...
-
-
 class PackageMcpServerResolver(Protocol):
     def __call__(self) -> Awaitable[tuple[PackageMcpServer, ...]]: ...
-
-
-class MemoryRuntimeResolver(Protocol):
-    """Exact Context memory providers and current access for this Run."""
-
-    @property
-    def owners(self) -> tuple[ContextId, ...]: ...
-    async def authorize(self, owner: ContextId, access: FileAccess) -> None: ...
-    def __call__(self, owner: ContextId) -> MemoryRuntime | None: ...
-
-
-class RunOwnedOperationBuilder(Protocol):
-    def __call__(
-        self,
-        *,
-        operation_id: OperationId,
-        operation_origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-        mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = (),
-    ) -> RunOwnedOperationPort: ...
 
 
 @dataclass(frozen=True)
@@ -138,15 +114,15 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     context_id: ContextId
     context_lineage: tuple[ContextId, ...]
     workspace_context_id: ContextId | None
-    run_id: RunId
-    step_id: StepId
+    run_id: RunId | None
+    step_id: StepId | None
     operation_id: OperationId
     operation_origin: OperationOrigin
     request: SyscallRequest
     workdir: Path | None
     private_root: Path
     filesystem_projection: ContextFilesystemProjection
-    filesystem_views: NativeFilesystemViews
+    filesystem_views: FilesystemViewLookup
     file_policy_resolver: CurrentFilePolicyResolver
     execution_profile_resolver: Callable[[CurrentFilePolicy], ExecutionFilesystemPlan]
     runtime_root: Path
@@ -154,10 +130,9 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     media_inputs_root: Path
     shared_dir: Path | None
     settings: ExecutionSettings
-    input_resource_ids: tuple[ResourceId, ...]
+    process_boundary_resolver: Callable[[], ResolvedProcessBoundary]
+    sandbox_profile_resolver: Callable[[], SandboxProfile]
     readonly_resource_roots: tuple[Path, ...]
-    effective_sandbox_profile: SandboxProfile
-    process_boundary: ResolvedProcessBoundary
     pending_signals: frozenset[AgentSignal]
     runtime_config_resolver: RuntimeConfigResolver
     memory_runtime_resolver: MemoryRuntimeResolver
@@ -175,11 +150,24 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     package_mcp_server_resolver: PackageMcpServerResolver | None = None
     active_model_metadata: SelectedProviderModelMetadata | None = None
     provider_capability_resolver: ProviderCapabilityResolver | None = None
-    provider_session_ownership: ProviderSessionOwnership | None = None
+    provider_session_ownership: RuntimeProviderSessionOwnership | None = None
     step_index: int | None = None
     publication_profile_resolver: (
         Callable[[CurrentFilePolicy], SandboxProfile] | None
     ) = None
+
+    @property
+    def process_boundary(self) -> ResolvedProcessBoundary:
+        """The boundary of a process this call starts now."""
+        return self.process_boundary_resolver()
+
+    @property
+    def effective_sandbox_profile(self) -> SandboxProfile:
+        return self.sandbox_profile_resolver()
+
+    @property
+    def input_resource_ids(self) -> tuple[ResourceId, ...]:
+        return ()
 
     @property
     def filesystem_ownership(self) -> tuple[PermissionRequirement, ...]:
@@ -418,152 +406,27 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
+        needs_its_code: bool = False,
         claim: EffectClaim,
     ) -> GrantedObject | None:
         operations = self.run_owned_operations
-        if isinstance(operations, PreparedEffectAdmission):
-            return await operations.admit_prepared_effect(
+        if isinstance(operations, RunOwnedOperations):
+            return await operations.call.admit_prepared_effect(
                 requirements,
                 reason=reason,
                 ownership=ownership,
                 disclosure=disclosure,
                 refusal_aliases=refusal_aliases,
                 display=display,
+                needs_its_code=needs_its_code,
                 claim=claim,
             )
         await claim()
         return None
 
 
-@dataclass(frozen=True)
-class LiveStepKernelContextFactory:
-    """Bind stable Task capabilities and create a fresh context per request."""
-
-    context_id: ContextId
-    context_lineage: tuple[ContextId, ...]
-    workspace_context_id: ContextId | None
-    run_id: RunId
-    workdir: Path | None
-    private_root: Path
-    filesystem_projection: ContextFilesystemProjection
-    filesystem_views: NativeFilesystemViews
-    file_policy_resolver: CurrentFilePolicyResolver
-    execution_profile_resolver: Callable[[CurrentFilePolicy], ExecutionFilesystemPlan]
-    runtime_root: Path
-    environment_root: Path
-    media_inputs_root: Path
-    shared_dir: Path | None
-    effective_sandbox_profile: SandboxProfile
-    process_boundary: ResolvedProcessBoundary
-    settings: ExecutionSettings
-    input_resource_ids: tuple[ResourceId, ...]
-    readonly_resource_roots: tuple[Path, ...]
-    pending_signals: frozenset[AgentSignal]
-    runtime_config_resolver: RuntimeConfigResolver
-    memory_runtime_resolver: MemoryRuntimeResolver
-    run_owned_operation_builder: RunOwnedOperationBuilder
-    context_operations: ContextOperationPort
-    live_permissions: LivePermissionResolver
-    gateway_sessions: GatewaySessionLifecyclePort
-    email_connections: EmailConnectionLifecyclePort
-    email_operations: EmailOperationPort
-    im_operations: IMOperationPort
-    tool_docs_snapshot: ToolDocsSnapshot | None = None
-    network_egress_factory: (
-        Callable[[OperationId, StepId], NetworkEgressPort] | None
-    ) = None
-    task_session_controlled_routes: tuple[TaskSessionControlledEgressRoute, ...] = ()
-    package_mcp_server_resolver: PackageMcpServerResolver | None = None
-    active_model_metadata: SelectedProviderModelMetadata | None = None
-    provider_capability_resolver: ProviderCapabilityResolver | None = None
-    provider_session_ownership: ProviderSessionOwnership | None = None
-
-    mailbox_bindings: dict[StepId, tuple[StepRuntimeMailboxHandleBinding, ...]] = field(
-        default_factory=dict, compare=False
-    )
-
-    publication_profile_resolver: (
-        Callable[[CurrentFilePolicy], SandboxProfile] | None
-    ) = None
-
-    def bind_mailbox_handles(
-        self, step_id: StepId, bindings: tuple[StepRuntimeMailboxHandleBinding, ...]
-    ) -> None:
-        self.mailbox_bindings.clear()
-        self.mailbox_bindings[step_id] = bindings
-
-    def __call__(
-        self,
-        *,
-        request: SyscallRequest,
-        operation_id: OperationId,
-        operation_origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-        step_index: int | None = None,
-    ) -> StepKernelCtx:
-        operations = self.run_owned_operation_builder(
-            operation_id=operation_id,
-            operation_origin=operation_origin,
-            step_id=step_id,
-            deadline=deadline,
-            mailbox_handle_bindings=self.mailbox_bindings.get(step_id, ()),
-        )
-        return LiveStepKernelContext(
-            context_id=self.context_id,
-            context_lineage=self.context_lineage,
-            workspace_context_id=self.workspace_context_id,
-            run_id=self.run_id,
-            step_id=step_id,
-            operation_id=operation_id,
-            operation_origin=operation_origin,
-            request=request,
-            workdir=self.workdir,
-            private_root=self.private_root,
-            filesystem_projection=self.filesystem_projection,
-            filesystem_views=self.filesystem_views,
-            file_policy_resolver=self.file_policy_resolver,
-            execution_profile_resolver=self.execution_profile_resolver,
-            publication_profile_resolver=self.publication_profile_resolver,
-            runtime_root=self.runtime_root,
-            environment_root=self.environment_root,
-            media_inputs_root=self.media_inputs_root,
-            shared_dir=self.shared_dir,
-            settings=self.settings,
-            active_model_metadata=self.active_model_metadata,
-            provider_capability_resolver=self.provider_capability_resolver,
-            provider_session_ownership=self.provider_session_ownership,
-            tool_docs_snapshot=self.tool_docs_snapshot,
-            live_permissions=self.live_permissions,
-            input_resource_ids=self.input_resource_ids,
-            readonly_resource_roots=self.readonly_resource_roots,
-            effective_sandbox_profile=self.effective_sandbox_profile,
-            process_boundary=self.process_boundary,
-            pending_signals=self.pending_signals,
-            runtime_config_resolver=self.runtime_config_resolver,
-            package_mcp_server_resolver=self.package_mcp_server_resolver,
-            memory_runtime_resolver=self.memory_runtime_resolver,
-            context_operations=self.context_operations,
-            run_owned_operations=operations,
-            gateway_sessions=self.gateway_sessions,
-            email_connections=self.email_connections,
-            email_operations=self.email_operations,
-            im_operations=self.im_operations,
-            network_egress=None
-            if self.network_egress_factory is None
-            else self.network_egress_factory(operation_id, step_id),
-            task_session_controlled_routes=self.task_session_controlled_routes,
-            deadline=deadline,
-            step_index=step_index,
-        )
-
-
 __all__ = [
     "CurrentFilePolicyResolver",
     "LiveStepKernelContext",
-    "LiveStepKernelContextFactory",
-    "MemoryRuntimeResolver",
     "PackageMcpServerResolver",
-    "RunOwnedOperationBuilder",
-    "RuntimeConfigResolver",
 ]

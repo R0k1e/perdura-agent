@@ -1,0 +1,66 @@
+"""Reviewed persisted shapes of the Context work rows and Messages."""
+
+from __future__ import annotations
+
+from perdura.abi.notice.message_name import MessageName
+from perdura.infra.persistence.structure_digests.structure import PersistedStructure
+
+ROWS: dict[str, PersistedStructure] = {
+    "work_item": PersistedStructure(
+        digest="0f7d59517de8bf02350ec292ea6f9509c697b9732279c714bcc52fd08bd1734d"  # pragma: allowlist secret
+    ),
+    "work_terminal": PersistedStructure(
+        digest="fe6cc18b424c129e34d469b1e403ca158729250bf4bc351cfcd513323248449b"  # pragma: allowlist secret
+    ),
+    "delegation": PersistedStructure(
+        digest="b9266af27c464082fc340dc87cab32b11c3b3e7ae8eb64f387911686c26701a9"  # pragma: allowlist secret
+    ),
+    "result_version": PersistedStructure(
+        digest="a84f4cfee26c6696a93ff72af39153224583f4b2a12322d371cb46cac5089245"  # pragma: allowlist secret
+    ),
+    "result_publication": PersistedStructure(
+        digest="9a0346ea5a159ba55e150db1d12369930266b2e4242c5806bfba44f790f6672d"  # pragma: allowlist secret
+    ),
+}
+
+STRUCTURES: dict[MessageName, PersistedStructure] = {
+    MessageName("work.delegated"): PersistedStructure(
+        digest="5ab3e5b09544f265702a4234afc0040d7fdd52955ad8ad7e077a87db7d503d20"  # pragma: allowlist secret
+    ),
+    MessageName("work.delegation_settled"): PersistedStructure(
+        digest="b1d91534e6e2960abcadd5a2604bc939143b22a5535e80070834e9881617d8eb"  # pragma: allowlist secret
+    ),
+    MessageName("work.delegation_owner_lost"): PersistedStructure(
+        digest="73289ca5f5868f064671b1c47849a9ba2ac8d206b9a38e7f3d6c5c72fab9500e"  # pragma: allowlist secret
+    ),
+    MessageName("work.delegation_owner_stopped"): PersistedStructure(
+        digest="c137eb1b47f8bccb18bdd21dc621121395783a6f6a44163857de702b3fc30d3b"  # pragma: allowlist secret
+    ),
+    MessageName("work.cancel_requested"): PersistedStructure(
+        digest="68509364f57f2727276668c6fb22d81fff6554eedc82d34bd143e7c50f8d2f83"  # pragma: allowlist secret
+    ),
+    MessageName("work.idle_reminded"): PersistedStructure(
+        digest="0253a25cd925d9a2c5dc19ca7364b916cd97fb82e593ad73ea1a7072a20ebf77"  # pragma: allowlist secret
+    ),
+    MessageName("result.version_published"): PersistedStructure(
+        digest="572af82f8dad9d0724f63acec7d4ece0aa4c9e8fd270306fe5d661b9da064c7e"  # pragma: allowlist secret
+    ),
+    MessageName("context.result_delivered"): PersistedStructure(
+        digest="6925297d9c54c8caec1bd89ea7d3559cca50b22bdad71a6073c969e3f573739f"  # pragma: allowlist secret
+    ),
+    MessageName("work.cancelled"): PersistedStructure(
+        digest="da4bcf654abd697f179f171322b79ebc1f88a83e64f7555eeb87a7936412bf80"
+    ),
+    MessageName("work.completed"): PersistedStructure(
+        digest="f2a2682959cf26e3ae320d4d7712ccc4ad3b3380adc697513571c1176815b553"
+    ),
+    MessageName("work.created"): PersistedStructure(
+        digest="52eef00535fa8a0cc990821a58c87e44aa0880fef2a8a7aa8daaa0902e50b432"
+    ),
+    MessageName("work.updated"): PersistedStructure(
+        digest="6a9573e95359425e1a888922d0a238aa856a496ccb904931b0eb1e8ef94fadb2"
+    ),
+    MessageName("work.started"): PersistedStructure(
+        digest="20a4e2326aa753ff37dcb71f5df5945a57e00ef2c55b71d57791f82204b3fdb1"
+    ),
+}

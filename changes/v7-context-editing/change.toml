@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-context-editing"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member is phase P4: Agent-edited context."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "1eb8891cdd544b9f212d904a9d759e547d1bfcab" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The model context is a stored snapshot of five segments, and every segment except the system segment is edited by the Agent through plain lists on me.context that the Runtime diffs at settlement."
+acceptance = ["Tail pruning and current-state edits take effect on the next inference without breaking the cached prefix.", "Required items are restored when deleted, standing and history edits outside Maintenance are refused with a reason, and concurrent edits to the same id keep the first settlement."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Maintenance is a maintenance-mode inference whose code edits a frozen revision page by page and publishes standing and history atomically, triggered by idle, budget pressure, milestones, source change or me.maintain."
+acceptance = ["An over-budget Context completes maintenance; paged editing keeps unread pages and messages arriving during maintenance are not lost.", "A failed or interrupted maintenance keeps the previous revision."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The Runtime writes no summary: the code-history summary and Compression Step are deleted, and the only fallback after maintenance is omitting the oldest tail entries with their ids shown."
+acceptance = ["Runtime summary generation and the old compression path are deleted with their tests.", "Prompt cache and cost are compared against the P0 baseline."]
+
+[change.contract.autonomy]
+allowed = ["Delete the replaced summary, compression and context-assembly paths, their tests and their documentation within the plan's sections 7.1 to 7.4 and the matching rows of sections 12 and 12.1"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-003"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

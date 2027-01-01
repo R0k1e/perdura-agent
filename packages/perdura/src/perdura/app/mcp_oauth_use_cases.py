@@ -5,26 +5,35 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from enum import StrEnum, unique
+from functools import partial
 from typing import Protocol
 from urllib.parse import urlsplit
+from uuid import uuid4
 
+import anyio
 import httpx
+from loguru import logger
+from perdura.abi.plugin.mcp_oauth import McpOAuthRenewalUnavailable
 from perdura.abi.plugin.runtime_settings import MCPSettingsView, McpTransport
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.app.mcp_oauth_protocol import (
+    MCP_OAUTH_CALLBACK_PATH,
     ClientRegistration,
     McpOAuthProtocolClient,
+    OAuthTokenSet,
     build_authorization_request,
     build_token_request,
     union_scopes,
     validate_callback_issuer,
 )
 from perdura.app.plugin.catalog import PluginCatalogRuntime
+from perdura.app.secret_reads import with_secrets
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PluginName
+from perdura.primitive.identities import CommandId, ContextId, PluginName
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -73,6 +82,9 @@ class McpOAuthGrant(BaseModel):
     scopes: tuple[str, ...] = ()
     access_token: OpaqueSecretRef
     refresh_token: OpaqueSecretRef | None = None
+    # When the Host renews the access token unasked; None when the server
+    # did not say how long it lasts.
+    renews_at: float | None = None
 
 
 class McpOAuthStatePort(Protocol):
@@ -144,6 +156,7 @@ class McpOAuthServerResolver(Protocol):
         runtime: PluginCatalogRuntime,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: IdempotencyKey,
     ) -> Awaitable[None]: ...
 
 
@@ -161,53 +174,8 @@ class PackageMcpOAuthServerPort(Protocol):
         runtime: PluginCatalogRuntime,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: IdempotencyKey,
     ) -> None: ...
-
-
-class McpOAuthApplicationServicePort(Protocol):
-    """Everything an adapter may reach on the OAuth application service."""
-
-    async def begin(
-        self,
-        runtime: PluginCatalogRuntime,
-        connect_id: str,
-        *,
-        scopes: tuple[str, ...],
-        client: ClientRegistration,
-        operation_key: IdempotencyKey | None = None,
-    ) -> McpOAuthAuthorizationStartView: ...
-
-    async def callback(
-        self,
-        runtime: PluginCatalogRuntime,
-        *,
-        state: str,
-        issuer: str | None,
-        code: str | None,
-        error: str | None = None,
-        error_description: str | None = None,
-    ) -> McpOAuthCallbackView: ...
-
-    async def status(
-        self,
-        runtime: PluginCatalogRuntime,
-        connect_id: str,
-    ) -> McpOAuthCallbackView: ...
-
-    async def refresh(
-        self,
-        runtime: PluginCatalogRuntime,
-        connect_id: str,
-    ) -> McpOAuthCallbackView: ...
-
-    async def begin_step_up(
-        self,
-        runtime: PluginCatalogRuntime,
-        connect_id: str,
-        required_scopes: tuple[str, ...],
-        *,
-        operation_key: IdempotencyKey | None = None,
-    ) -> McpOAuthAuthorizationStartView: ...
 
 
 class McpOAuthPluginConfigWriter(Protocol):
@@ -274,6 +242,7 @@ class OwnerlessMcpOAuthServerResolver:
         runtime: PluginCatalogRuntime,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: IdempotencyKey,
     ) -> None:
         config = runtime.state.plugins.config_for(PluginName(descriptor.plugin_name))
         if not isinstance(config, ValidatedPluginConfig):
@@ -296,18 +265,23 @@ class OwnerlessMcpOAuthServerResolver:
         headers = dict(selected.headers)
         headers["Authorization"] = reference
         next_server = selected.model_copy(update={"headers": headers})
-        server_values: object = [
-            server.model_dump(mode="json")
-            for server in settings.servers
-            if server.name != descriptor.connect_id
-        ] + [next_server.model_dump(mode="json")]
-        values: dict[str, object] = {"servers": server_values}
+        values: dict[str, object] = {
+            "servers": [
+                (next_server if server is selected else server).model_dump(mode="json")
+                for server in settings.servers
+            ],
+            "credentials": [
+                credential.model_dump(mode="json")
+                for credential in settings.credentials
+            ],
+            "mcp_eager_activation": settings.mcp_eager_activation,
+        }
         await self._plugins.write_instance_config(
             runtime,
             descriptor.plugin_name,
             descriptor.plugin_version,
             values,
-            IdempotencyKey(f"mcp-oauth-bind-{reference.name}"),
+            idempotency_key,
         )
 
 
@@ -345,13 +319,16 @@ class PackageMcpOAuthServerResolver:
         runtime: PluginCatalogRuntime,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: IdempotencyKey,
     ) -> None:
         if descriptor.origin is not McpOAuthServerOrigin.PACKAGE:
             raise TypeError(
                 "package OAuth binding requires a package descriptor; "
                 f"connect_id={descriptor.connect_id!r} origin={descriptor.origin.value!r}"
             )
-        await self._port.bind_builtin_mcp_credential(runtime, descriptor, reference)
+        await self._port.bind_builtin_mcp_credential(
+            runtime, descriptor, reference, idempotency_key
+        )
 
 
 class CompositeMcpOAuthServerResolver:
@@ -380,14 +357,31 @@ class CompositeMcpOAuthServerResolver:
         runtime: PluginCatalogRuntime,
         descriptor: McpOAuthServerDescriptor,
         reference: OpaqueSecretRef,
+        idempotency_key: IdempotencyKey,
     ) -> None:
         if descriptor.origin is McpOAuthServerOrigin.PACKAGE:
-            await self._package.bind_access_token(runtime, descriptor, reference)
+            await self._package.bind_access_token(
+                runtime, descriptor, reference, idempotency_key
+            )
             return
-        await self._ownerless.bind_access_token(runtime, descriptor, reference)
+        await self._ownerless.bind_access_token(
+            runtime, descriptor, reference, idempotency_key
+        )
+
+
+class McpOAuthAccessTokens(Protocol):
+    """Where Agents resolve the token by the ordinary secret rules."""
+
+    async def store(self, name: str, value: str, command_id: CommandId) -> None: ...
+
+    async def holds(self, name: str) -> bool: ...
+
+    async def reaches(self, name: str, context_id: ContextId) -> bool: ...
 
 
 class McpOAuthSecretStore(Protocol):
+    """The refresh token and the newest access token, which only the Host reads."""
+
     async def write_instance_secret(
         self,
         runtime: PluginCatalogRuntime,
@@ -410,12 +404,18 @@ class McpOAuthApplicationService:
         state_store: McpOAuthStatePort,
         resolver: McpOAuthServerResolver,
         secrets: McpOAuthSecretStore,
+        access_tokens: McpOAuthAccessTokens,
         client_factory: Callable[[], httpx.AsyncClient],
+        clock: Callable[[], float],
     ) -> None:
         self._state_store = state_store
         self._resolver = resolver
         self._secrets = secrets
+        self._access_tokens = access_tokens
         self._client_factory = client_factory
+        self._clock = clock
+        # A server may accept each refresh token once, so one change at a time.
+        self._changes: defaultdict[str, anyio.Lock] = defaultdict(anyio.Lock)
 
     async def begin(
         self,
@@ -424,6 +424,7 @@ class McpOAuthApplicationService:
         *,
         scopes: tuple[str, ...],
         client: ClientRegistration,
+        host_url: str,
         operation_key: IdempotencyKey | None = None,
     ) -> McpOAuthAuthorizationStartView:
         descriptor = self._resolver.resolve(runtime, connect_id)
@@ -453,6 +454,7 @@ class McpOAuthApplicationService:
             state=attempt.state,
             code_challenge=code_challenge,
             scopes=normalized_scopes,
+            redirect_uri=_redirect_uri(host_url),
         )
         return McpOAuthAuthorizationStartView(
             connect_id=attempt.connect_id,
@@ -469,6 +471,7 @@ class McpOAuthApplicationService:
         state: str,
         issuer: str | None,
         code: str | None,
+        host_url: str,
         error: str | None = None,
         error_description: str | None = None,
     ) -> McpOAuthCallbackView:
@@ -511,36 +514,48 @@ class McpOAuthApplicationService:
                     resource=resource_metadata.resource,
                     code=code,
                     code_verifier=attempt.code_verifier,
+                    redirect_uri=_redirect_uri(host_url),
                 )
             )
-        access_ref = OpaqueSecretRef(name=_access_secret_name(attempt.connect_id))
-        await self._secrets.write_instance_secret(
-            runtime,
-            access_ref.name,
-            token_set.access_token,
-            IdempotencyKey(f"mcp-oauth-access-{attempt.attempt_id}"),
-        )
-        refresh_ref: OpaqueSecretRef | None = None
-        if token_set.refresh_token is not None:
-            refresh_ref = OpaqueSecretRef(name=_refresh_secret_name(attempt.connect_id))
-            await self._secrets.write_instance_secret(
+        async with self._changing(attempt.connect_id):
+            access_ref = OpaqueSecretRef(name=_access_secret_name(attempt.connect_id))
+            await self._access_tokens.store(
+                access_ref.name,
+                token_set.access_token,
+                CommandId(f"mcp-oauth-access-{attempt.attempt_id}"),
+            )
+            await self._keep_newest(
+                runtime, attempt.connect_id, token_set, attempt.attempt_id
+            )
+            refresh_ref: OpaqueSecretRef | None = None
+            if token_set.refresh_token is not None:
+                refresh_ref = OpaqueSecretRef(
+                    name=_refresh_secret_name(attempt.connect_id)
+                )
+                await self._secrets.write_instance_secret(
+                    runtime,
+                    refresh_ref.name,
+                    token_set.refresh_token,
+                    IdempotencyKey(f"mcp-oauth-refresh-{attempt.attempt_id}"),
+                )
+            await self._resolver.bind_access_token(
                 runtime,
-                refresh_ref.name,
-                token_set.refresh_token,
-                IdempotencyKey(f"mcp-oauth-refresh-{attempt.attempt_id}"),
+                descriptor,
+                access_ref,
+                IdempotencyKey(f"mcp-oauth-bind-{attempt.attempt_id}"),
             )
-        await self._resolver.bind_access_token(runtime, descriptor, access_ref)
-        self._state_store.save_grant(
-            McpOAuthGrant(
-                connect_id=attempt.connect_id,
-                resource=attempt.resource,
-                issuer=attempt.issuer,
-                client_id=attempt.client_id,
-                scopes=union_scopes(attempt.scopes, token_set.scope),
-                access_token=access_ref,
-                refresh_token=refresh_ref,
+            self._state_store.save_grant(
+                McpOAuthGrant(
+                    connect_id=attempt.connect_id,
+                    resource=attempt.resource,
+                    issuer=attempt.issuer,
+                    client_id=attempt.client_id,
+                    scopes=union_scopes(attempt.scopes, token_set.scope),
+                    access_token=access_ref,
+                    refresh_token=refresh_ref,
+                    renews_at=self._renews_at(token_set),
+                )
             )
-        )
         return McpOAuthCallbackView(
             connect_id=attempt.connect_id,
             status=McpOAuthStatus.AUTHORIZED,
@@ -560,11 +575,7 @@ class McpOAuthApplicationService:
                 connect_id=connect_id,
                 status=McpOAuthStatus.NEEDS_AUTHORIZATION,
             )
-        access_token = self._secrets.resolve_instance_secret(
-            runtime,
-            grant.access_token.name,
-        )
-        if access_token is None:
+        if not await self._access_tokens.holds(grant.access_token.name):
             return McpOAuthCallbackView(
                 connect_id=connect_id,
                 status=McpOAuthStatus.NEEDS_AUTHORIZATION,
@@ -584,6 +595,94 @@ class McpOAuthApplicationService:
         runtime: PluginCatalogRuntime,
         connect_id: str,
     ) -> McpOAuthCallbackView:
+        async with self._changing(connect_id):
+            return await self._refresh(runtime, connect_id)
+
+    async def renewed(
+        self,
+        runtime: PluginCatalogRuntime,
+        *,
+        connect_id: str,
+        context_id: ContextId,
+        secret_names: frozenset[str],
+        token: str,
+        refused: bool,
+    ) -> str | None:
+        """`McpSignIn.renewed`: callers that hold one old token cause one refresh.
+
+        The Agent's Contexts keep the token of the sign-in itself. A renewed one
+        stays with the Host, so a renewal changes no Context and ends no session.
+        """
+
+        grant = self._state_store.grant(connect_id)
+        if grant is None or grant.access_token.name not in secret_names:
+            return None
+        ends = grant.renews_at is not None and self._clock() >= grant.renews_at
+        if (
+            not refused
+            and not ends
+            and await self._newest(runtime, connect_id) == token
+        ):
+            return None
+        if not await self._access_tokens.reaches(grant.access_token.name, context_id):
+            return None
+        async with self._changing(connect_id):
+            newest = await self._newest(runtime, connect_id)
+            if newest is not None and newest != token:
+                return newest
+            if not refused and not ends:
+                return None
+            try:
+                renewed = await self._refresh(runtime, connect_id)
+            except (httpx.HTTPError, LookupError, ValueError) as error:
+                logger.warning(
+                    f"[mcp-oauth] sign-in not renewed connect_id={connect_id!r} "
+                    f"refused={refused}: {type(error).__name__}"
+                )
+                if refused:
+                    raise McpOAuthRenewalUnavailable(connect_id) from None
+                return None
+            if renewed.status is not McpOAuthStatus.AUTHORIZED:
+                return None
+            return await self._newest(runtime, connect_id)
+
+    async def _newest(
+        self, runtime: PluginCatalogRuntime, connect_id: str
+    ) -> str | None:
+        return await with_secrets(
+            partial(
+                self._secrets.resolve_instance_secret,
+                runtime,
+                _newest_secret_name(connect_id),
+            )
+        )
+
+    async def _keep_newest(
+        self,
+        runtime: PluginCatalogRuntime,
+        connect_id: str,
+        token_set: OAuthTokenSet,
+        key: str,
+    ) -> None:
+        await self._secrets.write_instance_secret(
+            runtime,
+            _newest_secret_name(connect_id),
+            token_set.access_token,
+            IdempotencyKey(f"mcp-oauth-newest-{key}"),
+        )
+
+    def _changing(self, connect_id: str) -> anyio.Lock:
+        return self._changes[connect_id]
+
+    def _renews_at(self, token_set: OAuthTokenSet) -> float | None:
+        lasts = token_set.expires_in
+        return None if lasts is None else self._clock() + lasts - min(60, lasts / 10)
+
+    async def _refresh(
+        self,
+        runtime: PluginCatalogRuntime,
+        connect_id: str,
+    ) -> McpOAuthCallbackView:
         grant = self._state_store.grant(connect_id)
         if grant is None or grant.refresh_token is None:
             return McpOAuthCallbackView(
@@ -592,9 +691,12 @@ class McpOAuthApplicationService:
                 scopes=() if grant is None else grant.scopes,
                 issuer=None if grant is None else grant.issuer,
             )
-        refresh_token = self._secrets.resolve_instance_secret(
-            runtime,
-            grant.refresh_token.name,
+        refresh_token = await with_secrets(
+            partial(
+                self._secrets.resolve_instance_secret,
+                runtime,
+                grant.refresh_token.name,
+            )
         )
         if refresh_token is None:
             return McpOAuthCallbackView(
@@ -629,25 +731,23 @@ class McpOAuthApplicationService:
                     connect_id=connect_id,
                     status=McpOAuthStatus.NEEDS_AUTHORIZATION,
                 )
-        await self._secrets.write_instance_secret(
-            runtime,
-            grant.access_token.name,
-            token_set.access_token,
-            IdempotencyKey(f"mcp-oauth-refresh-access-{_connect_digest(connect_id)}"),
-        )
-        refresh_ref = grant.refresh_token
+        # One key per refresh: a shared one would keep the first refreshed value.
+        renewal = uuid4().hex
+        # The old refresh token may be spent: the new one is stored first.
         if token_set.refresh_token is not None:
             await self._secrets.write_instance_secret(
                 runtime,
-                refresh_ref.name,
+                grant.refresh_token.name,
                 token_set.refresh_token,
-                IdempotencyKey(
-                    f"mcp-oauth-refresh-token-{_connect_digest(connect_id)}"
-                ),
+                IdempotencyKey(f"mcp-oauth-refresh-token-{renewal}"),
             )
-        await self._resolver.bind_access_token(runtime, descriptor, grant.access_token)
+        await self._keep_newest(runtime, connect_id, token_set, renewal)
         scopes = union_scopes(grant.scopes, token_set.scope)
-        self._state_store.save_grant(grant.model_copy(update={"scopes": scopes}))
+        self._state_store.save_grant(
+            grant.model_copy(
+                update={"scopes": scopes, "renews_at": self._renews_at(token_set)}
+            )
+        )
         return McpOAuthCallbackView(
             connect_id=connect_id,
             status=McpOAuthStatus.AUTHORIZED,
@@ -662,6 +762,7 @@ class McpOAuthApplicationService:
         connect_id: str,
         required_scopes: tuple[str, ...],
         *,
+        host_url: str,
         operation_key: IdempotencyKey | None = None,
     ) -> McpOAuthAuthorizationStartView:
         grant = self._state_store.grant(connect_id)
@@ -675,6 +776,7 @@ class McpOAuthApplicationService:
             connect_id,
             scopes=union_scopes(grant.scopes, required_scopes),
             client=ClientRegistration(client_id=grant.client_id),
+            host_url=host_url,
             operation_key=operation_key,
         )
 
@@ -691,6 +793,45 @@ class McpOAuthApplicationService:
         )
 
 
+class HostMcpSignIn:
+    """The `McpSignIn` that Plugins receive before the Host's services exist."""
+
+    def __init__(self) -> None:
+        self._bound: tuple[McpOAuthApplicationService, PluginCatalogRuntime] | None = (
+            None
+        )
+
+    def bind(
+        self, service: McpOAuthApplicationService, runtime: PluginCatalogRuntime
+    ) -> None:
+        self._bound = (service, runtime)
+
+    async def renewed(
+        self,
+        *,
+        connect_id: str,
+        context_id: ContextId,
+        secret_names: frozenset[str],
+        token: str,
+        refused: bool,
+    ) -> str | None:
+        if self._bound is None:
+            return None
+        service, runtime = self._bound
+        return await service.renewed(
+            runtime,
+            connect_id=connect_id,
+            context_id=context_id,
+            secret_names=secret_names,
+            token=token,
+            refused=refused,
+        )
+
+
+def _redirect_uri(host_url: str) -> str:
+    return host_url.rstrip("/") + MCP_OAUTH_CALLBACK_PATH
+
+
 def _new_code_verifier() -> str:
     return secrets.token_urlsafe(32)
 
@@ -702,6 +843,10 @@ def _code_challenge(code_verifier: str) -> str:
 
 def _access_secret_name(connect_id: str) -> str:
     return f"mcp.oauth.{_connect_digest(connect_id)}.access"
+
+
+def _newest_secret_name(connect_id: str) -> str:
+    return f"mcp.oauth.{_connect_digest(connect_id)}.newest"
 
 
 def _refresh_secret_name(connect_id: str) -> str:
@@ -728,8 +873,9 @@ def _require_same_resource(expected: str, actual: str) -> None:
 
 __all__ = [
     "CompositeMcpOAuthServerResolver",
+    "HostMcpSignIn",
+    "McpOAuthAccessTokens",
     "McpOAuthApplicationService",
-    "McpOAuthApplicationServicePort",
     "McpOAuthAttempt",
     "McpOAuthAuthorizationStartView",
     "McpOAuthCallbackView",

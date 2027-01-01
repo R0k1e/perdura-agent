@@ -26,7 +26,7 @@ export function arrivals(connectionId: string, items: readonly DashboardContextD
     if (before?.state !== "working" || state === "working") return [];
     const delivered = (item.result_head_count ?? 0) > before.results;
     if (!(state === "needs_you" || state === "failed" || (state === "idle" && delivered))) return [];
-    return [{ key: JSON.stringify([item.context_id, item.latest_run?.run_id ?? null, state]), target: { connectionId, contextId: item.context_id, runId: null } }];
+    return [{ key: JSON.stringify([item.context_id, item.latest_inference?.inference_id ?? null, state]), target: { connectionId, contextId: item.context_id, inferenceId: null } }];
   });
 }
 

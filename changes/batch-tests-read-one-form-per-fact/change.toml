@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "batch-tests-read-one-form-per-fact"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of the consolidation plan: tests that still build or read a form the core batch replaced are corrected."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "706065633f3bb91f3b4667fad39c602ca795704f" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Three test files that are red only because they use a replaced form prove the same things on the present form."
+acceptance = ["The model permission disclosure, released Instance rows and inbound addressing test files pass.", "Each test checks what it checked before.", "The product does not change."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and their helpers"]
+requires_confirmation = ["The product changes", "A test is deleted whose behaviour no other test proves"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Seed an admitted Inference where a test seeded a Run, and expect the always-allow entries the upgrade makes of released grants."

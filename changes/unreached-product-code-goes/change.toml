@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "unreached-product-code-goes"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: delete product code that production cannot reach or never reads and that needs no further decision, keeping every user-visible feature."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized deletion of unreached product code with no user-visible behaviour change as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Product code that no production path reaches, calls or reads is gone, and every user-visible feature behaves as before."
+acceptance = ["Each removed symbol has no remaining reference in product code.", "Focused tests of the neighbouring behaviour pass.", "Static checks pass."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Existing configuration files that state a removed key still load; the key is ignored with a log line."
+acceptance = ["A configuration naming provider_app_config, strategy_kind or another removed key starts and logs that the key is ignored."]
+
+[change.contract.autonomy]
+allowed = ["Delete unreached code and the tests that only exercise it", "Choose internal structure and helper names"]
+requires_confirmation = ["A change to a user-visible feature", "A change to the plugin platform", "A storage format change beyond the unreleased upgrade step"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Verify each item by search, delete it, and trim the tests that only exercised it."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Accept and ignore removed configuration keys at load."

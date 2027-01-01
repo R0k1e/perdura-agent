@@ -54,7 +54,7 @@ export function useWorkspaceNavigation() {
         return;
       }
     }
-    const snapshot = conversationTarget !== null ? { ...normalized, contextTarget: { ...conversationTarget, runId: null }, contextPage: "progress" as const, contextFocus: null } : normalized;
+    const snapshot = conversationTarget !== null ? { ...normalized, contextTarget: { ...conversationTarget, inferenceId: null }, contextPage: "progress" as const, contextFocus: null } : normalized;
     useWorkspaceStore.setState((state) => ({
       navigationRevision: state.navigationRevision + 1,
       activeCenterKind: snapshot.center,
@@ -68,8 +68,8 @@ export function useWorkspaceNavigation() {
       selectedSettingsSection: snapshot.settingsSection,
       selectedPluginTarget: snapshot.pluginTarget,
     }));
-    const runPageFromPreview = snapshot.preview === null && snapshot.contextPage === "records" && snapshot.contextFocus === null && previous.preview?.focus.kind === "run" && previous.preview.target.runId === snapshot.contextTarget?.runId && previous.preview.target.contextId === snapshot.contextTarget.contextId && previous.preview.target.connectionId === snapshot.contextTarget.connectionId;
-    writeWorkspaceUrl(snapshot, mode, mode === "push" ? { hadPriorFocus: previous.contextFocus !== null, ...(runPageFromPreview ? { runPageFromPreview: true } : {}), ...(snapshot.searchOpen && !previous.searchOpen ? { searchOverlayEntry: true } : {}), ...(snapshot.preview != null ? { previewOverlayEntry: true } : {}) } : undefined);
+    const inferencePageFromPreview = snapshot.preview === null && snapshot.contextPage === "records" && snapshot.contextFocus === null && previous.preview?.focus.kind === "inference" && previous.preview.target.inferenceId === snapshot.contextTarget?.inferenceId && previous.preview.target.contextId === snapshot.contextTarget.contextId && previous.preview.target.connectionId === snapshot.contextTarget.connectionId;
+    writeWorkspaceUrl(snapshot, mode, mode === "push" ? { hadPriorFocus: previous.contextFocus !== null, ...(inferencePageFromPreview ? { inferencePageFromPreview: true } : {}), ...(snapshot.searchOpen && !previous.searchOpen ? { searchOverlayEntry: true } : {}), ...(snapshot.preview != null ? { previewOverlayEntry: true } : {}) } : undefined);
   }, [openConversation, queryClient]);
   const snapshotFromCurrentWorkspace = useCallback(() => snapshotFromWorkspace(useWorkspaceStore.getState()), []);
   const openCenter = useCallback((center: WorkspaceCenterKind, mode: HistoryMode = "push", overrides?: Partial<WorkspaceUrlSnapshot>) => {
@@ -81,7 +81,7 @@ export function useWorkspaceNavigation() {
     if (!body && target.contextId !== personal?.context_id && page === "progress" && (focus?.kind === "receipt" || focus?.kind === "submission")) {
       const directory = queryClient?.getQueryData<DashboardWorkspaceDirectoryViewOutput>(queryKeys.contextDirectory(target.connectionId));
       const workspace = directory?.items.find(item => item.layer === "workspace" && (item.context_id === target.contextId || item.descendant_context_ids?.includes(target.contextId)));
-      const overview = { ...target, contextId: workspace?.context_id ?? target.contextId, runId: null };
+      const overview = { ...target, contextId: workspace?.context_id ?? target.contextId, inferenceId: null };
       const overviewShown = current.center === "work" && current.contextPage === "progress" && current.contextTarget?.connectionId === overview.connectionId && current.contextTarget?.contextId === overview.contextId;
       // Opening a receipt from the dated list keeps the workspace conversation out of the preview.
       if (!overviewShown && !(current.center === "receipts" && focus.kind === "receipt")) {
@@ -93,7 +93,7 @@ export function useWorkspaceNavigation() {
   }, [commitWorkspaceSnapshot, queryClient, snapshotFromCurrentWorkspace]);
   // A workspace's app as its own page.
   const openApp = useCallback((target: ContextTarget, applicationId: string) => {
-    commitWorkspaceSnapshot({ ...snapshotFromCurrentWorkspace(), center: "app", contextTarget: { ...target, runId: null }, contextPage: "progress", contextFocus: { kind: "application", applicationId }, searchOpen: false, preview: null }, "push", true);
+    commitWorkspaceSnapshot({ ...snapshotFromCurrentWorkspace(), center: "app", contextTarget: { ...target, inferenceId: null }, contextPage: "progress", contextFocus: { kind: "application", applicationId }, searchOpen: false, preview: null }, "push", true);
   }, [commitWorkspaceSnapshot, snapshotFromCurrentWorkspace]);
   const openPersonalPage = useCallback((center: "home" | "work") => {
     openCenter(center, "push", { contextTarget: null, contextPage: "progress", contextFocus: null });

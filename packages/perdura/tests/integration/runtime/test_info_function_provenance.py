@@ -10,24 +10,26 @@ import builtins
 from pathlib import Path
 
 import pytest
-from helpers.run_canonical_code import CanonicalSourcePorts, canonical_source_executor
+from helpers.code_call_operations import (
+    CodeCallContext,
+    CodeCallPorts,
+    loaded_code_operations,
+    open_code_call_context,
+)
 from perdura.abi.execution.run_owned_operations import RunOperation
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.plugins.builtin.primitives.primitives import InfoTool
-from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
+from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import TypeAdapter
 
 _CONTEXT_ID = ContextId("long-context")
 _RUN_ID = RunId("run-0")
-_CREATED_STEP_ID = StepId("run-0:step-0")
-_MODIFIED_STEP_ID = StepId("run-0:step-1")
+_CREATED_STEP_ID = StepId("created:claimed")
+_MODIFIED_STEP_ID = StepId("modified:claimed")
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
@@ -35,20 +37,38 @@ class _RealSyscallSandboxCtx:
     def __init__(
         self,
         namespace: TaskExecutionNamespace,
-        executor: RunOwnedOperationExecutor,
-        ports: CanonicalSourcePorts,
+        context: CodeCallContext,
     ) -> None:
         self.namespace_ref = namespace
         self.tool_docs_snapshot: ToolDocsSnapshot | None = None
-        self._executor = executor
-        self._ports = ports
+        self._context = context
 
     async def sys_call(self, op: str, args: dict[str, object] | None = None) -> object:
         if op != RunOperation.CANONICAL_CODE.value:
             raise AssertionError(f"Unexpected provenance syscall: {op!r}")
         arguments = _JSON_OBJECT.validate_python(args or {})
-        self._ports.record_request(self._executor, arguments)
-        return await self._executor.run(RunOperation.CANONICAL_CODE, arguments)
+        call = await self._context.records_call(
+            RunOperation.CANONICAL_CODE.value,
+            arguments,
+            phase=OperationPhase.EXECUTING,
+        )
+        dispatcher, _, configurations = loaded_code_operations(self._context)
+        ports = CodeCallPorts(
+            self._context.executor(call, services={"configurations": configurations})
+        )
+        result = await dispatcher.dispatch(ports.request, ports)
+        return result.value
+
+
+async def _recorded_code(root: Path, *codes: str) -> CodeCallContext:
+    """A Context that ran and ended this code, as Steps `created` and `modified`."""
+
+    context = await open_code_call_context(root)
+    for name, code in zip(("created", "modified"), codes, strict=False):
+        await context.held.ends(
+            await context.held.runs(name, context.inference, code=code)
+        )
+    return context
 
 
 def _namespace_with_function(
@@ -64,13 +84,8 @@ def _namespace_with_function(
         context_id=_CONTEXT_ID,
         run_id=_RUN_ID,
         runtime_identity="provenance-test",
-        pub_socket=None,
     )
-    context.begin_step_identity(
-        step_id=_CREATED_STEP_ID,
-        step_index=StepSeq(0),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = _CREATED_STEP_ID
     namespace = TaskExecutionNamespace(
         context,
         kernel_ns={"__builtins__": builtins},
@@ -89,11 +104,7 @@ def _namespace_with_function(
         top_n=5,
     )
     if signature_changed:
-        context.begin_step_identity(
-            step_id=_MODIFIED_STEP_ID,
-            step_index=StepSeq(1),
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-        )
+        context.current_step_id = _MODIFIED_STEP_ID
 
         def greet_v2(name: str, greeting: str = "hi") -> str:
             """Greet someone by name, with a configurable greeting."""
@@ -114,17 +125,18 @@ async def test_info_reports_the_defining_step_and_its_source_when_unmodified(
     tmp_path: Path,
 ) -> None:
     _context, namespace = _namespace_with_function(signature_changed=False)
-    executor, ports = canonical_source_executor(tmp_path, ("def greet(name): ...",))
-    ctx = _RealSyscallSandboxCtx(namespace, executor, ports)
+    recorded = await _recorded_code(tmp_path, "def greet(name): ...")
+    ctx = _RealSyscallSandboxCtx(namespace, recorded)
 
     tool = InfoTool()
     tool.setup(ctx)
     rendered = await tool("greet")
 
     assert "hi" not in rendered or "Greet someone by name." in rendered
-    assert f"Defined at Step {_CREATED_STEP_ID}." in rendered
-    assert f"Source as of Step {_CREATED_STEP_ID}:" in rendered
+    assert "Defined at CodeRun created." in rendered
+    assert "Source as of CodeRun created:" in rendered
     assert "def greet(name): ..." in rendered
+    await recorded.held.close()
 
 
 @pytest.mark.anyio
@@ -132,19 +144,20 @@ async def test_info_reports_both_steps_and_the_last_modified_source_when_redefin
     tmp_path: Path,
 ) -> None:
     _context, namespace = _namespace_with_function(signature_changed=True)
-    executor, ports = canonical_source_executor(
-        tmp_path, ("def greet(name): ...", "def greet(name, greeting='hi'): ...")
+    recorded = await _recorded_code(
+        tmp_path, "def greet(name): ...", "def greet(name, greeting='hi'): ..."
     )
-    ctx = _RealSyscallSandboxCtx(namespace, executor, ports)
+    ctx = _RealSyscallSandboxCtx(namespace, recorded)
 
     tool = InfoTool()
     tool.setup(ctx)
     rendered = await tool("greet")
 
-    assert f"Defined at Step {_CREATED_STEP_ID}." in rendered
-    assert f"Last modified at Step {_MODIFIED_STEP_ID}." in rendered
-    assert f"Source as of Step {_MODIFIED_STEP_ID}:" in rendered
+    assert "Defined at CodeRun created." in rendered
+    assert "Last modified at CodeRun modified." in rendered
+    assert "Source as of CodeRun modified:" in rendered
     assert "def greet(name, greeting='hi'): ..." in rendered
+    await recorded.held.close()
 
 
 @pytest.mark.anyio
@@ -164,14 +177,12 @@ async def test_info_drives_same_name_function_correction_and_provenance_advance(
         hard_limit_bytes=20_000_000,
         top_n=5,
     )
-    executor, ports = canonical_source_executor(
+    recorded = await _recorded_code(
         tmp_path,
-        (
-            "def calculate_total(items: list[int]) -> int:\n    return len(items)",
-            "def calculate_total(items: list[int]) -> int:\n    return sum(items)",
-        ),
+        "def calculate_total(items: list[int]) -> int:\n    return len(items)",
+        "def calculate_total(items: list[int]) -> int:\n    return sum(items)",
     )
-    ctx = _RealSyscallSandboxCtx(namespace, executor, ports)
+    ctx = _RealSyscallSandboxCtx(namespace, recorded)
     tool = InfoTool()
     tool.setup(ctx)
 
@@ -181,13 +192,9 @@ async def test_info_drives_same_name_function_correction_and_provenance_advance(
         raise AssertionError("calculate_total must remain callable")
     assert current([4, 7]) == 2
     assert "return len(items)" in before
-    assert f"Defined at Step {_CREATED_STEP_ID}." in before
+    assert "Defined at CodeRun created." in before
 
-    context.begin_step_identity(
-        step_id=_MODIFIED_STEP_ID,
-        step_index=StepSeq(1),
-        first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-    )
+    context.current_step_id = _MODIFIED_STEP_ID
 
     def calculate_total(items: list[int]) -> int:
         """Calculate the total of integer items."""
@@ -212,8 +219,6 @@ async def test_info_drives_same_name_function_correction_and_provenance_advance(
     assert function.last_modified_step_id == _MODIFIED_STEP_ID
     after = await tool("calculate_total")
     assert "return sum(items)" in after
-    assert f"Defined at Step {_CREATED_STEP_ID}." in after
-    assert f"Last modified at Step {_MODIFIED_STEP_ID}." in after
-
-
-pytestmark = pytest.mark.contract_family("runtime.namespace")
+    assert "Defined at CodeRun created." in after
+    assert "Last modified at CodeRun modified." in after
+    await recorded.held.close()

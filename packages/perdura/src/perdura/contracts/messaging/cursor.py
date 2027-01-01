@@ -6,8 +6,13 @@ from base64 import b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
 from typing import NewType
 
-from perdura.primitive.identities import ChannelId, ContextId, LogPosition, RunId
-from pydantic import BaseModel, ConfigDict, Field
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    InferenceAddress,
+    LogPosition,
+)
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 MessageLogCursor = NewType("MessageLogCursor", str)
 _PREFIX = "ml2."
@@ -18,7 +23,9 @@ class _CursorPayload(BaseModel):
     position: int = Field(ge=0)
     context_id: str | None
     channel_id: str | None
-    run_id: str | None
+    inference_id: str | None = Field(
+        validation_alias=AliasChoices("inference_id", "run_id")
+    )
     event_index: int | None = Field(default=None, ge=0)
 
 
@@ -27,14 +34,14 @@ def encode_message_log_cursor(
     *,
     context_id: ContextId | None = None,
     channel_id: ChannelId | None = None,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
     event_index: int | None = None,
 ) -> MessageLogCursor:
     payload = _CursorPayload(
         position=int(position),
         context_id=context_id,
         channel_id=channel_id,
-        run_id=run_id,
+        inference_id=inference_id,
         event_index=event_index,
     )
     encoded = (
@@ -50,7 +57,7 @@ def decode_message_log_checkpoint(
     *,
     context_id: ContextId | None = None,
     channel_id: ChannelId | None = None,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
 ) -> tuple[LogPosition, int | None]:
     raw = str(cursor)
     if not raw.startswith(_PREFIX):
@@ -67,8 +74,8 @@ def decode_message_log_checkpoint(
         raise ValueError("MessageLog cursor belongs to another Context")
     if channel_id is not None and payload.channel_id != channel_id:
         raise ValueError("MessageLog cursor belongs to another Channel")
-    if run_id is not None and payload.run_id != run_id:
-        raise ValueError("MessageLog cursor belongs to another Run")
+    if inference_id is not None and payload.inference_id != inference_id:
+        raise ValueError("MessageLog cursor belongs to another Inference")
     return LogPosition(payload.position), payload.event_index
 
 
@@ -77,9 +84,9 @@ def decode_message_log_cursor(
     *,
     context_id: ContextId | None = None,
     channel_id: ChannelId | None = None,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
 ) -> LogPosition:
     position, _event_index = decode_message_log_checkpoint(
-        cursor, context_id=context_id, channel_id=channel_id, run_id=run_id
+        cursor, context_id=context_id, channel_id=channel_id, inference_id=inference_id
     )
     return position

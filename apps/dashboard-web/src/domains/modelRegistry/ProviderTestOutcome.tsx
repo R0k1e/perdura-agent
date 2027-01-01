@@ -10,7 +10,7 @@ import { providerTestFailureAction, providerTestFailureLine } from "./modelConne
  */
 export function ProviderTestOutcome({ response }: { response: ProviderTestResponse }) {
   if (response.ok) {
-    return <p className="settings-model-detail-notice status-ok"><strong>{t("modelRegistry.providerTest.passed")}</strong>{response.output ? <span>{response.output}</span> : null}</p>;
+    return <p className="settings-model-detail-notice status-ok"><strong>{t("modelRegistry.providerTest.passed")}</strong>{response.output ? <span>{response.output}</span> : null}{response.request_url ? <small>{t("failure.modelFailureDetail.line", { label: t("failure.modelFailureDetail.url"), value: response.request_url })}</small> : null}</p>;
   }
   const action = providerTestFailureAction(response);
   // A refusal called no provider, so there is nothing technical to show.

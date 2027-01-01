@@ -297,9 +297,6 @@ def test_an_absent_profile_names_the_reading_boundary() -> None:
     assert "main" in str(failure.value)
 
 
-pytestmark = pytest.mark.contract_family("runtime.mailbox")
-
-
 @pytest.mark.anyio
 async def test_custom_ca_current_none_refuses_before_any_mail_connection(
     tmp_path: Path,

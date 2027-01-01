@@ -1,0 +1,38 @@
+[change]
+schema_version = 2
+id = "a-sidebar-row-builds-its-menu-when-opened"
+
+[change.source]
+kind = "agent_direction"
+summary = "A review of the conversation page found that closed Workspace menus build their actions during sidebar rendering and that the page requests the Workspace list twice."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "b9b72a86f2e41586053a7288899d81c28ee57718" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A sidebar row builds its actions when its menu opens."
+acceptance = [
+  "Closed rows build no menu content.",
+  "Mouse and keyboard access preserve the actions, accessible names, focus and confirmation behavior.",
+]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A conversation page load requests the Workspace list once."
+acceptance = ["Count the list requests through the first visible turns on a fresh page."]
+
+[change.contract.autonomy]
+allowed = ["Reuse the existing menu and directory query lifecycle"]
+requires_confirmation = ["Changes to Plugin interfaces or the Dashboard API"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reproduce each fault before repairing it, run the sidebar and action tests, and check the final tree."

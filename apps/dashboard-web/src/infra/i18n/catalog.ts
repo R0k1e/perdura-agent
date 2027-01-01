@@ -16,9 +16,6 @@ import { setup } from "@/infra/i18n/domains/setup";
 import { shell } from "@/infra/i18n/domains/shell";
 import { workbench } from "@/infra/i18n/domains/workbench";
 import { files } from "@/infra/i18n/domains/files";
-import { glance } from "@/infra/i18n/domains/glance";
-import { terms } from "@/infra/i18n/domains/terms";
-import { timeline } from "@/infra/i18n/domains/timeline";
 import { personal } from "@/infra/i18n/domains/personal";
 
 export const en = {
@@ -36,9 +33,6 @@ export const en = {
   shell,
   workbench,
   files,
-  glance,
-  terms,
-  timeline,
   personal,
 } as const;
 

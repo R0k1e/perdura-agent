@@ -4,26 +4,19 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from enum import StrEnum, unique
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from perdura.abi.notice.message import (
-    Message,
     require_closed_frozen_model,
     require_closed_frozen_model_instance,
     require_closed_frozen_model_type,
     revalidate_closed_frozen_model,
 )
-from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.messaging.command_registry import (
     CommandDefinitionNotFoundError,
-    CommandDefinitionRegistry,
     CommandFingerprint,
-    CommandRegistryClosedError,
     CommandRegistryError,
-    CommandRegistryNotClosedError,
 )
-from perdura.kernel.messaging.message_tombstone import CommandTombstones
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -38,13 +31,7 @@ from pydantic import (
     SerializeAsAny,
     create_model,
     field_validator,
-    model_validator,
 )
-
-if TYPE_CHECKING:
-    # Deferred to break the import cycle: message_log.py imports CommandFingerprint
-    # from this module.
-    from perdura.kernel.messaging.message_log import MessageLog
 
 COMMAND_FINGERPRINT_PATTERN = re.compile(r"[0-9a-f]{64}")
 APPEND_ENVELOPE_FIELDS = frozenset({"message_id", "occurred_at"})
@@ -59,12 +46,6 @@ def is_command_fingerprint(value: str) -> bool:
     """
 
     return COMMAND_FINGERPRINT_PATTERN.fullmatch(value) is not None
-
-
-@unique
-class ActorScope(StrEnum):
-    INSTANCE = "instance"
-    CONTEXT = "context"
 
 
 @runtime_checkable
@@ -313,53 +294,6 @@ def default_fingerprint_projector(input_model: type[BaseModel]) -> FingerprintPr
     )
 
 
-@runtime_checkable
-class CommandAuthorizer(Protocol):
-    def __call__(self, data: BaseModel, state: BaseModel) -> bool: ...
-
-
-@runtime_checkable
-class CommandDecision(Protocol):
-    def __call__(
-        self,
-        data: BaseModel,
-        state: BaseModel,
-        resolved: BaseModel | None = None,
-    ) -> tuple[Message, ...]: ...
-
-
-@runtime_checkable
-class CommandResolver(Protocol):
-    """Resolve durable content a pure ``CommandDecision`` needs but cannot fetch.
-
-    Runs once, in the impure command-processing boundary
-    (``domain_command.py``), strictly before ``CommandDecision`` -- the only
-    place in the generic Command pipeline with both an unvalidated ``data``
-    and the owning ``MessageLog``. Most Commands need no resolver; one that
-    declares it (``CompleteWorkItem``'s, ``work.definitions``) uses it to turn
-    an opaque id the Command carries into the real committed content a
-    directly agent-invocable caller must never be trusted to supply itself.
-    """
-
-    async def __call__(
-        self,
-        data: BaseModel,
-        message_log: MessageLog,
-    ) -> BaseModel | None: ...
-
-
-@runtime_checkable
-class DynamicEmittedMessagePolicy(Protocol):
-    """Validate one dynamic decision output without owning a definition map."""
-
-    def __call__(
-        self,
-        data: BaseModel,
-        state: BaseModel,
-        message: Message,
-    ) -> bool: ...
-
-
 class Command(BaseModel):
     """One validated requested state transition."""
 
@@ -380,78 +314,13 @@ class Command(BaseModel):
         return require_closed_frozen_model(value, location="Command.data")
 
 
-class CommandDefinition(BaseModel):
-    """The complete pure behavior contract for one Command name."""
-
-    model_config = ConfigDict(
-        frozen=True,
-        extra="forbid",
-        arbitrary_types_allowed=True,
-    )
-
-    name: CommandName
-    actor_scope: ActorScope
-    input_model: type[BaseModel]
-    fingerprint_projector: FingerprintProjector
-    authorizer: CommandAuthorizer
-    decision: CommandDecision
-    emitted_message_names: tuple[MessageName, ...] = ()
-    dynamic_emitted_message_policy: DynamicEmittedMessagePolicy | None = None
-    resolver: CommandResolver | None = None
-    tombstones: CommandTombstones | None = None
-
-    @field_validator("input_model")
-    @classmethod
-    def _validate_input_model(
-        cls,
-        value: type[BaseModel],
-    ) -> type[BaseModel]:
-        return require_closed_frozen_model_type(
-            value,
-            location="CommandDefinition.input_model",
-        )
-
-    @field_validator("emitted_message_names")
-    @classmethod
-    def _validate_emission_set(
-        cls,
-        value: tuple[MessageName, ...],
-    ) -> tuple[MessageName, ...]:
-        if len(value) != len(set(value)):
-            raise ValueError(
-                "CommandDefinition.emitted_message_names: duplicate name; "
-                f"names={value!r}"
-            )
-        return value
-
-    @model_validator(mode="after")
-    def _validate_emission_authority(self) -> CommandDefinition:
-        has_static = bool(self.emitted_message_names)
-        has_dynamic = self.dynamic_emitted_message_policy is not None
-        if has_static == has_dynamic:
-            raise ValueError(
-                "CommandDefinition requires exactly one emitted Message authority; "
-                f"name={self.name!r} static={has_static} dynamic={has_dynamic}"
-            )
-        return self
-
-
 __all__ = [
     "APPEND_ENVELOPE_FIELDS",
     "COMMAND_FINGERPRINT_PATTERN",
-    "ActorScope",
     "Command",
-    "CommandAuthorizer",
-    "CommandDecision",
-    "CommandDefinition",
     "CommandDefinitionNotFoundError",
-    "CommandDefinitionRegistry",
     "CommandFingerprint",
-    "CommandRegistryClosedError",
     "CommandRegistryError",
-    "CommandRegistryNotClosedError",
-    "CommandResolver",
-    "DynamicEmittedMessagePolicy",
     "FingerprintProjectionFunction",
     "FingerprintProjector",
     "IdentityProjection",

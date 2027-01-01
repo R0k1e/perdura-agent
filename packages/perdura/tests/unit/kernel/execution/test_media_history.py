@@ -2,7 +2,8 @@
 
 Contract (decision a-rejected-image-does-not-rewrite-a-stated-capability,
 clause RIS-THE-RECORD-IS-THE-STEPS-COMPLETION): the fold is a function of the
-retained turns and the model a request is made for, and of nothing else.
+retained turns, or of a native inference's earlier requests, and the model a
+request is made for, and of nothing else.
 """
 
 from __future__ import annotations
@@ -16,10 +17,14 @@ from perdura.abi.plugin.media_delivery import (
     MediaItemPresentation,
     MediaRejection,
 )
-from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
+from perdura.abi.plugin.provider import LLMMessage, ModelCompletion, UsageMetrics
 from perdura.kernel.execution.agent_prompt_media import PromptContentSegment
 from perdura.kernel.execution.agent_prompt_segments import AgentGenerationTurn
-from perdura.kernel.execution.media_history import media_history
+from perdura.kernel.execution.media_history import (
+    fold_media_reports,
+    media_history,
+    request_media_showings,
+)
 from perdura.primitive.identities import StepId, StepSeq
 
 _IMAGE = MediaPresentationKind.DIRECT_IMAGE
@@ -186,3 +191,49 @@ def test_a_completion_recorded_before_the_report_decodes() -> None:
     recorded = {"content": "decided", "usage": {}, "finish_reason": "stop"}
 
     assert ModelCompletion.model_validate(recorded).media_delivery is None
+
+
+def _request(*shown: str) -> list[LLMMessage]:
+    """One native request: a growing conversation whose results carry media."""
+
+    return [
+        {"role": "user", "content": "the input"},
+        *(
+            {
+                "role": "tool",
+                "content": [
+                    {"type": "text", "text": "shown"},
+                    _block(item).model_dump(mode="json"),
+                ],
+            }
+            for item in shown
+        ),
+    ]
+
+
+def test_a_native_inference_folds_the_media_its_own_requests_carried() -> None:
+    first = _request(_P)
+    second = _request(_P, _X)
+    history = fold_media_reports(
+        (
+            (request_media_showings(first), _report("m", sent=(_P,))),
+            (
+                request_media_showings(second),
+                _report("m", sent=(_P,), refused=(_X,)),
+            ),
+        ),
+        model="m",
+    )
+
+    # The third request carries both again and a new showing of the refused
+    # bytes: the history covers the showings the earlier requests made.
+    assert request_media_showings(_request(_P, _X, _X)) == {_P: 1, _X: 2}
+    proven = _entry(history, _P)
+    assert (proven.showings, proven.proven, proven.refused) == (1, (_IMAGE,), ())
+    refused = _entry(history, _X)
+    assert (refused.showings, refused.proven) == (1, ())
+    assert refused.refused[0].rejection == _REJECTION
+    # A request whose completion reported nothing settles nothing.
+    assert (
+        fold_media_reports(((request_media_showings(first), None),), model="m") is None
+    )

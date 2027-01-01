@@ -31,9 +31,10 @@ def _action(
     *argv: str,
     script: str | None = None,
     runs_as: CommandRunsAs = CommandRunsAs.PERSON,
+    operation: CommandOperation = CommandOperation.EXTERNAL,
 ) -> CommandAction:
     return CommandAction(
-        operation=CommandOperation.EXTERNAL,
+        operation=operation,
         argv=argv,
         cwd="/srv/repo",
         runs_as=runs_as,
@@ -82,11 +83,50 @@ def test_the_title_names_the_script_and_its_length() -> None:
         "Run a bash script outside the sandbox (1 line)"
     )
     root = _action("bash", script="a\nb\n", runs_as=CommandRunsAs.ROOT)
-    assert leaving_title((item,), root) == "Run a bash script as root (2 lines)"
+    assert leaving_title((item,), root) == (
+        "Run a bash script as root outside the sandbox (2 lines)"
+    )
     plain = _action("git", "status")
     assert leaving_title((_item("git", "status"),), plain) == (
         "Run a command outside the sandbox"
     )
+
+
+@pytest.mark.parametrize(
+    ("operation", "runs_as", "title"),
+    [
+        (
+            CommandOperation.SUDO,
+            CommandRunsAs.PERSON,
+            "Run a command under the current sandbox setting",
+        ),
+        (
+            CommandOperation.SUDO,
+            CommandRunsAs.ROOT,
+            "Run a command as root under the current sandbox setting",
+        ),
+        (
+            CommandOperation.EXTERNAL,
+            CommandRunsAs.ROOT,
+            "Run a command as root outside the sandbox",
+        ),
+    ],
+)
+def test_the_title_says_where_the_command_runs(
+    operation: CommandOperation, runs_as: CommandRunsAs, title: str
+) -> None:
+    action = _action("git", "status", operation=operation, runs_as=runs_as)
+    assert leaving_title((_item("git", "status"),), action) == title
+
+
+def test_a_sudo_card_names_no_choice_it_does_not_offer() -> None:
+    script = "make check\n"
+    sudo = _action("bash", script=script, operation=CommandOperation.SUDO)
+    body = permission_action_lines(sudo)
+    assert "Allow once runs it this one time." in body
+    assert "for this task" not in body
+    read = _action("wc", "-l", script=script, operation=CommandOperation.SUDO)
+    assert "for this task" not in permission_action_lines(read)
 
 
 def test_a_long_script_shows_its_first_lines_and_counts_the_rest() -> None:

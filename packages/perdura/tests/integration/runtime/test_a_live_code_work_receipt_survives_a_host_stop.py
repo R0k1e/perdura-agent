@@ -1,0 +1,107 @@
+"""A restarted Host can read the receipt of an interrupted native CodeRun."""
+
+import asyncio
+from multiprocessing.connection import Connection
+from pathlib import Path
+
+import httpx
+import pytest
+from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.host_state import host_server_state
+from helpers.http_app import create_test_http_app, http_app_token
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.work.records import WorkPhase
+from perdura.primitive.identities import ContextId, WorkItemId
+from pydantic import BaseModel, ConfigDict
+
+pytestmark = pytest.mark.anyio
+
+_GOAL = "Keep this unfinished report"
+_PROGRAM = (
+    "import asyncio\n"
+    f"item = await work.create({_GOAL!r}, done_when='The report is delivered.')\n"
+    "await asyncio.sleep(120)\n"
+    "await item.complete()"
+)
+
+
+class _RunningWork(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    work_item_id: WorkItemId
+    code_run_id: CodeRunId
+
+
+def _stop_while_code_works(root: Path, connection: Connection, cut: str) -> None:
+    assert cut == "work-started"
+
+    async def run() -> None:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            async with scripted_inference(
+                root,
+                monkeypatch,
+                (
+                    code_tool_turn("Start the report.", _PROGRAM, background=True),
+                    "The report is underway.",
+                ),
+            ):
+                async with open_lane_host(root) as host:
+                    context_id = await personal_context_id(host)
+                    await post_directed_message(host, context_id, "Start the report")
+                    state = await wait_for_context_state(
+                        host_server_state(host.app),
+                        context_id=context_id,
+                        # The running CodeRun's record keeps the WorkItem its
+                        # create call made once that call has succeeded.
+                        predicate=lambda state: any(
+                            (record := state.code_run(claim.code_run_id)) is not None
+                            and bool(record.work_item_ids)
+                            for claim in state.running_code
+                        ),
+                        what="the running code to create its WorkItem",
+                    )
+                    (claim,) = state.running_code
+                    (item,) = state.work_items
+                    assert item.phase is WorkPhase.ACTIVE
+                    hold_host_at_cut(
+                        connection,
+                        _RunningWork(
+                            context_id=ContextId(context_id),
+                            work_item_id=item.work_item_id,
+                            code_run_id=claim.code_run_id,
+                        )
+                        .model_dump_json()
+                        .encode(),
+                    )
+
+    asyncio.run(run())
+
+
+async def test_a_live_code_receipt_is_readable_after_its_host_is_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    work = _RunningWork.model_validate_json(
+        await kill_host_at_cut(_stop_while_code_works, root, "work-started")
+    )
+
+    reopened = create_test_http_app(root)
+    async with reopened.router.lifespan_context(reopened):
+        async with httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {http_app_token(reopened)}"},
+            transport=httpx.ASGITransport(app=reopened),
+            base_url="http://perdura.test",
+        ) as http:
+            receipt = await http.get(
+                f"/ui-api/v1/contexts/{work.context_id}/receipts/{work.work_item_id}"
+            )
+            assert receipt.status_code == 200, receipt.text
+            shown = receipt.json()["item"]
+            assert shown["goal"] == _GOAL
+            assert shown["outcome"] != "delivered"
+            assert shown["summary"]["outcome_at"] is None

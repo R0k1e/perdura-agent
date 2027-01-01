@@ -20,8 +20,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.app.im_ingress_envelope import NormalizedIngressEnvelope
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.im_discovery import (
     CONSUME_IM_DISCOVERY,
@@ -40,6 +39,7 @@ from perdura.kernel.instance.im_discovery_models import (
     IMDiscoveryRefused,
     im_discovery_source_key,
 )
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -64,9 +64,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class IMDiscoverySourceRuntime(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
     async def submit_instance(self, command: Command) -> AppendReceipt: ...
 
@@ -138,6 +138,8 @@ class IMDiscoverySource:
         profile: GatewayProfile,
         event: IMEvent,
         envelope: NormalizedIngressEnvelope,
+        *,
+        behind_a_send: bool = False,
     ) -> IMDiscoveryRecord | None:
         """Refuse with IMDiscoveryRefused; None means this source already ended."""
         identity = event.source_account_identity
@@ -194,6 +196,7 @@ class IMDiscoverySource:
             existing.header.occurred_at
             if existing is not None
             else envelope.occurred_at,
+            behind_a_send if existing is None else existing.header.behind_a_send,
         )
         if existing is not None and existing.header != header:
             raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
@@ -202,9 +205,7 @@ class IMDiscoverySource:
         )
         if existing is None:
             if profile.owner.scope is OwnerScopeKind.CONTEXT:
-                owner_state = await self.runtime.snapshot(
-                    ContextId(profile.owner.owner_id)
-                )
+                owner_state = await self.runtime.now(ContextId(profile.owner.owner_id))
                 configuration = next(
                     (
                         item
@@ -274,6 +275,7 @@ class IMDiscoverySource:
                     source_key,
                     provider_key,
                     winner.header.occurred_at,
+                    winner.header.behind_a_send,
                 )
                 if recovered != winner.header:
                     raise IMDiscoveryRefused(
@@ -323,12 +325,12 @@ class IMDiscoverySource:
             context_profile_revision=context_revision,
         )
 
-    def read(self, record: IMDiscoveryRecord) -> NormalizedIngressEnvelope:
+    async def read(self, record: IMDiscoveryRecord) -> NormalizedIngressEnvelope:
         """Verify retained bytes and rebuild the one canonical ingress envelope."""
         if record.packet_resource_id is None:
             raise ValueError("IM discovery reservation has not published its packet")
         service = self.runtime.instance_resource_service()
-        packet_bytes = service.read(record.packet_resource_id)
+        packet_bytes = await service.read(record.packet_resource_id)
         if _digest(packet_bytes) != record.header.packet_digest:
             raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
         packet = IMDiscoverySourcePacket.model_validate_json(packet_bytes)
@@ -354,7 +356,7 @@ class IMDiscoverySource:
             header.attachment_digests,
             strict=True,
         ):
-            content = service.read(resource_id)
+            content = await service.read(resource_id)
             if _digest(content) != digest:
                 raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
             total_bytes += len(content)
@@ -397,7 +399,7 @@ class IMDiscoverySource:
             entry = self.runtime.state.contexts.entry(owner_id)
             if entry is None or entry.phase is not ContextProvisioningPhase.READY:
                 return False
-            owner = await self.runtime.snapshot(owner_id)
+            owner = await self.runtime.now(owner_id)
             if owner.record.lifecycle is not ContextLifecycle.OPEN:
                 return False
             configurations = owner.record.declarations.plugin_configurations
@@ -538,18 +540,9 @@ class IMDiscoverySource:
     def _owner_removed(self, record: IMDiscoveryRecord) -> bool:
         account = record.header.account
         state = self.runtime.state
-        if (
+        return (
             account.owner.scope is OwnerScopeKind.CONTEXT
             and state.contexts.tombstone(ContextId(account.owner.owner_id)) is not None
-        ):
-            return True
-        profile = state.gateways.profile(record.header.profile_id)
-        return (
-            profile is not None
-            and profile.retired
-            and profile.owner == account.owner
-            and profile.platform == account.platform
-            and profile.connection_name == account.profile_name
         )
 
     @staticmethod
@@ -561,6 +554,7 @@ class IMDiscoverySource:
         source_key: IdempotencyKey,
         provider_key: str,
         occurred_at: OccurredAt,
+        behind_a_send: bool,
     ) -> tuple[IMDiscoveryHeader, bytes]:
         frozen = envelope.model_copy(
             update={
@@ -598,4 +592,5 @@ class IMDiscoverySource:
             attachment_digests=tuple(
                 _digest(attachment.content) for attachment in envelope.attachments
             ),
+            behind_a_send=behind_a_send,
         ), packet_bytes

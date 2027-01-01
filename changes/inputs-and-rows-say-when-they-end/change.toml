@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "inputs-and-rows-say-when-they-end"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure: the core is finished with no feature lost, and a failure is never silent. What an input is, whether it is over and which rows are unfinished is stated once, on the thing itself, in place of tables and lists beside it. The decision constraint 'Wake a model through anything but a typed Inbox input and the one wake table' holds and is not reopened: it forbids a second place that decides whether a model wakes, because several wake checks disagreed about the same fact, and one function serves that better than a table beside it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "The coordinating Agent ordered these steps under the direction recorded in the change one-subscription-is-stored-once. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "25c544db69eca18506ea78fbced5d4ee7b4aea5b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An input that waits wakes the Agent without a table of reasons."
+acceptance = ["The report of a wake names the Messages that caused it.", "An Agent rests and wakes in the same cases as before."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A kind of row that can end states itself how its unfinished rows are found."
+acceptance = ["Every reader of unfinished rows uses the statement of the kind.", "A kind whose statement names no lookup of its own is refused.", "A kind of a Context that does not state whether its rows end is refused when types are checked.", "No check finds a new kind that is declared a record although its rows end, while no reader asks for them."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An input taken past the Agent says itself whether the Agent was told of it."
+acceptance = ["A turn tells how many such inputs came and names at most the newest five.", "What came during a turn is told by the next one."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "An input states itself which request its work goes on from."
+acceptance = ["A fact that states no source cannot be recorded as an input.", "Work that goes on keeps the permissions of the request that started it, as before."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "A read of a Context's rows cannot leave out which kind of row it asked."
+acceptance = ["A reader reaches its store only by naming the kinds it asks.", "A kept answer ends with a commit to any kind it rests on."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "Two tests that the line broke state again what they are about."
+acceptance = ["The helper that counts rows sees every way a store gives out a row.", "The case of an account being set up takes the permission away with a rule that decides something."]
+
+[change.contract.autonomy]
+allowed = ["Resolve conflicts with the line so that both sides stay", "Delete a route that nothing reaches together with its test", "Adapt tests to the rows the line stores"]
+requires_confirmation = ["A user-visible feature is lost or changes", "A decision constraint has to be reopened", "The third-party plugin interface loses something release 0.1.4 accepted"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006"]
+action = "Take the steps in order, one commit each, and prove each at its public boundary. The two test repairs of REQ-006 were written in prohibitions-and-standing-answers and are taken here by order of the coordinating Agent."

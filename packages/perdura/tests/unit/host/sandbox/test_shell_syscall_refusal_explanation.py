@@ -15,6 +15,8 @@ classifications are reached -- which the last two cases assert.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from perdura.infra.runtime.sandbox import syscall_refusal
@@ -59,6 +61,7 @@ def _detect(stderr: str) -> dict[str, object]:
 def test_a_refused_syscall_names_the_syscall_and_files_no_permission_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
         syscall_refusal, "SECCOMP_ADMITTED_SYSCALLS", _ADMITTED_WITHOUT_TIMESTAMPS
     )
@@ -101,6 +104,7 @@ def test_a_denied_path_that_names_no_operation_is_still_the_file_shape(
 ) -> None:
     """The syscall shape never takes over a refusal it cannot explain."""
 
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
         syscall_refusal, "SECCOMP_ADMITTED_SYSCALLS", _ADMITTED_WITHOUT_TIMESTAMPS
     )

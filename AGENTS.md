@@ -32,7 +32,7 @@ its separate cache can retain an incomplete-install marker for a shared tool.
 | Package structure, a public contract or `docs/architecture/` | [Architecture and design](docs/development/architecture-and-design.md), [Observability and documentation](docs/development/observability-and-documentation.md) |
 | Runtime, startup, Plugins, concurrency, persistence or recovery | [Runtime and persistence](docs/development/runtime-and-persistence.md), [Concurrency and stability](docs/architecture/concurrency-and-stability.md) |
 | The Dashboard (`apps/dashboard-web/`) or a demo | [Frontend visual check](docs/development/frontend-visual-check.md) |
-| Validation tools, CI, `Justfile`, `mise.toml` or pre-commit | [Validation and receipts](docs/architecture/validation-and-receipts.md), [Observability and documentation](docs/development/observability-and-documentation.md) |
+| Validation tools, CI, `Justfile`, `mise.toml` or pre-commit | [Validation](docs/architecture/validation-and-receipts.md), [Observability and documentation](docs/development/observability-and-documentation.md) |
 
 ## Commits
 

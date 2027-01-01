@@ -26,6 +26,7 @@ from perdura.infra.process.process_broker import (
     ProcessBroker,
     ProcessBrokerLost,
     ProcessBrokerStartFailed,
+    ProcessStartUnanswered,
 )
 from perdura.infra.process.process_liveness import (
     capture_process_identity,
@@ -439,6 +440,61 @@ async def test_broker_loss_owns_a_launcher_before_final_spawn_ack(
         loop.set_exception_handler(previous)
 
 
+@pytest.mark.parametrize("released_to_run", [False, True])
+async def test_a_start_answered_too_late_is_ended_and_the_broker_keeps_serving(
+    broker_wires, tmp_path: Path, released_to_run: bool
+) -> None:
+    effect = tmp_path / "effect"
+    effect.write_text("unexecuted")
+    withheld = ProcessSpawned if released_to_run else ProcessAcquired
+    async with ProcessBroker.running() as broker:
+        wire = broker_wires[broker]
+        held: asyncio.Future[BrokerResponse] = (
+            asyncio.get_running_loop().create_future()
+        )
+        ran = asyncio.Event()
+
+        def hold_answer(response: BrokerResponse) -> None:
+            if isinstance(response, withheld) and not held.done():
+                held.set_result(response)
+                return
+            wire.forward_response(response)
+            if isinstance(response, ProcessOutput):
+                ran.set()
+
+        wire.on_response = hold_answer
+        with held_loop_clock() as clock:
+            starting = asyncio.create_task(
+                _spawn(
+                    broker,
+                    f"import pathlib, signal; "
+                    f"pathlib.Path({str(effect)!r}).write_text('executed'); "
+                    "print('ready', flush=True); signal.pause()",
+                )
+            )
+            answer = await held
+            if released_to_run:
+                await ran.wait()
+            identity = capture_process_identity(answer.pid)
+            assert identity is not None
+            clock.advance(LAUNCH_BACKSTOP_SECONDS + 1.0)
+            with pytest.raises(ProcessStartUnanswered) as raised:
+                await starting
+        assert raised.value.may_have_run is released_to_run
+        assert sys.executable in str(raised.value)
+        assert ("may have run" in str(raised.value)) is released_to_run
+
+        wire.forward_response(answer)
+        await _bounded(wait_for_process_identity_exit(identity))
+        assert effect.read_text() == ("executed" if released_to_run else "unexecuted")
+
+        later = await _bounded(_spawn(broker, "print('independent', flush=True)"))
+        assert later.stdout is not None
+        assert await _bounded(later.stdout.read()) == b"independent\n"
+        assert (await _bounded(asyncio.shield(later.exited))).returncode == 0
+        assert identity not in broker.unreleased_identities()
+
+
 @pytest.mark.parametrize("cancel_spawn", [False, True])
 async def test_broker_loss_releases_unpublished_waiters_blocked_on_admission(
     broker_wires, monkeypatch: pytest.MonkeyPatch, cancel_spawn: bool
@@ -658,7 +714,7 @@ async def test_constructor_failure_reaps_the_acquired_broker(
         self: ProcessBroker,
         process: asyncio.subprocess.Process,
         descriptor_socket: object,
-        on_lost: object = None,
+        *_owner: object,
     ) -> None:
         processes.append(process)
         raise RuntimeError("injected construction failure")
@@ -746,10 +802,7 @@ async def test_broker_close_deadline_does_not_wait_for_a_cancel_resistant_reader
             await _bounded(readers[0])
 
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.shell"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 class _WireReader:
@@ -849,11 +902,11 @@ def broker_wires(monkeypatch):
     initialize = ProcessBroker.__init__
     queue_type = asyncio.Queue
 
-    def initialize_broker(broker, process, descriptor_socket, on_lost=None):
+    def initialize_broker(broker, process, descriptor_socket, *owner):
         wire = _BrokerWire(broker, process, wires.before_response)
         wires[broker] = wire
         if wires.request_queue is None:
-            initialize(broker, process, descriptor_socket, on_lost)
+            initialize(broker, process, descriptor_socket, *owner)
             return
 
         class ProvidedQueue(queue_type):
@@ -862,7 +915,7 @@ def broker_wires(monkeypatch):
 
         with monkeypatch.context() as construction:
             construction.setattr(asyncio, "Queue", ProvidedQueue)
-            initialize(broker, process, descriptor_socket, on_lost)
+            initialize(broker, process, descriptor_socket, *owner)
 
     monkeypatch.setattr(ProcessBroker, "__init__", initialize_broker)
     return wires

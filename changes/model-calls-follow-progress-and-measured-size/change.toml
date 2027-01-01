@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "model-calls-follow-progress-and-measured-size"
+
+[change.source]
+kind = "agent_direction"
+summary = "An independent review found that streaming calls can expire while active, prompt sizing ignores measured input, progress ignores value equality and output beginnings, and malformed calls can exceed two corrections."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 to verify and repair the four model call regressions. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Streaming decisions are bounded by idle time and other decisions by the operation limit."
+acceptance = ["A healthy stream finishes beyond the decision limit and a stalled stream still times out."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The Context uses measured input to size requests while preserving sealed prompt bytes."
+acceptance = ["The estimated and measured factors apply to their respective cases. A larger allowance takes effect only when the tail is chosen anew."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Progress follows changed values and complete output."
+acceptance = ["Repeating an equal assignment reaches the ceiling. A changing beginning of output counts even with identical displayed tails."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Malformed calls receive at most two corrections."
+acceptance = ["A third malformed answer ends the inference with a reported failure and no closing request."]
+
+[change.contract.autonomy]
+allowed = ["Repair the existing paths and their tests and documentation"]
+requires_confirmation = ["Reopen a decided rule or change a Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Reproduce each finding at the Host boundary and commit each verified repair with its tests."

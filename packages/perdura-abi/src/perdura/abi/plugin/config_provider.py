@@ -24,6 +24,12 @@ _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
 class ProviderAppConfigDefinition(BaseModel):
+    """The configuration payload of one Provider, as a package of v0.1.4 states it.
+
+    No Host interface takes one; a package declares its configuration with its
+    config surface.
+    """
+
     model_config = ConfigDict(
         frozen=True,
         extra="forbid",

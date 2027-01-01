@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createQueryRoot } from "../../../tests/support/queryRoot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginConfigEditor } from "./PluginConfigEditor";
 import { parsePluginConfigView } from "./pluginRouteQueries";
@@ -156,7 +156,7 @@ describe("PluginConfigEditor", () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor
         busy={false}
@@ -200,7 +200,7 @@ describe("PluginConfigEditor", () => {
     });
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
 
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={vi.fn()} routeApi={routeApi} view={emptyView} />,
@@ -228,7 +228,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -266,7 +266,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -327,7 +327,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -376,7 +376,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -418,7 +418,7 @@ describe("PluginConfigEditor", () => {
     });
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={vi.fn()} routeApi={routeApi} view={firstView} />,
     ));
@@ -458,7 +458,7 @@ describe("PluginConfigEditor", () => {
     });
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={vi.fn()} routeApi={routeApi} view={firstView} />,
     ));
@@ -488,7 +488,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -584,7 +584,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -634,7 +634,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -675,7 +675,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={parsePluginConfigView({ ...common, editor_kind: "mcp", inheritance_units: [{ field_name: "servers", identity_key: "name" }], local_values: { servers: [] }, values: { servers: [] } })} />,
     ));
@@ -715,7 +715,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -746,7 +746,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -775,7 +775,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -801,7 +801,7 @@ describe("PluginConfigEditor", () => {
     const onSave = vi.fn(async () => undefined);
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(
       <PluginConfigEditor busy={false} onSave={onSave} routeApi={routeApi} view={view} />,
     ));
@@ -875,7 +875,7 @@ describe("localized configuration text", () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div");
     document.body.appendChild(container);
-    const root = createRoot(container);
+    const root = createQueryRoot(container);
     await act(async () => root.render(<PluginConfigEditor busy={false} onSave={vi.fn()} routeApi={routeApi} view={view} />));
     const rendered = container.querySelector(".plugin-config-field");
     expect(rendered?.querySelector("span")?.textContent).toBe(label);
@@ -902,7 +902,7 @@ it.each([Locale.EN, Locale.ZH_CN])("preserves login results while editing a conn
   const onSave = vi.fn(async () => undefined);
   const container = document.createElement("div");
   document.body.append(container);
-  const root = createRoot(container);
+  const root = createQueryRoot(container);
   try {
     await act(async () => root.render(<PluginConfigEditor busy={false} onSave={onSave} routeApi={api} view={view} />));
     expect(container.querySelector('[role="status"]')?.textContent).toContain(profile.account_identity.principal);

@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "listing-and-spawn-say-what-holds"
+
+[change.source]
+kind = "human_direction"
+summary = "The first listing of a workspace counts what it left out without saying that it did not open every folder, and the signature of spawn in a shell session promises a limit of 30 seconds that a call without timeout does not have."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized the core closure, which repairs what an Agent is told wrongly about its workspace, its commands and its calls."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The first listing of a workspace says how many folders it did not open."
+acceptance = ["A folder beyond the opened ones and a folder inside an opened one are both counted.", "No further folder is read for it."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The signature of spawn in a shell session states what a call without timeout does."
+acceptance = ["A call without timeout has no limit, as in v0.1.4, and the signature and the description say so.", "shell.spawn keeps its limit of 30 seconds and its signature."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Two facts stay true: a queued MCP call counts as started only when its session sends it, and a request names a configured MCP server in one place."
+acceptance = ["A test fails when a queued call departs before it is sent.", "A test fails when a request repeats a server."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Closing an MCP session whose transport failed closes it, and cancels nobody who closes it. Found while the test for REQ-003 was written; the coordinating Agent, not the owner, approved it on 2026-12-26."
+acceptance = ["Whoever closes the session goes on, and the session leaves the held ones.", "The test of a queued call fails when its last assertion does."]
+
+[change.contract.autonomy]
+allowed = ["Choose the wording"]
+requires_confirmation = ["Changing when a command ends"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Write each test first, then repair the listing, the signature and the close of a session."

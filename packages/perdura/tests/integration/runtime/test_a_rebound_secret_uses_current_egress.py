@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -23,7 +24,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.sdk import (
     ChannelId,
@@ -38,7 +38,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
 _NAME = "argument-only-token"
 _OLD_VALUE = "isolated-old-egress-value"
 _NEW_VALUE = "isolated-rebound-egress-value"
@@ -54,14 +53,13 @@ def _probe(url):
         f"""from perdura.abi.execution.syscall import OperationFailure
 rows = await workspace.secrets.list()
 reference = next((row["reference"] for row in rows if row["name"] == {_NAME!r}
-                 and row["origin"]["context_id"] == me.context.context_id), None)
+                 and row["origin"]["context_id"] == me.context_id), None)
 if reference is not None:
     try:
-        request = await web.request("POST", {url!r}, headers={{"X-Synthetic-Token": reference}})
-        result = await request.get()
+        request = web.request("POST", {url!r}, headers={{"X-Synthetic-Token": reference}})
+        result = await request
     except OperationFailure:
         pass
-await suspend()
 """,
     )
 
@@ -91,16 +89,16 @@ async def _call(client, host, created, number, *, send=True):
         )
         assert isinstance(sent, Success), sent
 
-    def finished(state: ContextState):
+    def finished(state: ContextView):
         calls = tuple(
             record
-            for record in state.operations.operations
-            if record.request.name == "web.request_start"
+            for record in state.operations
+            if record.request.name == "web.request"
         )
         return (
             len(calls) == number
             and all(record.phase is OperationPhase.SETTLED for record in calls)
-            and _suspended(state)
+            and _idle(state)
         )
 
     await wait_for_context_state(
@@ -109,16 +107,20 @@ async def _call(client, host, created, number, *, send=True):
         predicate=finished,
         what="the exact new Web call to settle",
     )
-    return await runtime.snapshot(created.context_id)
+    return await view_context(runtime, created.context_id)
 
 
-def _suspended(state: ContextState) -> bool:
+def _idle(state: ContextView) -> bool:
+    """Whether every admitted inference ended and no code waits to run."""
     return (
-        bool(state.runs)
-        and state.runs[-1].phase is RunPhase.WAITING
-        and bool(state.steps)
-        and state.steps[-1].terminal is not None
+        bool(state.inferences)
+        and state.active_inference is None
+        and not state.open_code_runs
     )
+
+
+def _ended_inferences(state: ContextView) -> int:
+    return sum(1 for fact in state.inference_facts if fact.phase is RunPhase.SUCCEEDED)
 
 
 @pytest.mark.anyio
@@ -132,12 +134,11 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
     root = tmp_path / "instance"
     with WireRecordingOrigin() as origin:
         turns = (
-            execute_python_turn(
-                "Wait for the operator to configure the synthetic binding.",
-                "await suspend()",
-            ),
+            "Waiting for the operator to configure the synthetic binding.",
             _probe(origin.url("/probe")),
+            "Probed.",
             _probe(origin.url("/probe")),
+            "Probed.",
         )
         async with scripted_inference(root, monkeypatch, turns):
             app = create_test_http_app(root)
@@ -165,8 +166,8 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     await wait_for_context_state(
                         host,
                         context_id=created.context_id,
-                        predicate=_suspended,
-                        what="the initial Agent Step to suspend before operator edits",
+                        predicate=_idle,
+                        what="the opening inference to end before operator edits",
                     )
                     await _decide_secret(
                         operator,
@@ -175,7 +176,7 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                         "bind-old",
                         value=_OLD_VALUE,
                     )
-                    old = await runtime.snapshot(created.context_id)
+                    old = await view_context(runtime, created.context_id)
                     old_binding = next(
                         item
                         for item in old.record.declarations.secret_bindings
@@ -191,7 +192,7 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                         "bind-new",
                         value=_NEW_VALUE,
                     )
-                    rebound = await runtime.snapshot(created.context_id)
+                    rebound = await view_context(runtime, created.context_id)
                     new_binding = next(
                         item
                         for item in rebound.record.declarations.secret_bindings
@@ -203,11 +204,11 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     (request,) = origin.requests_for("/probe")
                     assert dict(request.headers)["x-synthetic-token"] == _NEW_VALUE
                     assert _OLD_VALUE not in json.dumps(dict(request.headers))
-                    assert _NEW_VALUE not in admitted.model_dump_json()
+                    assert _NEW_VALUE not in admitted.recorded_text()
                     assert not any(
                         isinstance(message.content, InteractionRequestContent)
                         and isinstance(message.content.request, ApprovalRequest)
-                        for message in admitted.communication.messages
+                        for message in admitted.messages
                     )
                     await _decide_secret(
                         operator, created.context_id, "inherit", "remove-current"
@@ -222,16 +223,16 @@ async def test_rebound_argument_reference_requires_its_current_secret_and_endpoi
                     final = await wait_for_context_state(
                         host,
                         context_id=created.context_id,
-                        predicate=lambda state: len(state.steps) >= 3
-                        and _suspended(state),
+                        predicate=lambda state: _ended_inferences(state) >= 3
+                        and _idle(state),
                         what="the removed binding to stay unavailable without an HTTP request",
                     )
                     assert len(origin.requests_for("/probe")) == 1
-                    assert _NEW_VALUE not in final.model_dump_json()
+                    assert _NEW_VALUE not in final.recorded_text()
                     assert (
                         sum(
                             1
-                            for message in final.communication.messages
+                            for message in final.messages
                             if isinstance(message.content, InteractionRequestContent)
                             and isinstance(message.content.request, ApprovalRequest)
                         )

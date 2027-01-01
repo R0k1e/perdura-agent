@@ -1,0 +1,19 @@
+{
+  "contract_owner": "message_log_generation",
+  "fixture_version": 1,
+  "producer_commit": "b3077220f66d1c591f11afe37a3d3dac3a27e76a",
+  "artifacts": [
+    {
+      "path": "README.md",
+      "sha256": "e1a3e8212688c9139f92f5105b3d66f4c2997751ea7a0971f06a901c16100531"
+    },
+    {
+      "path": "identities.json",
+      "sha256": "edecb3cf51ebd38591d4caf84de9cabec43ad6f3b50141401fc0bc1447c0ed12"
+    },
+    {
+      "path": "instance.tar.xz",
+      "sha256": "70d2dff0cc542aba8cc021a6ec2ad4040ad1ee5fd18a64f50247e5b346b2bff9"
+    }
+  ]
+}

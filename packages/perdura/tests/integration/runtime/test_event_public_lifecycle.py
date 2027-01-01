@@ -13,15 +13,15 @@ import anyio
 import pytest
 from helpers.computing_step import release_computing_step
 from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.syscall import EventOperationOrigin, OperationOutcome
-from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
+from helpers.source_delays import record_source_delays, tell_every_outage
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionId
-from perdura.bootstrap import context_background_services
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityEventFired,
     DashboardWorkActivityPage,
@@ -34,19 +34,12 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.infra.runtime import event_source_binding
 from perdura.infra.runtime.context_host import ContextHostRuntime
-from perdura.infra.runtime.event_source_binding import (
-    DataPlaneDeclarationsPort,
-    EventSourceBindingRuntime,
-    EventSourceBindingRuntimePort,
-)
-from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunRecord
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
@@ -58,25 +51,22 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
-_SCHEDULE_AND_REFUSE = execute_python_turn(
+_SCHEDULE_AND_REFUSE = code_tool_turn(
     "Registering future timers, then refusing an impossible cron.",
     """subscription = await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=2),
-    action=events.action.msg(text="scheduled"),
     name="Morning check",
 )
 cron_subscription = await events.subscribe(
     source=events.source.timer.cron(
         "30 4 * * *", timezone_name="Asia/Tokyo", max_fires=1
     ),
-    action=events.action.msg(text="Tokyo schedule"),
 )
 try:
     await events.subscribe(
         source=events.source.timer.cron(
             "0 0 30 2 *", timezone_name="UTC", max_fires=1
         ),
-        action=events.action.msg(text="never fires"),
     )
 except OperationFailure as error:
     rows = await events.list_subscriptions()
@@ -98,9 +88,8 @@ else:
 
 valid_subscription = await events.subscribe(
     source=events.source.timer.cron(
-        "30 4 * * *", timezone_name="Asia/Tokyo", max_fires=1
+        "45 4 * * *", timezone_name="Asia/Tokyo", max_fires=1
     ),
-    action=events.action.msg(text="valid cron after refusal"),
 )
 report["valid_subscription_id"] = valid_subscription.subscription_id
 refused_bounds = []
@@ -119,7 +108,6 @@ report["refused_bounds"] = refused_bounds
 completed_item = await work.create(
     "Check timer registration", refs=[], done_when="the future timers are registered"
 )
-await completed_item.start()
 completed = await completed_item.complete()
 cancelled_item = await work.create(
     "Check unused timer request", refs=[], done_when="the unused request is checked"
@@ -131,125 +119,111 @@ listed = await events.list_subscriptions()
 report["listed_ids"] = [row["subscription_id"] for row in listed]
 report["runtime_ids"] = [row["subscription_id"] for row in listed if row["origin"] == "runtime"]
 report["state_has_subscriptions"] = "active_subscriptions" in (await completed_item.state())
-await events.unsubscribe(valid_subscription.subscription_id)
+await valid_subscription.unsubscribe()
 cancelled_again = await cancelled_item.cancel()
 report["cancelled_again_subscriptions"] = cancelled_again["active_subscriptions"]
 
 import json
 from pathlib import Path
 (Path(me.agentdir) / "schedule-report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+True""",
 )
 
-_NEAR_TERM_TIMER = execute_python_turn(
+_NEAR_TERM_TIMER = code_tool_turn(
     "Register a near-term timer and end current work.",
     """import time
 await events.subscribe(
     source=events.source.timer.at(time.time() + 0.5),
-    action=events.action.msg(text="race fire"),
+    name="race fire",
 )
 # A later timer keeps the workspace from being reclaimed before the pause.
 await events.subscribe(
     source=events.source.timer.at(time.time() + 3600),
-    action=events.action.msg(text="later fire"),
-)
-await suspend()""",
+    name="later fire",
+)""",
 )
 
 # The fire delivers its message to the Context, and this turn ends the work it
 # starts.
-_RETURN_AFTER_RACE_FIRE = execute_python_turn(
-    "The near-term timer woke the Context.",
-    """return True""",
-)
+_RETURN_AFTER_RACE_FIRE = "The near-term timer woke the Context."
 
-_TIMER_FAMILY = execute_python_turn(
+_TIMER_FAMILY = code_tool_turn(
     "Registering Context timers that outlive current work.",
     """import time
 
 absolute = await events.subscribe(
     source=events.source.timer.at(time.time() + 2.0),
-    action=events.action.msg(text="absolute fire"),
+    name="absolute fire",
 )
 bounded = await events.subscribe(
     source=events.source.timer.every(1.0, max_fires=2),
-    action=events.action.msg(text="bounded fire"),
+    name="bounded fire",
 )
 cancelled_interval = await events.subscribe(
     source=events.source.timer.every(2.0, max_fires=10),
-    action=events.action.msg(text="cancelled_interval fire"),
+    name="cancelled_interval fire",
 )
 outliving = await events.subscribe(
     source=events.source.timer.every(3.0, max_fires=10),
-    action=events.action.msg(text="fire after the registering execution settles"),
+    name="fire after the registering execution settles",
 )
-return True""",
+True""",
 )
 
-_NAMED_MINUTE_CRON = execute_python_turn(
+_NAMED_MINUTE_CRON = code_tool_turn(
     "Waiting for the exact instant named by a UTC cron expression.",
     """subscription = await events.subscribe(
     source=events.source.timer.cron(
         "* * * * *", timezone_name="UTC", max_fires=1
     ),
-    action=events.action.msg(text="named minute cron"),
-)
-await suspend()""",
-)
-
-_RETURN_AFTER_CRON = execute_python_turn(
-    "The named-minute cron woke the Context.",
-    """return True""",
+    name="named minute cron",
+)""",
 )
 
-_NO_FILE_EVENT = execute_python_turn(
+_RETURN_AFTER_CRON = "The named-minute cron woke the Context."
+
+_NO_FILE_EVENT = code_tool_turn(
     "Ending current work without a file Event source.",
-    """return True""",
+    "True",
 )
 
-_WATCH_AND_RETURN = execute_python_turn(
+_WATCH_AND_RETURN = code_tool_turn(
     "Register a Context-owned file subscription and end current work.",
     """subscription = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
+    name="the inbox changed",
 )
-return True""",
+True""",
 )
 
-_WATCH_AND_COMPUTE = execute_python_turn(
+_WATCH_AND_COMPUTE = code_tool_turn(
     "Register a file subscription and compute until the watcher is observed.",
-    """from pathlib import Path
+    """import asyncio
+from pathlib import Path
 subscription = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
+    name="the inbox changed",
 )
 released = Path(me.agentdir) / "step_released.marker"
 while not released.exists():
-    pass
-await suspend()""",
+    await asyncio.sleep(0.01)""",
 )
 
-_ACKNOWLEDGE_SOURCE = execute_python_turn(
-    "Noted the state of file events.",
-    "await suspend()",
-)
+_ACKNOWLEDGE_SOURCE = "Noted the state of file events."
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.events"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
-async def _create_context(host: LaneHost, goal: str) -> ContextId:
+async def _create_context(host: LaneHost, instructions: str) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=instructions,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=[],
             ),
         ),
-        idempotency_key=IdempotencyKey(goal.replace(" ", "-")),
+        idempotency_key=IdempotencyKey(instructions.replace(" ", "-")),
     )
     assert isinstance(created, Success), created
     return ContextId(created.unwrap().context_id)
@@ -259,8 +233,8 @@ async def _finish_current_work(host: LaneHost, context_id: ContextId) -> None:
     completed = await wait_for_context_completion(host.sdk, context_id)
     assert isinstance(completed, Success), completed
     report = completed.unwrap()
-    assert report.execution_status.value == "idle", report
-    assert report.execution_error is None
+    assert report.state.status.value == "idle", report
+    assert report.error is None
 
 
 async def _pause(host: LaneHost, context_id: ContextId) -> None:
@@ -290,9 +264,9 @@ async def _events(client: Client, context_id: ContextId) -> dict:
     listed = await client.events.list_events(context_id)
     assert isinstance(listed, Success), listed
     return {
-        event.action.text: event
+        _recorded_name(event) or event.source.cron_expr: event
         for event in listed.unwrap().root
-        if event.origin.value == "agent" and event.action.kind.value == "msg"
+        if event.origin.value == "agent" and event.action is None
     }
 
 
@@ -313,23 +287,20 @@ def _committed_source_facts(instance_root: Path, context_id: str) -> tuple[str, 
 
 
 def _admitted_wakes(instance_root: Path, context_id: str) -> tuple[str, ...]:
-    """The wake Message of each execution admitted for one Context, in order."""
+    """The input Message of each Inference admitted for one Context, in order."""
 
     connection = sqlite3.connect(
         str(context_store_path(instance_root, RuntimeContextId(context_id)))
     )
     try:
         rows = connection.execute(
-            "SELECT data_json FROM message_log WHERE name = 'run.admitted' ORDER BY seq"
+            "SELECT data_json FROM message_log WHERE name = 'inference.admitted' "
+            "ORDER BY seq"
         ).fetchall()
     finally:
         connection.close()
     return tuple(
-        str(
-            json.loads(decode_payload_bytes(data))["run"]["invocation"][
-                "wake_message_id"
-            ]
-        )
+        str(json.loads(decode_payload_bytes(data))["origin"]["input_message_id"])
         for (data,) in rows
     )
 
@@ -353,18 +324,49 @@ async def _activity(client: Client, context_id: ContextId, event_id: str) -> lis
     return list(result.unwrap().root)
 
 
+def _inferences(state: ContextView) -> list[InferenceAdmission]:
+    """The Context's admitted inferences, oldest first."""
+
+    return sorted(
+        (item for item in state.inferences if item.lifecycle is not None),
+        key=lambda item: float(item.admitted_at),
+    )
+
+
+def _succeeded(admission: InferenceAdmission) -> bool:
+    return (
+        admission.lifecycle is not None
+        and admission.lifecycle.phase is InferencePhase.SUCCEEDED
+    )
+
+
+def _last_fire_was_answered(state: ContextView, name: str) -> bool:
+    return any(
+        event.subscription.name == name
+        and (firing := state.last_firing(event.subscription.subscription_id))
+        is not None
+        and any(
+            admission.origin.input_message_id == firing and _succeeded(admission)
+            for admission in _inferences(state)
+        )
+        for event in state.subscriptions
+    )
+
+
 @pytest.mark.anyio
 async def test_the_public_schedule_is_read_from_the_exact_context_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "public-event-schedule"
-    async with scripted_inference(store_root, monkeypatch, (_SCHEDULE_AND_REFUSE,)):
+    async with scripted_inference(
+        store_root, monkeypatch, (_SCHEDULE_AND_REFUSE, "The schedule is registered.")
+    ):
         async with open_lane_host(store_root) as host:
             context_id = await _create_context(host, "register future Context timers")
             await _finish_current_work(host, context_id)
             by_text = await _events(host.sdk, context_id)
-            event = by_text["scheduled"]
-            cron = by_text["Tokyo schedule"]
+            event = by_text["Morning check"]
+            cron = by_text["30 4 * * *"]
             for subscription in (event, cron):
                 assert subscription.owner_context_id == context_id.root
                 assert subscription.source.kind.value == "timer"
@@ -392,10 +394,18 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             )
             assert response.status_code == 200, response.text
             report = json.loads(response.content)
-            assert report["refused_bounds"] == [True] * 6
+            # A recurring timer needs no ceiling; a ceiling below one is refused.
+            assert report["refused_bounds"] == [False, True, True] * 2
             assert report["state_has_subscriptions"] is False
             expected_ids = {row.event_id for row in by_text.values()}
             runtime_ids = set(report["runtime_ids"])
+            all_events = (await host.sdk.events.list_events(context_id)).unwrap().root
+            (instructions,) = (
+                item for item in all_events if item.origin.value == "runtime"
+            )
+            assert instructions.source.kind.value == "file"
+            assert instructions.source.paths == ["AGENTS.md"]
+            assert runtime_ids == {instructions.event_id}
             assert set(report["listed_ids"]) == expected_ids | runtime_ids
             for key in ("completed_subscriptions", "cancelled_subscriptions"):
                 rows = report[key]
@@ -408,7 +418,7 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             assert report["error_type"] == "OperationFailed"
             assert report["error_code"] == "kernel_operation_refused"
             assert report["impossible_subscription_listed"] is False
-            valid = by_text["valid cron after refusal"]
+            valid = by_text["45 4 * * *"]
             assert valid.event_id == report["valid_subscription_id"]
             assert valid.source.timezone_name == "Asia/Tokyo"
             assert valid.status.value == "cancelled"
@@ -425,35 +435,34 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             assert all(row.next_fire_at is not None for row in retained_events)
             assert len(repeated_rows) == len(expected_ids) - 1
             assert Counter(repeated_rows) < Counter(report["cancelled_subscriptions"])
-            named = by_text["scheduled"]
-            unnamed = by_text["Tokyo schedule"]
+            named = by_text["Morning check"]
+            unnamed = by_text["30 4 * * *"]
             assert _recorded_name(named) == "Morning check"
             assert _recorded_name(unnamed) is None
-            assert _recorded_name(by_text["valid cron after refusal"]) is None
-            assert named.action.text == "scheduled"
-            assert unnamed.action.text == "Tokyo schedule"
+            assert _recorded_name(by_text["45 4 * * *"]) is None
+            assert named.action is None
+            assert unnamed.action is None
             named_id = named.event_id
             named_next = named.next_fire_at
             named_source = named.source.model_dump(mode="json")
-            named_action = named.action.model_dump(mode="json")
             unnamed_next = unnamed.next_fire_at
             await _assert_dashboard_subscription_names(
                 host, context_id, named_id, named_next, named_source
             )
         async with open_lane_host(store_root) as reopened:
             retained = await _events(reopened.sdk, context_id)
-            reloaded = retained["scheduled"]
-            reloaded_unnamed = retained["Tokyo schedule"]
+            reloaded = retained["Morning check"]
+            reloaded_unnamed = retained["30 4 * * *"]
             assert _recorded_name(reloaded) == "Morning check"
             assert _recorded_name(reloaded_unnamed) is None
-            assert _recorded_name(retained["valid cron after refusal"]) is None
+            assert _recorded_name(retained["45 4 * * *"]) is None
             assert reloaded.event_id == named_id
             assert reloaded.next_fire_at == named_next
             assert reloaded.source.model_dump(mode="json") == named_source
-            assert reloaded.action.model_dump(mode="json") == named_action
+            assert reloaded.action is None
             assert reloaded_unnamed.next_fire_at == unnamed_next
             assert reloaded_unnamed.source.timezone_name == "Asia/Tokyo"
-            assert reloaded_unnamed.action.text == "Tokyo schedule"
+            assert reloaded_unnamed.action is None
             assert reloaded_unnamed.status.value == "active"
             await _assert_dashboard_subscription_names(
                 reopened, context_id, named_id, named_next, named_source
@@ -467,11 +476,12 @@ def _dashboard_agent_events(payload: object) -> dict[str, dict[str, object]]:
         assert isinstance(item, dict)
         if item.get("origin") != "agent":
             continue
-        action = item.get("action")
-        assert isinstance(action, dict)
-        text = action.get("text")
-        if isinstance(text, str):
-            shown[text] = item
+        assert item.get("action") is None
+        source = item.get("source")
+        assert isinstance(source, dict)
+        label = item.get("name") or source.get("cron_expr")
+        if isinstance(label, str):
+            shown[label] = item
     return shown
 
 
@@ -485,27 +495,24 @@ async def _assert_dashboard_subscription_names(
     response = await host.http.get(f"/ui-api/v1/contexts/{context_id.root}/events")
     assert response.status_code == 200, response.text
     shown = _dashboard_agent_events(response.json())
-    named = shown["scheduled"]
-    unnamed = shown["Tokyo schedule"]
+    named = shown["Morning check"]
+    unnamed = shown["30 4 * * *"]
     assert named["name"] == "Morning check"
     assert named["event_id"] == named_id
     assert named["next_fire_at"] == named_next
     assert named["status"] == "active"
-    action = named["action"]
     source = named["source"]
-    assert isinstance(action, dict)
+    assert named["action"] is None
+    assert named["notify"] == "on_failure"
     assert isinstance(source, dict)
-    assert action["text"] == "scheduled"
     assert source["kind"] == "timer"
     assert source["schedule"] == "every"
     assert source["seconds"] == named_source["seconds"]
     assert unnamed["name"] is None
     assert unnamed["status"] == "active"
     unnamed_source = unnamed["source"]
-    unnamed_action = unnamed["action"]
     assert isinstance(unnamed_source, dict)
-    assert isinstance(unnamed_action, dict)
-    assert unnamed_action["text"] == "Tokyo schedule"
+    assert unnamed["action"] is None
     assert unnamed_source["timezone_name"] == "Asia/Tokyo"
     assert unnamed_source["cron_expr"] == "30 4 * * *"
     assert unnamed["next_fire_at"] is not None
@@ -540,7 +547,9 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
     monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
     monkeypatch.setattr(ContextHostRuntime, "command_time", command_time)
     async with scripted_inference(
-        root, monkeypatch, (_NAMED_MINUTE_CRON, _RETURN_AFTER_CRON)
+        root,
+        monkeypatch,
+        (_NAMED_MINUTE_CRON, "Waiting for the cron.", _RETURN_AFTER_CRON),
     ) as inference:
         async with open_lane_host(root) as host:
             context_id = await _create_context(
@@ -551,9 +560,8 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
                     host_server_state(host.app),
                     context_id=context_id.root,
                     predicate=lambda state: any(
-                        getattr(event.subscription.action, "text", None)
-                        == "named minute cron"
-                        for event in state.events.subscriptions
+                        event.subscription.name == "named minute cron"
+                        for event in state.subscriptions
                     ),
                     what="the named-minute cron subscription to be recorded",
                 )
@@ -563,24 +571,21 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
                 await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context_id.root,
-                    predicate=lambda state: any(
-                        event.fire_count >= 1
-                        and getattr(event.subscription.action, "text", None)
-                        == "named minute cron"
-                        for event in state.events.subscriptions
+                    predicate=lambda state: _last_fire_was_answered(
+                        state, "named minute cron"
                     ),
-                    what="the named-minute cron to fire",
+                    what="the named-minute cron to fire and its inference to settle",
                 )
                 await _finish_current_work(host, context_id)
             event = (await _events(host.sdk, context_id))["named minute cron"]
             (fired,) = await _activity(host.sdk, context_id, event.event_id)
             assert fired.root.event_id == event.event_id
-            assert fired.root.execution.kind.value == "msg"
+            assert fired.root.execution.kind.value == "wake"
             assert fired.root.execution.owner_context_id == context_id.root
             assert fired.root.outcome is None
             assert fired.root.occurred_at % 60.0 <= 10.0
             assert event.status.value == "exhausted"
-    assert inference.request_count == 2
+    assert inference.request_count == 3
 
 
 @pytest.mark.anyio
@@ -588,50 +593,66 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "pause-after-timer-fire"
+    now = OccurredAt(time())
+    changed = anyio.Event()
+
+    async def wait_until(_clock: SystemScheduleClock, due_at: OccurredAt) -> None:
+        while due_at > now:
+            await changed.wait()
+
+    monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
+    monkeypatch.setattr(ContextHostRuntime, "command_time", lambda _runtime: now)
     async with scripted_inference(
-        root, monkeypatch, (_NEAR_TERM_TIMER, _RETURN_AFTER_RACE_FIRE)
+        root,
+        monkeypatch,
+        (_NEAR_TERM_TIMER, "Waiting for the timer.", _RETURN_AFTER_RACE_FIRE),
     ) as inference:
         async with open_lane_host(root) as host:
             context_id = await _create_context(
                 host, "pause after a timer fire advances work"
             )
-            # The timer may fire before or after the subscribing execution
-            # suspends; its pending goal remains eligible at either boundary.
+            # Keep the real scheduler at the known instant until the initial
+            # inference settles and the pause's control revision is observed.
             first = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[0].phase.value == "waiting",
-                what="the Run that registered the timer to suspend",
+                predicate=lambda snapshot: bool(snapshot.inference_facts)
+                and snapshot.inference_facts[0].phase is RunPhase.SUCCEEDED,
+                what="the inference that registered the timer to end",
             )
-            assert first.runs[0].error is None
+            assert first.inference_facts[0].error is None
             state = await host.http.get(f"/api/v1/contexts/{context_id.root}/state")
             assert state.status_code == 200, state.text
             observed = state.json()["control_revision"]
+            target = (await _events(host.sdk, context_id))["race fire"]
+            assert target.fire_count == 0 and target.next_fire_at is not None
+            now = OccurredAt(target.next_fire_at)
+            previous = changed
+            changed = anyio.Event()
+            previous.set()
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
                 predicate=lambda snapshot: any(
-                    event.fire_count >= 1
-                    and getattr(event.subscription.action, "text", None) == "race fire"
-                    for event in snapshot.events.subscriptions
+                    event.fire_count >= 1 and event.subscription.name == "race fire"
+                    for event in snapshot.subscriptions
                 ),
                 what="the timer to fire after the pause observation",
             )
-            # The fire admits a new execution that returns before the pause;
-            # the subscribing execution remains permanently suspended.
+            # The fire admits a new inference before the pause.
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda snapshot: inference.request_count == 2
-                and tuple(run.phase.value for run in snapshot.runs)
-                == ("waiting", "succeeded"),
+                predicate=lambda snapshot: inference.request_count == 3
+                and tuple(fact.phase.value for fact in snapshot.inference_facts)
+                == ("succeeded", "succeeded")
+                and _last_fire_was_answered(snapshot, "race fire"),
                 what="the turn the timer fire delivered to settle",
             )
             assert any(
                 event.status is EventSubscriptionStatus.ACTIVE
-                and getattr(event.subscription.action, "text", None) == "later fire"
-                for event in settled.events.subscriptions
+                and event.subscription.name == "later fire"
+                for event in settled.subscriptions
             )
             after_fire = await host.http.get(
                 f"/api/v1/contexts/{context_id.root}/state"
@@ -654,7 +675,13 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "public-event-timers"
-    async with scripted_inference(root, monkeypatch, (_TIMER_FAMILY,)):
+    async with scripted_inference(
+        root, monkeypatch, (_TIMER_FAMILY, "The timers are registered.")
+    ) as inference:
+        # A timer may fire before the pause and wakes the Context then. What
+        # wakes it names the subscription by its id, not by its name.
+        for _ in range(1 + 2 + 10 + 10):
+            inference.answer_when("event.fired", "A timer fired.")
         async with open_lane_host(root) as host:
             context_id = await _create_context(host, "record Context timer fires")
             await _finish_current_work(host, context_id)
@@ -664,8 +691,8 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
                 context_id=context_id.root,
                 predicate=lambda state: sum(
                     event.fire_count >= 2
-                    for event in state.events.subscriptions
-                    if getattr(event.subscription.action, "text", None)
+                    for event in state.subscriptions
+                    if event.subscription.name
                     in {"bounded fire", "cancelled_interval fire"}
                 )
                 == 2,
@@ -690,7 +717,7 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda state: state.events.require(
+                predicate=lambda state: state.subscription(
                     SubscriptionId(outliving.event_id)
                 ).fire_count
                 > outliving_at_cancel,
@@ -712,7 +739,7 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
             bounded_fires = await _activity(host.sdk, context_id, bounded.event_id)
             assert len(bounded_fires) == 2
             assert all(
-                item.root.execution.kind.value == "msg" for item in bounded_fires
+                item.root.execution.kind.value == "wake" for item in bounded_fires
             )
             response = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id.root}/activity",
@@ -743,144 +770,23 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
             ]
 
 
-@pytest.mark.anyio
-async def test_scheduled_shells_fold_into_activity_and_the_registering_items_receipt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "scheduled-shell"
-    now = OccurredAt(time())
-    changed = anyio.Event()
-
-    async def wait_until(_clock: SystemScheduleClock, _due_at: OccurredAt) -> None:
-        nonlocal changed
-        await changed.wait()
-        changed = anyio.Event()
-
-    monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
-    monkeypatch.setattr(ContextHostRuntime, "command_time", lambda _runtime: now)
-    register = execute_python_turn(
-        "Register the workspace check and complete its setup.",
-        """item = await work.create("Schedule the check", refs=[me.context], done_when="The check is scheduled.")
-await item.start()
-await events.subscribe(
-    source=events.source.timer.every(3600.0, max_fires=3),
-    action=events.action.spawn(["bash", "-c", "printf check >> timer-check.txt"]),
-    name="Workspace check",
-)
-await item.complete()
-return True""",
-    )
-    async with scripted_inference(root, monkeypatch, (register,)) as inference:
-        async with open_lane_host(root) as host:
-            context_id = await _create_context(host, "Schedule a workspace check")
-            await _finish_current_work(host, context_id)
-            server = host_server_state(host.app)
-            before = await wait_for_context_state(
-                server,
-                context_id=context_id.root,
-                predicate=lambda state: state.record.goal_outcome is not None,
-                what="the registration Run to settle",
-            )
-            (item,) = before.work.items
-            calls = inference.request_count
-            previous = before.log_position
-            for count in (1, 2):
-                listed = await host.sdk.events.list_events(context_id)
-                assert isinstance(listed, Success), listed
-                (event,) = (
-                    row
-                    for row in listed.unwrap().root
-                    if row.action.kind.value == "spawn"
-                )
-                assert event.next_fire_at is not None
-                now = OccurredAt(event.next_fire_at)
-                changed.set()
-                after = await wait_for_context_state(
-                    server,
-                    context_id=context_id.root,
-                    predicate=lambda state, expected=count: sum(
-                        isinstance(operation.origin, EventOperationOrigin)
-                        and operation.outcome is OperationOutcome.SUCCEEDED
-                        for operation in state.operations.operations
-                    )
-                    == expected,
-                    what="the scheduled shell to settle",
-                )
-                assert len(after.runs) == len(before.runs)
-                assert len(after.steps) == len(before.steps)
-                assert inference.request_count == calls
-                with sqlite3.connect(
-                    context_store_path(root, RuntimeContextId(context_id.root))
-                ) as database:
-                    rows = database.execute(
-                        "SELECT name FROM message_log WHERE seq > ? AND seq <= ? ORDER BY seq",
-                        (previous, after.log_position),
-                    ).fetchall()
-                assert rows == [
-                    ("event.fired",),
-                    ("syscall.requested",),
-                    ("syscall.execution_started",),
-                    ("syscall.succeeded",),
-                ]
-                previous = after.log_position
-
-            marker = (
-                context_workspace_root(root, RuntimeContextId(context_id.root))
-                / "timer-check.txt"
-            )
-            assert marker.read_text(encoding="utf-8") == "checkcheck"
-            assert len(await _activity(host.sdk, context_id, event.event_id)) == 2
-            activity = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id.root}/activity",
-                params={"filter": "events"},
-            )
-            assert activity.status_code == 200, activity.text
-            page = DashboardWorkActivityPage.model_validate_json(activity.content)
-            (folded,) = (
-                row
-                for row in page.items
-                if isinstance(row, DashboardWorkActivityEventFired)
-                and row.event_id == event.event_id
-            )
-            assert folded.spawn is not None
-            assert folded.spawn.occurrence_count == folded.spawn.attempted_count == 2
-            assert folded.spawn.executing_seconds > 0
-            receipt = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id.root}/receipts/{item.work_item_id}"
-            )
-            assert receipt.status_code == 200, receipt.text
-            assert [
-                row["spawn"] for row in receipt.json()["activity"] if row.get("spawn")
-            ] == [folded.spawn.model_dump(mode="json")]
-            directory = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id.root}/receipts"
-            )
-            assert directory.status_code == 200, directory.text
-            totals = directory.json()
-            (item_receipt,) = totals["items"]
-            assert totals["unattributed"]["active_seconds"] > 0
-            assert totals["totals"]["active_seconds"] == pytest.approx(
-                item_receipt["summary"]["active_seconds"]
-                + totals["unattributed"]["active_seconds"]
-            )
-
-
-def _bounded_fires(state: ContextState) -> int:
+def _bounded_fires(state: ContextView) -> int:
     return max(
         (
             event.fire_count
-            for event in state.events.subscriptions
-            if getattr(event.subscription.action, "text", None) == "bounded restart"
+            for event in state.subscriptions
+            if event.subscription.name == "bounded restart"
         ),
         default=0,
     )
 
 
-def _each_firing_parked(state: ContextState) -> bool:
-    """The registering Step and one Step per firing so far have all settled."""
+def _each_firing_parked(state: ContextView) -> bool:
+    """The registering inference and one inference per firing have settled."""
 
-    return len(state.steps) > _bounded_fires(state) and all(
-        step.terminal is not None for step in state.steps
+    inferences = _inferences(state)
+    return len(inferences) == 1 + _bounded_fires(state) and all(
+        _succeeded(admission) for admission in inferences
     )
 
 
@@ -911,17 +817,18 @@ async def test_a_partial_timer_bound_survives_host_restart(
         now = OccurredAt(event.next_fire_at)
         changed.set()
 
-    register = execute_python_turn(
-        "Register a three-fire timer and park.",
+    register = code_tool_turn(
+        "Register a three-fire timer.",
         """await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=3),
-    action=events.action.msg(text="bounded restart"),
-)
-await suspend()""",
+    name="bounded restart",
+)""",
     )
-    park = execute_python_turn("Wait for the next bounded firing.", "await suspend()")
-    finish = execute_python_turn("All three firings arrived.", "return True")
-    async with scripted_inference(root, monkeypatch, (register, park, park, finish)):
+    park = "Waiting for the next bounded firing."
+    finish = "All three firings arrived."
+    async with scripted_inference(
+        root, monkeypatch, (register, park, park, park, finish)
+    ):
         async with open_lane_host(root) as host:
             context_id = await _create_context(
                 host, "resume a partially consumed timer"
@@ -929,9 +836,9 @@ await suspend()""",
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda state: bool(state.events.subscriptions)
+                predicate=lambda state: bool(state.subscriptions)
                 and _each_firing_parked(state),
-                what="the registering Step to park with its timer",
+                what="the registering inference to settle with its timer",
             )
             await fire_next(host, context_id)
             await wait_for_context_state(
@@ -939,7 +846,7 @@ await suspend()""",
                 context_id=context_id.root,
                 predicate=lambda state: _bounded_fires(state) == 1
                 and _each_firing_parked(state),
-                what="the first firing and its parked Step",
+                what="the first firing and its inference to settle",
             )
             before = (await _events(host.sdk, context_id))["bounded restart"]
             assert before.fire_count == 1
@@ -953,24 +860,30 @@ await suspend()""",
                 context_id=context_id.root,
                 predicate=lambda state: _bounded_fires(state) == 2
                 and _each_firing_parked(state),
-                what="the second firing and its parked Step",
+                what="the second firing and its inference to settle",
             )
             await fire_next(reopened, context_id)
             finished = await wait_for_context_state(
                 host_server_state(reopened.app),
                 context_id=context_id.root,
                 predicate=lambda state: _bounded_fires(state) == 3
-                and state.record.goal_outcome is not None,
+                and _each_firing_parked(state),
                 what="the remaining two firings and the Run the last one starts",
             )
             await _finish_current_work(reopened, context_id)
-            assert len(finished.steps) == 4
+            assert len(_inferences(finished)) == 4
+            assert len(finished.code_run_ends) == 1
             after = (await _events(reopened.sdk, context_id))["bounded restart"]
             assert after.event_id == before.event_id
             assert after.fire_count == 3
             assert after.status.value == "exhausted"
             assert after.next_fire_at is None
-            assert len(await _activity(reopened.sdk, context_id, after.event_id)) == 3
+            activity = await _activity(reopened.sdk, context_id, after.event_id)
+            assert len(activity) == 3
+            assert {
+                admission.origin.input_message_id
+                for admission in _inferences(finished)[1:]
+            } == {item.root.activity_id for item in activity}
 
 
 @pytest.mark.anyio
@@ -978,7 +891,7 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "public-event-file-fire"
-    async with scripted_inference(root, monkeypatch, (_WATCH_AND_RETURN,)):
+    async with scripted_inference(root, monkeypatch, (_WATCH_AND_RETURN, "Watching.")):
         async with open_lane_host(root) as host:
             context_id = await _create_context(host, "watch the Context workspace")
             await _finish_current_work(host, context_id)
@@ -993,7 +906,7 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda state: state.events.require(
+                predicate=lambda state: state.subscription(
                     SubscriptionId(event.event_id)
                 ).fire_count
                 == 1,
@@ -1005,48 +918,50 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
             assert activity.root.occurrence.path == "inbox/hit.txt"
             assert activity.root.occurrence.change.value == "created"
             assert activity.root.outcome is None
-            assert activity.root.execution.kind.value == "msg"
+            assert activity.root.execution.kind.value == "wake"
             assert activity.root.execution.owner_context_id == context_id.root
 
 
-def _omit_resident_content_watches(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Inject empty declarations so these cases isolate Agent file sources."""
-
-    async def empty(_run: RunRecord) -> tuple[OwnedDataPlaneSurfaceBinding, ...]:
-        return ()
-
-    def bind(
-        *,
-        runtime: EventSourceBindingRuntimePort,
-        declarations: DataPlaneDeclarationsPort,
-        file_sources: FileWatchAuthority,
-    ) -> EventSourceBindingRuntime:
-        return EventSourceBindingRuntime(
-            runtime=runtime, declarations=empty, file_sources=file_sources
-        )
-
-    monkeypatch.setattr(context_background_services, "EventSourceBindingRuntime", bind)
-
-
 @pytest.mark.anyio
-async def test_a_context_with_no_file_subscription_asks_for_no_watcher(
+async def test_a_workspace_without_an_agent_watch_watches_only_its_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class UnexpectedNotifications:
-        def __init__(self, _roots: object) -> None:
-            raise AssertionError("no file Event source asked for an OS watcher")
+    armed: set[Path] = set()
+    watching = anyio.Event()
 
-    _omit_resident_content_watches(monkeypatch)
-    monkeypatch.setattr(
-        event_source_binding, "NativeNotifications", UnexpectedNotifications
-    )
+    def record(roots: tuple[NativeNotificationRoot, ...]) -> NativeNotifications:
+        armed.update(root.host_path for root in roots if root.host_path is not None)
+        watching.set()
+        return NativeNotifications(roots)
+
+    monkeypatch.setattr(event_source_binding, "NativeNotifications", record)
     root = tmp_path / "public-event-no-file-subscription"
-    async with scripted_inference(root, monkeypatch, (_NO_FILE_EVENT,)):
+    async with scripted_inference(root, monkeypatch, (_NO_FILE_EVENT, "Finished.")):
         async with open_lane_host(root) as host:
             context_id = await _create_context(
                 host, "finish without a file Event subscription"
             )
             await _finish_current_work(host, context_id)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await watching.wait()
+            (watch,) = (await host.sdk.events.list_events(context_id)).unwrap().root
+            assert watch.origin.value == "runtime"
+            assert watch.source.kind.value == "file"
+            assert watch.source.paths == ["AGENTS.md"]
+    assert armed == {context_workspace_root(root, RuntimeContextId(context_id.root))}
+
+
+async def _watching_while_running(host: LaneHost, context_id: ContextId) -> None:
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id.root,
+        predicate=lambda view: bool(view.running_code)
+        and any(
+            row.subscription.name == "the inbox changed"
+            for row in view.agent_subscriptions
+        ),
+        what="the running code to register its own watch",
+    )
 
 
 @pytest.mark.anyio
@@ -1060,58 +975,82 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
     and once the OS grants it the Context is told and the subscription is ready.
     """
 
-    watch_attempted = anyio.Event()
+    exhaust_quota = anyio.Event()
+    refusals = 0
     quota_freed = False
-    granted = event_source_binding.NativeNotifications
+
+    class QuotaLimited(NativeNotifications):
+        async def receive(self):
+            await exhaust_quota.wait()
+            if not quota_freed:
+                raise OSError(errno.ENOSPC, "inotify watch quota reached")
+            return await super().receive()
 
     def quota_limited_notifications(
         roots: tuple[NativeNotificationRoot, ...],
     ) -> NativeNotifications:
-        watch_attempted.set()
-        if not quota_freed:
+        nonlocal refusals
+        if exhaust_quota.is_set() and not quota_freed:
+            refusals += 1
             raise OSError(
                 errno.ENOSPC, "inotify watch quota reached", str(roots[0].host_path)
             )
-        return granted(roots)
+        return QuotaLimited(roots)
 
-    _omit_resident_content_watches(monkeypatch)
     monkeypatch.setattr(
         event_source_binding, "NativeNotifications", quota_limited_notifications
     )
+    tell_every_outage(monkeypatch)
     root = tmp_path / "public-event-refused-watcher"
     async with scripted_inference(
         root,
         monkeypatch,
-        (_WATCH_AND_COMPUTE, _ACKNOWLEDGE_SOURCE, _ACKNOWLEDGE_SOURCE),
+        (_WATCH_AND_COMPUTE, "Watching.", _ACKNOWLEDGE_SOURCE, _ACKNOWLEDGE_SOURCE),
     ):
         async with open_lane_host(root) as host:
             context_id = await _create_context(
                 host, "continue after a file watcher refusal"
             )
+            await _watching_while_running(host, context_id)
+            exhaust_quota.set()
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await watch_attempted.wait()
                 # Stated while the execution that subscribed is still running.
                 while not _committed_source_facts(root, context_id.root):
                     await anyio.sleep(0.05)
+            running = await view_context(
+                host_server_state(host.app).services.runtime,
+                RuntimeContextId(context_id.root),
+            )
+            assert running.running_code
             release_computing_step(
                 context_shared_root(root, RuntimeContextId(context_id.root))
             )
-            await _wait_for_suspended_work(host, context_id)
+            await _wait_for_idle_work(host, context_id, minimum_runs=1)
             event = (await _events(host.sdk, context_id))["the inbox changed"]
             assert event.status.value == "active"
             assert _committed_source_facts(root, context_id.root) == (
                 "event.source_unavailable",
             )
             assert await _dashboard_source_runtime(host, context_id) == "unavailable"
-            # The subscribing execution suspended with its goal still pending;
-            # the unread source fact admits the next execution.
+            # The Agent has answered and holds nothing open but its watch: that
+            # it can see nothing any more admits the next inference.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while len(_admitted_wakes(root, context_id.root)) < 2:
                     await anyio.sleep(0.05)
             assert _admitted_wakes(root, context_id.root)[-1] == _source_fact_id(
                 root, context_id.root, "event.source_unavailable"
             )
-            await _wait_for_suspended_work(host, context_id)
+            await _wait_for_idle_work(host, context_id, minimum_runs=2)
+            # Every further refusal belongs to the same episode: no retry tells
+            # the Agent again or starts another inference.
+            refused = refusals
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while refusals < refused + 2:
+                    await anyio.sleep(0.05)
+            assert _committed_source_facts(root, context_id.root) == (
+                "event.source_unavailable",
+            )
+            assert len(_admitted_wakes(root, context_id.root)) == 2
 
             quota_freed = True
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -1122,30 +1061,74 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
                 "event.source_restored",
             )
             assert await _dashboard_source_runtime(host, context_id) == "ready"
-            # The restored fact reached a suspended Context with a pending
-            # goal and therefore admitted an execution of its own.
+            # The restored fact reaches the now idle Context and admits an
+            # inference of its own.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while len(_admitted_wakes(root, context_id.root)) < 3:
                     await anyio.sleep(0.05)
             assert _admitted_wakes(root, context_id.root)[-1] == _source_fact_id(
                 root, context_id.root, "event.source_restored"
             )
-            await _wait_for_suspended_work(host, context_id)
+            await _wait_for_idle_work(host, context_id, minimum_runs=3)
+            assert len(_admitted_wakes(root, context_id.root)) == 3
 
 
-async def _wait_for_suspended_work(host: LaneHost, context_id: ContextId) -> None:
-    suspended = await wait_for_context_state(
+@pytest.mark.anyio
+async def test_a_watch_that_fails_again_and_again_waits_longer_each_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A watch that starts and fails at once does not start its delay afresh."""
+
+    delays = record_source_delays(monkeypatch, seconds=0.2)
+    started = 0
+    fail_watch = anyio.Event()
+
+    class FailingNotifications(NativeNotifications):
+        async def receive(self):
+            nonlocal started
+            await fail_watch.wait()
+            started += 1
+            if started <= 4:
+                raise OSError(errno.ENOSPC, "the running watcher failed")
+            return await super().receive()
+
+    monkeypatch.setattr(
+        event_source_binding, "NativeNotifications", FailingNotifications
+    )
+    root = tmp_path / "public-event-failing-watch"
+    async with scripted_inference(
+        root, monkeypatch, (_WATCH_AND_COMPUTE, *[_ACKNOWLEDGE_SOURCE] * 9)
+    ):
+        async with open_lane_host(root) as host:
+            context_id = await _create_context(host, "keep watching the inbox")
+            await _watching_while_running(host, context_id)
+            fail_watch.set()
+            release_computing_step(
+                context_shared_root(root, RuntimeContextId(context_id.root))
+            )
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while len(_committed_source_facts(root, context_id.root)) < 8:
+                    await anyio.sleep(0.05)
+            await _wait_for_idle_work(host, context_id, minimum_runs=2)
+            assert (
+                _committed_source_facts(root, context_id.root)
+                == ("event.source_unavailable", "event.source_restored") * 4
+            )
+            assert delays.asked == [1, 2, 3, 4]
+
+
+async def _wait_for_idle_work(
+    host: LaneHost, context_id: ContextId, *, minimum_runs: int
+) -> None:
+    idle = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id.root,
-        predicate=lambda state: bool(state.runs)
-        and state.runs[-1].phase.value in {"waiting", "failed"},
-        what="the pending goal to suspend after observing its source state",
+        predicate=lambda state: len(state.inference_facts) >= minimum_runs
+        and state.inference_facts[-1].phase in {RunPhase.SUCCEEDED, RunPhase.FAILED},
+        what="the inference to settle after observing its source state",
     )
-    assert suspended.runs[-1].phase.value == "waiting", suspended
-    assert suspended.runs[-1].error is None
-    public = await host.http.get(f"/api/v1/contexts/{context_id.root}/result")
-    assert public.status_code == 200, public.text
-    assert public.json()["status"] == "pending"
+    assert idle.inference_facts[-1].phase is RunPhase.SUCCEEDED, idle
+    assert idle.inference_facts[-1].error is None
 
 
 async def _dashboard_source_runtime(host: LaneHost, context_id: ContextId) -> str:
@@ -1156,7 +1139,6 @@ async def _dashboard_source_runtime(host: LaneHost, context_id: ContextId) -> st
     (shown,) = (
         item
         for item in response.json()
-        if item["origin"] == "agent"
-        and item["action"].get("text") == "the inbox changed"
+        if item["origin"] == "agent" and item.get("name") == "the inbox changed"
     )
     return str(shown["source_runtime"])

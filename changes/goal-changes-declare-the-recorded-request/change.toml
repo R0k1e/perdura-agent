@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "goal-changes-declare-the-recorded-request"
+
+[change.source]
+kind = "human_direction"
+summary = "Test follow-up of the usage member of the architecture consolidation plan approved 2026-12-23/24: the command that changes a goal now also records the model request it interrupts, and one unit test still expected the earlier list."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Every usage output counts every provider call, including the calls of a request that a command interrupts."
+
+[change.contract]
+version = 1
+approved_base = "05db43cb985c17327703b8841a412576dbc3f964" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The tests state what a goal revision and a rename emit while a model request is open."
+acceptance = ["A goal revision emits the metadata fact, the recorded request and the end of the Inference.", "A rename emits only the metadata fact."]
+
+[change.contract.autonomy]
+allowed = ["Update test expectations and fixtures"]
+requires_confirmation = ["A change to product code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Correct the declared list the test expects and test both changes with an open request."

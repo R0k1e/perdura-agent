@@ -44,6 +44,3 @@ async def test_host_lifespan_survives_disabled_tailscale_funnel_status(
             response = await client.get("/health")
 
     assert response.status_code == 200
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

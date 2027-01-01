@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import ContextView, view_context
+from helpers.dashboard_queries import dashboard_queries
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message import (
@@ -19,7 +21,6 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.app.context_close_completion import ContextCloseCompletion
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.kernel.context.metadata_commands import (
@@ -27,7 +28,6 @@ from perdura.kernel.context.metadata_commands import (
     ChangeContextMetadata,
 )
 from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -42,10 +42,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def operator() -> BoundaryCallContext:
@@ -60,7 +57,7 @@ def operator() -> BoundaryCallContext:
 
 async def close_context(
     opened: NativeExternalRuns, owner: ContextId, *, revisions: int
-) -> ContextState:
+) -> ContextView:
     parent = opened.instance.state.contexts.personal_context_id
     if parent is None:
         raise ValueError("Actual Instance must have its personal Context")
@@ -71,7 +68,7 @@ async def close_context(
             layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
             operation_id=OperationId(f"create:{owner}"),
             title=f"{owner} requested",
-            goal="Original goal",
+            instructions="Original goal",
             initial_declarations=ContextDeclarations(),
             initial_responsible=responsible_descriptor(owner),
             parent_endpoint=responsible_descriptor(parent),
@@ -83,7 +80,7 @@ async def close_context(
         component_id=RuntimeComponentId("test.retained-context"),
     )
     for index in range(revisions):
-        state = await opened.contexts.snapshot(owner)
+        state = await view_context(opened.contexts, owner)
         command_id = CommandId(f"{owner}:metadata:{index}")
         await opened.commands.submit(
             owner,
@@ -101,9 +98,7 @@ async def close_context(
             ),
             deadline=create_local_deadline(5),
         )
-    state = await opened.contexts.snapshot(owner)
-    if state.runs:
-        raise ValueError("This read traversal does not simulate Run settlement")
+    state = await view_context(opened.contexts, owner)
     closing = (
         await ContextLifecycleUseCases(
             opened.bootstrap.runtime, wait_timeout_seconds=1
@@ -123,8 +118,9 @@ async def close_context(
         deadline=lambda: create_local_deadline(5),
         clock=opened.instance.command_time,
         begin_settlement=_no_run_settlement,
+        closed=_no_run_settlement,
     ).finalize(owner, closing.revision)
-    closed = await opened.contexts.snapshot(owner)
+    closed = await view_context(opened.contexts, owner)
     assert closed.record.lifecycle is ContextLifecycle.CLOSED
     return closed
 
@@ -162,12 +158,11 @@ async def test_closed_history_pages_keep_exact_owner_and_cursor_without_writes(
             await close_context(opened, owner, revisions=count)
             for owner, count in zip(owners, (1, 4), strict=True)
         ]
-        assert retained[1].log_position > retained[0].log_position
+        assert retained[1].position > retained[0].position
         for owner, before in zip(owners, retained, strict=True):
             await read_one_page(opened, owner)
-            assert await opened.contexts.snapshot(owner) == before
+            assert await view_context(opened.contexts, owner) == before
             assert before.record.lifecycle is ContextLifecycle.CLOSED
-            assert before.runs == ()
 
 
 @pytest.mark.anyio
@@ -182,9 +177,8 @@ async def test_interleaved_closed_context_reads_preserve_every_owner_without_sta
         for owner in (*states, *reversed(states)):
             await read_one_page(opened, owner)
         assert {
-            owner: await opened.contexts.snapshot(owner) for owner in states
+            owner: await view_context(opened.contexts, owner) for owner in states
         } == states
-        assert all(state.runs == () for state in states.values())
 
 
 @pytest.mark.anyio
@@ -197,25 +191,27 @@ async def test_directory_reads_current_closed_metadata_after_restart_without_dom
             owner: await close_context(opened, owner, revisions=2) for owner in owners
         }
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        queries = ContextDashboardQueries(
+        queries = dashboard_queries(
             reopened.reads,
             clock=reopened.instance.command_time,
             result_queries=ContextResultQueries(
                 reopened.reads, clock=reopened.instance.command_time
             ),
         )
-        before = {owner: await reopened.contexts.snapshot(owner) for owner in owners}
+        before = {
+            owner: await view_context(reopened.contexts, owner) for owner in owners
+        }
         first = await queries.directory(operator())
         second = await queries.directory(operator())
         assert first == second
         indexed = {item.context_id: item for item in first.items}
         for owner in owners:
             assert indexed[owner].title == retained[owner].record.title
-            assert indexed[owner].goal == retained[owner].record.goal
+            assert indexed[owner].instructions == retained[owner].record.instructions
             assert indexed[owner].lifecycle is ContextLifecycle.CLOSED
-            assert indexed[owner].latest_run is None
+            assert indexed[owner].latest_inference is None
         assert (
-            {owner: await reopened.contexts.snapshot(owner) for owner in owners}
+            {owner: await view_context(reopened.contexts, owner) for owner in owners}
             == before
             == retained
         )

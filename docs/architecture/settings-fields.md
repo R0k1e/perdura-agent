@@ -13,23 +13,25 @@ explains how a value is resolved.
 | name | type | description | stated at | an Agent writes it |
 | --- | --- | --- | --- | --- |
 | `trace_enabled` | `bool` | Whether the Host captures local traces. | instance | no |
-| `retention_max_traces` | `int` | Maximum whole traces retained by the Host. | instance | no |
+| `retention_max_traces` | `int` | Number of whole local traces to retain. | instance | no |
+| `retention_max_diagnostics` | `int` | Retention budget for the Host's recorded runtime diagnostics, twenty records per unit. | instance | no |
 | `evaluation_preset` | `bool` | Opt in to redacted completion text in inference traces. | instance | no |
 | `default_model_id` | `str` | The model this execution's inference uses. | instance, context | context: context_principal |
 | `user_timezone` | `str` | The user's IANA time zone for rendered times. | instance, context | context: context_principal |
+| `operation_timeout` | `float` | Seconds one external operation may run when its call states no timeout=. | context | context: context_principal |
+| `progress_reminder` | `float` | Seconds before the first reminder that a CodeRun still runs, when its code call states none; 0 turns it off. | context | context: context_principal |
 | `sandbox` | `SandboxMode` | The filesystem boundary of a run: read-only, workspace-write, or full-access. | instance | no |
 | `approval` | `ApprovalPolicy` | Whether leaving the sandbox asks the person or is refused. | instance | no |
 | `network` | `bool` | Whether network is inside the sandbox. Off makes network a leaving. | instance | no |
 | `interaction_mode` | `RunInteractionMode` | Whether a human is expected to answer this Context's requests. | context | no |
-| `code_program_timeout_seconds` | `float` | The deadline on this execution's own code.start programs. | instance (configuration file) | no |
+| `code_program_timeout_seconds` | `float` | The Host's timeout in seconds for operations such as admitting a command. A CodeRun has no absolute deadline. | instance (configuration file) | no |
 | `models` | `list[str]` | The ids of the models that can be selected. | instance | no |
 | `temperature` | `float` | Sampling temperature. | instance | no |
 | `seed` | `int` | Sampling seed. | instance | no |
 | `context_budget_measured_factor` | `float` | Share of the context window used when token counts are measured. | instance | no |
 | `context_budget_estimated_factor` | `float` | Share of the context window used when token counts are estimated. | instance | no |
-| `code_context_keep_steps` | `int` | Steps of Code History kept verbatim. | instance | no |
-| `observation_window` | `int` | Retained turns in the window. | instance | no |
-| `observation_window_ceiling` | `int` | The most retained turns before a jump. | instance | no |
+| `observation_window` | `int` | Newest steps kept when Maintenance publishes. | instance | no |
+| `observation_window_ceiling` | `int` | Steps above which Maintenance starts. | instance | no |
 | `retry` | `dict` | Inference retry policy. | instance | no |
 | `interaction_popup_enabled` | `bool` | Whether the Dashboard pops up a pending interaction or an unread alert. | instance | no |
 | `interaction_sound_enabled` | `bool` | Whether the Dashboard plays a sound for one. | instance | no |

@@ -12,6 +12,7 @@ from perdura.abi.execution.syscall import SyscallError
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.permission import (
     FINAL_REFUSAL_STATEMENT,
+    NON_INTERACTIVE_REFUSAL_SENTENCE,
     PENDING_REFUSAL_STATEMENT,
     ContextPermissionObject,
     PermissionDeniedError,
@@ -115,3 +116,10 @@ def test_a_shell_refusal_states_each_statement_once() -> None:
     assert denial is not None
     assert denial.agent_sentence.count(PENDING_REFUSAL_STATEMENT) == 1
     assert denial.agent_sentence.count(FINAL_REFUSAL_STATEMENT) == 1
+
+
+def test_non_interactive_refusal_shares_one_constant() -> None:
+    error = PermissionUnavailableError((_requirement(),))
+
+    assert str(error) == NON_INTERACTIVE_REFUSAL_SENTENCE
+    assert f"{NON_INTERACTIVE_REFUSAL_SENTENCE}." in error.agent_sentence

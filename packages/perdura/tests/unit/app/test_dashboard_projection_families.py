@@ -11,7 +11,7 @@ from perdura.kernel.run.change_names import STEP_EXIT_CONTINUED
 
 def test_a_step_that_continues_the_run_changes_only_execution_evidence() -> None:
     families = set(families_for_message_names([STEP_EXIT_CONTINUED]))
-    assert {Family.STEPS, Family.PROGRESS, Family.RUNS} <= families
+    assert {Family.CODE_RUNS, Family.PROGRESS, Family.INFERENCES} <= families
     assert not families & {
         Family.FILES,
         Family.CONVERSATION,
@@ -47,7 +47,7 @@ def test_several_messages_change_the_union_of_their_families() -> None:
             ]
         )
     )
-    assert {Family.STEPS, Family.SETTINGS} <= families
+    assert {Family.CODE_RUNS, Family.SETTINGS} <= families
     assert Family.FILES not in families
 
 

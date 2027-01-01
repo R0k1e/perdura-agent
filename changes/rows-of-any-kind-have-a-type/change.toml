@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "rows-of-any-kind-have-a-type"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. The table of row kinds states its types without an unreviewed Any."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized closing the core so that each fact has one form, by replacing the old forms and without losing a user-visible feature. No code of this member was written before this record."
+
+[change.contract]
+version = 1
+approved_base = "5105e7b1ff5a8b97a6d92431b9516616e7b3d855" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Code that handles rows of any kind is checked by the type checker."
+acceptance = ["The architecture check finds no unreviewed Any in the row store or the idle reading.", "A row given to a kind of another model is refused."]
+
+[change.contract.autonomy]
+allowed = ["Replace the types of the row kinds and their table"]
+requires_confirmation = ["Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Give readers a protocol of a kind and let a kind confirm the row it stores."

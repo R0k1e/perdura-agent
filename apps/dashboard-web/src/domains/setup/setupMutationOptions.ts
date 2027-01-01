@@ -27,7 +27,7 @@ export function completeSetupMutationOptions(args: {
       await Promise.all([
         args.queryClient.invalidateQueries({ queryKey: queryKeys.setupStatus(args.connectionId) }),
         args.queryClient.invalidateQueries({ queryKey: queryKeys.setupConfig(args.connectionId) }),
-        args.queryClient.invalidateQueries({ queryKey: ["settings", "scoped", args.connectionId] }),
+        args.queryClient.invalidateQueries({ queryKey: queryKeys.scopedSettings(args.connectionId) }),
       ]);
     },
   };

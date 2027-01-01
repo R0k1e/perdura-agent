@@ -7,19 +7,27 @@ asserted is what the Agent's code was given and what the server received.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 
+import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.held_loop_clock import held_loop_clock, settle_without_elapsed_time
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.mcp_fixture import running_mcp_fixture, running_unauthorized_http_server
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     json_object,
     patch_context_permission_rules,
@@ -27,6 +35,7 @@ from helpers.tool_sandbox_lane_support import (
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
+from perdura.abi.plugin.mcp_runtime import MCPRuntimeServerConfig
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     McpServerPermissionObject,
@@ -34,12 +43,13 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRulesDraft,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.abi.plugin.runtime_settings import McpTransport as RuntimeTransport
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.plugins.builtin.mcp.session_opener import open_external_tool_session
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     OwnerScopeKind,
     PermissionLevel,
@@ -47,8 +57,7 @@ from perdura.sdk import (
 from perdura.sdk import ContextId as SDKContextIdentity
 from perdura.sdk._generated.models import MCPServerConfig, McpTransport
 from returns.result import Success
-
-pytestmark = pytest.mark.contract_family("runtime.mcp")
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 _SERVER_NAME = "local-tools"
 
@@ -60,19 +69,21 @@ try:
 except OperationFailed as error:
     report["refused"] = {{
         "code": error.error.code,
-        "category": error.error.category,
+        "category": error.error.category.value,
         "details": error.error.details,
     }}
 else:
-    handle = await server.call("add_one", value=41)
-    report["blocks"] = await handle.get()
+    handle = server.call("add_one", value=41)
+    report["blocks"] = await handle
 """
 
-_RETURN_REPORT = execute_python_turn("Returning what happened.", "return report")
+_RETURN_REPORT = execute_python_turn(
+    "Returning what happened.", return_expression("report")
+)
 
 
-def _no_auth_server() -> FastMCP:
-    server = FastMCP("credential-free", stateless_http=True)
+def _no_auth_server(*, stateless: bool = True) -> FastMCP:
+    server = FastMCP("credential-free", stateless_http=stateless)
 
     @server.tool()
     def add_one(value: int) -> int:
@@ -112,7 +123,7 @@ async def _observe(
                     created = (
                         await client.contexts.create(
                             ContextCreateRequest(
-                                goal="use a local HTTP MCP server",
+                                instructions="use a local HTTP MCP server",
                                 spec=ContextCreateSpec(
                                     model_id=SCRIPTED_MODEL_ID,
                                     mcp_servers=[
@@ -157,13 +168,62 @@ async def _observe(
                             )
                 finally:
                     inference.release_first_response()
-                completion = await wait_for_context_completion(
-                    client, SDKContextIdentity(created.context_id)
+                completion = await wait_for_store_completion(
+                    store_root, SDKContextIdentity(created.context_id)
                 )
                 assert isinstance(completion, Success), completion
                 run = completion.unwrap()
-                assert run.status is ContextGoalStatus.RETURNED, run
+                assert run.status is RunOutcomeStatus.RETURNED, run
                 return json_object(run.output, context="HTTP MCP run output")
+
+
+@pytest.mark.anyio
+async def test_a_server_that_ignores_delete_cannot_hold_the_session_open() -> None:
+    """Keep the remote termination unanswered until the client disconnects."""
+
+    received = asyncio.Event()
+    disconnected = asyncio.Event()
+    deletions: list[bytes] = []
+
+    def hold_termination(app: ASGIApp) -> ASGIApp:
+        async def serve(scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] != "http" or scope["method"] != "DELETE":
+                await app(scope, receive, send)
+                return
+            deletions.append(dict(scope["headers"])[b"mcp-session-id"])
+            received.set()
+            while (await receive())["type"] != "http.disconnect":
+                pass
+            disconnected.set()
+
+        return serve
+
+    async with running_mcp_fixture(
+        _no_auth_server(stateless=False), wrap=hold_termination
+    ) as url:
+        config = MCPRuntimeServerConfig(
+            name=_SERVER_NAME,
+            transport=RuntimeTransport.STREAMABLE_HTTP,
+            url=url,
+            connect_timeout_ms=30_000,
+        )
+
+        async def use_session() -> None:
+            async with open_external_tool_session(config) as session:
+                await session.initialize()
+                result = await session.call_tool("add_one", {"value": 41})
+                assert {"type": "text", "text": "42"} in result.content
+
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(use_session())
+                await received.wait()
+                with held_loop_clock() as clock:
+                    # Only the termination budget has elapsed. The connection
+                    # deadline is still far away.
+                    clock.advance(2.0)
+                    await settle_without_elapsed_time(disconnected.wait())
+    assert len(deletions) == 1
 
 
 @pytest.mark.anyio

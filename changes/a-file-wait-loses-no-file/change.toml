@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-file-wait-loses-no-file"
+
+[change.source]
+kind = "human_direction"
+summary = "An Agent that waits for a file is never woken when the file lands at some moments of its watch: behind the last reading of a watch that starts, while a read of the watch fails, or by a move that keeps an old modification time before the first reading."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 under the running consolidation. The repository owner has not confirmed this wording."
+
+[change.contract]
+approved_base = "06f183633eed8dbe12880b24861752835f12c813" # pragma: allowlist secret
+version = 1
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A file that lands behind any reading of a starting watch is told although the notification of the operating system is lost."
+acceptance = ["Each reading of the start is held until the kernel has reported a file written behind it, and every such file is told once."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A file is told once although one read of its watch fails, whichever read that is."
+acceptance = ["Every read of a starting and of a running watch fails in its turn; the file that was there and one that lands at the failure are each told once in the same Host."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A file moved into a watched folder after the wait began and before its first reading is told, also when its modification time is older than the wait."
+acceptance = ["A listed file and one in a subfolder are told; files from before the wait are not."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and wording"]
+requires_confirmation = ["Any timed reading of watched folders", "Any new stored form"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Take a kernel notification that arrives while a watch starts after that start, keep what a failed read had not told, and judge a first reading by the change time."

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority

@@ -74,7 +74,7 @@ class InboundActivityAdapter(Protocol):
 
 
 class IMConnectionPresence(BaseModel):
-    """One live IM connection as the Dashboard shows it."""
+    """One IM connection, live or refused, as the Dashboard shows it."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -84,6 +84,8 @@ class IMConnectionPresence(BaseModel):
     identity: IMBotIdentity | None
     awaiting_first_message: bool
     activity: IMInboundActivity
+    # Why it may not connect until a person changes something.
+    refusal: str = ""
 
 
 __all__ = [

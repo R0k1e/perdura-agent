@@ -42,6 +42,3 @@ async def test_session_host_and_process_registry_return_on_one_loop(
         await process.finalize()
     assert returncode == 0
     assert process.returncode == 0
-
-
-pytestmark = pytest.mark.contract_family("runtime.shell")

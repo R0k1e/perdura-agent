@@ -1,18 +1,21 @@
 import { Grid, Row } from "@/primitives/StyleUtilities";
-import { ArrowClockwise, WarningDiamond } from "@phosphor-icons/react";
-import { useState, type PropsWithChildren, type ReactNode } from "react";
+import { ArrowClockwise } from "@phosphor-icons/react";
+import { useState, type PropsWithChildren } from "react";
+import { z } from "zod";
 import { useClientConnectionState } from "./clientConnectionState";
+import { RemoteOriginField, useRemoteConnectionForm } from "./RemoteConnectionForm";
+import { BootAlert, BootCard, BootProgress } from "./RuntimeBootCard";
 import { RuntimeHealthGate } from "./RuntimeHealthGate";
 import { RemoteBackendPrerequisiteGuide } from "./RemoteBackendPrerequisiteGuide";
 import { useAppServices } from "./providers";
 import { HealthItemList } from "@/primitives/HealthItemList";
-import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { Button } from "@/primitives/Button";
 import { t } from "@/infra/i18n/t";
-import { FailureNote } from "@/infra/platform/failurePresentation";
+import { FailureDetails, failureDiagnosticText, FailureNote } from "@/infra/platform/failurePresentation";
 import { ClientConnectionKind } from "@/infra/platform/connectionBook";
 import {
   runtimeOutputText,
+  runtimeUpgradeProgress,
   type DesktopRuntimeExit,
   type DesktopRuntimeStatus,
 } from "@/infra/platform/desktopRuntime";
@@ -43,65 +46,67 @@ function RuntimeOutput({ status }: { status: DesktopRuntimeStatus }) {
 }
 
 function RemoteConnectionForm() {
-  const { addRemoteConnection } = useClientConnectionState();
-  const [remoteOrigin, setRemoteOrigin] = useState("");
-  const [remoteError, setRemoteError] = useState<unknown>(null);
-  const [connectingRemote, setConnectingRemote] = useState(false);
+  const form = useRemoteConnectionForm();
   return (
     <RemoteBackendPrerequisiteGuide className="runtime-boot-guide">
-      <Grid as="form" columns="implicit" gap="tight"
-        className="runtime-boot-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setRemoteError(null);
-          setConnectingRemote(true);
-          void addRemoteConnection(remoteOrigin)
-            .catch((error: unknown) => {
-              setRemoteError(error);
-            })
-            .finally(() => setConnectingRemote(false));
-        }}
-      >
-        <label htmlFor="desktop-remote-backend">
-          {t("app.desktopRuntimeGate.remoteUrlLabel")}
-        </label>
-        <input
-          id="desktop-remote-backend"
-          autoComplete="url"
-          inputMode="url"
-          placeholder={t("app.remoteBackendGuide.urlPlaceholder")}
-          value={remoteOrigin}
-          onChange={(event) => setRemoteOrigin(event.target.value)}
-        />
-        <Button
-          disabled={connectingRemote || remoteOrigin.trim().length === 0}
-          type="submit"
-          variant="secondary"
-        >
-          {connectingRemote
-            ? t("app.desktopRuntimeGate.validatingRemote")
-            : t("app.desktopRuntimeGate.connectRemote")}
+      <Grid as="form" columns="implicit" gap="tight" className="runtime-boot-form" onSubmit={form.submit}>
+        <RemoteOriginField form={form} id="desktop-remote-backend" label={t("app.desktopRuntimeGate.remoteUrlLabel")} />
+        <Button disabled={form.blocked} type="submit" variant="secondary">
+          {form.connecting ? t("app.desktopRuntimeGate.validatingRemote") : t("app.desktopRuntimeGate.connectRemote")}
         </Button>
       </Grid>
-      <FailureNote failure={remoteError} />
+      <FailureNote failure={form.failure} />
     </RemoteBackendPrerequisiteGuide>
   );
 }
 
-function BootCard({ children }: { children: ReactNode }) {
+const allowOpeningFailure = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("not_in_applications") }),
+  z.object({ kind: z.literal("command_failed"), detail: z.string() }),
+]);
+
+function AllowOpeningFailureNote({ failure }: { failure: unknown }) {
+  const stated = allowOpeningFailure.safeParse(failure);
+  if (stated.success && stated.data.kind === "not_in_applications") {
+    return <FailureNote failure={t("app.desktopRuntimeGate.notInApplications")} />;
+  }
   return (
-    <Grid columns="implicit" className="runtime-boot-screen">
-      <Grid as="article" columns="implicit" gap="tight" className="pane-frame pane-body runtime-boot-card">{children}</Grid>
-    </Grid>
+    <FailureNote failure={t("app.desktopRuntimeGate.allowOpeningFailed")}>
+      <FailureDetails
+        evidence={
+          stated.success && stated.data.kind === "command_failed"
+            ? stated.data.detail
+            : failureDiagnosticText(failure)
+        }
+      />
+    </FailureNote>
   );
 }
 
-function BootAlert({ title }: { title: string }) {
+/** The app quits when this succeeds, so only a failure has anything to show. */
+function AllowOpening() {
+  const [failure, setFailure] = useState<unknown>(null);
+  const [allowing, setAllowing] = useState(false);
   return (
-    <Row align="center" gap="normal" className="runtime-boot-alert">
-      <WarningDiamond size={18} weight="bold" />
-      <strong>{title}</strong>
-    </Row>
+    <>
+      <Row align="center" gap="normal" className="runtime-boot-actions">
+        <Button
+          disabled={allowing}
+          onClick={() => {
+            setFailure(null);
+            setAllowing(true);
+            void import("@tauri-apps/api/core")
+              .then((core) => core.invoke("clear_download_quarantine"))
+              .catch((error: unknown) => setFailure(error))
+              .finally(() => setAllowing(false));
+          }}
+          variant="primary"
+        >
+          {t("app.desktopRuntimeGate.allowOpeningButton")}
+        </Button>
+      </Row>
+      {failure === null ? null : <AllowOpeningFailureNote failure={failure} />}
+    </>
   );
 }
 
@@ -126,18 +131,7 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
       <BootCard>
         <BootAlert title={t("app.desktopRuntimeGate.translocatedTitle")} />
         <p>{t("app.desktopRuntimeGate.translocatedBody")}</p>
-        <Row align="center" gap="normal" className="runtime-boot-actions">
-          <Button
-            onClick={() => {
-              void import("@tauri-apps/api/core").then((core) =>
-                core.invoke("clear_download_quarantine"),
-              );
-            }}
-            variant="primary"
-          >
-            {t("app.desktopRuntimeGate.allowOpeningButton")}
-          </Button>
-        </Row>
+        <AllowOpening />
         <p>{t("app.desktopRuntimeGate.translocatedReopen")}</p>
       </BootCard>
     );
@@ -152,49 +146,8 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
     );
   }
 
-  if (status.attachedOrigin) {
-    return (
-      <RuntimeHealthGate
-        enabled
-        opensWhen="answered"
-        profile="startup"
-        queryKey={["desktop-runtime", "health", status.attachedOrigin]}
-        renderFailure={({ apiRootUrl, failure, refetch, report }) => (
-          <BootCard>
-            <BootAlert title={t("app.desktopRuntimeGate.failureTitle")} />
-            <p>{t("app.desktopRuntimeGate.failureBody")}</p>
-            <code>{apiRootUrl}</code>
-            <FailureNote failure={failure} />
-            <HealthItemList items={report?.items ?? []} />
-            <Row align="center" gap="normal" className="runtime-boot-actions">
-              <Button onClick={refetch} variant="primary">
-                <ArrowClockwise size={15} />
-                {t("app.desktopRuntimeGate.retryButton")}
-              </Button>
-            </Row>
-          </BootCard>
-        )}
-        renderLoading={(apiRootUrl) => (
-          <BootCard>
-            <LoadingIndicator
-              label={t("app.desktopRuntimeGate.startingTitle")}
-              size="lg"
-            />
-            <span className="kicker">{t("app.desktopRuntimeGate.modeKicker")}</span>
-            <h1>{t("app.desktopRuntimeGate.startingTitle")}</h1>
-            <p>{t("app.desktopRuntimeGate.startingBody")}</p>
-            <code>{apiRootUrl}</code>
-          </BootCard>
-        )}
-        retry
-        retryDelay={1000}
-      >
-        {children}
-      </RuntimeHealthGate>
-    );
-  }
-
-  if (status.exit !== null) {
+  const owned = !status.attachedOrigin;
+  if (owned && status.exit !== null) {
     return (
       <BootCard>
         <BootAlert title={t("app.desktopRuntimeGate.exitedTitle")} />
@@ -209,10 +162,8 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
 
   return (
     <RuntimeHealthGate
-      enabled
       opensWhen="answered"
-      profile="startup"
-      queryKey={["desktop-runtime", "health"]}
+      queryKey={owned ? ["desktop-runtime", "health"] : ["desktop-runtime", "health", status.attachedOrigin]}
       renderFailure={({ apiRootUrl, failure, refetch, report }) => (
         <BootCard>
           <BootAlert title={t("app.desktopRuntimeGate.failureTitle")} />
@@ -220,27 +171,24 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
           <code>{apiRootUrl}</code>
           <FailureNote failure={failure} />
           <HealthItemList items={report?.items ?? []} />
-          <RuntimeOutput status={status} />
+          {owned ? <RuntimeOutput status={status} /> : null}
           <Row align="center" gap="normal" className="runtime-boot-actions">
             <Button onClick={refetch} variant="primary">
               <ArrowClockwise size={15} />
               {t("app.desktopRuntimeGate.retryButton")}
             </Button>
           </Row>
-          <RemoteConnectionForm />
+          {owned ? <RemoteConnectionForm /> : null}
         </BootCard>
       )}
       renderLoading={(apiRootUrl) => (
-        <BootCard>
-          <LoadingIndicator
-            label={t("app.desktopRuntimeGate.startingTitle")}
-            size="lg"
-          />
-          <span className="kicker">{t("app.desktopRuntimeGate.modeKicker")}</span>
-          <h1>{t("app.desktopRuntimeGate.startingTitle")}</h1>
-          <p>{t("app.desktopRuntimeGate.startingBody")}</p>
-          <code>{apiRootUrl}</code>
-        </BootCard>
+        <BootProgress
+          apiRootUrl={apiRootUrl}
+          body={t("app.desktopRuntimeGate.startingBody")}
+          kicker={t("app.desktopRuntimeGate.modeKicker")}
+          progress={owned ? runtimeUpgradeProgress(status) : null}
+          title={t("app.desktopRuntimeGate.startingTitle")}
+        />
       )}
       retry
       retryDelay={1000}

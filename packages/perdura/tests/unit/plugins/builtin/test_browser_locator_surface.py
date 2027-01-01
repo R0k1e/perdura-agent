@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import inspect
 import re
+import subprocess
+import sys
 from dataclasses import dataclass
+from importlib.metadata import version
 from typing import Protocol, runtime_checkable
 
 import pytest
 from helpers.builtin_plugins import register_standard_plugins
+from helpers.subprocess_environment import subprocess_environment
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
@@ -58,15 +62,18 @@ from perdura.plugins.builtin.browser.locator_members import (
     ParameterKind,
     ResultAdapter,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     KEYBOARD_MEMBERS,
     LOCATOR_MEMBERS,
     MOUSE_MEMBERS,
     PAGE_MEMBERS,
-    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
+    PLAYWRIGHT_VERSION,
     SCOPE_MEMBERS,
     SESSION_MEMBERS,
     TOUCHSCREEN_MEMBERS,
+)
+from perdura.plugins.builtin.browser.operation_budget import (
+    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
 )
 from perdura.plugins.builtin.browser.page_classification import (
     PAGE_CLASSIFICATION,
@@ -163,8 +170,9 @@ def test_every_public_member_has_exactly_one_classification_row(
             assert member.reason, member.name
 
 
-def test_the_generated_default_timeout_is_the_installed_playwrights() -> None:
+def test_the_stated_playwright_release_and_default_timeout_are_installed() -> None:
     """WAIT-TIMEOUT-DEFAULTS-TO-PLAYWRIGHTS: the pinned release is the authority."""
+    assert PLAYWRIGHT_VERSION == version("playwright")
     assert PLAYWRIGHT_DEFAULT_TIMEOUT_MS == DEFAULT_PLAYWRIGHT_TIMEOUT_IN_MILLISECONDS
 
 
@@ -673,3 +681,41 @@ def test_the_four_locator_constructor_tools_are_gone_and_nothing_else_was_lost()
         "browser.test_id",
         "browser.css",
     }
+
+
+@pytest.mark.parametrize("surface", _SURFACES, ids=lambda surface: surface.name)
+def test_the_names_a_call_forwards_by_position_are_playwrights(
+    surface: _Surface,
+) -> None:
+    """The sandbox names a positional argument without Playwright installed."""
+    for member in _exposed(surface.members):
+        assert list(member.positional) == [
+            parameter.name
+            for parameter in member.parameters
+            if parameter.kind is ParameterKind.POSITIONAL_OR_KEYWORD
+        ], f"{surface.name}.{member.name}"
+
+
+_WITHOUT_PLAYWRIGHT = """
+import sys
+sys.modules["playwright"] = None
+from perdura.plugins.builtin.browser.browser import PageHandle
+page = PageHandle(browser_id="browser-1", page_id="page-1")
+assert page.get_by_role("button", name="Go").first.chain == (
+    page.get_by_role(role="button", name="Go").nth(0).chain
+)
+assert callable(page.goto) and callable(page.wait_for_url)
+"""
+
+
+def test_the_handles_forward_by_name_where_playwright_is_not_installed() -> None:
+    """The sandbox and a Host before `plugin-deps install` hold rows alone."""
+    completed = subprocess.run(  # noqa: S603 - this interpreter and a fixed script
+        [sys.executable, "-c", _WITHOUT_PLAYWRIGHT],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=subprocess_environment(),
+    )
+
+    assert completed.returncode == 0, completed.stderr

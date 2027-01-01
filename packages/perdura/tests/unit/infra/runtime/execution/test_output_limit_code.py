@@ -20,10 +20,6 @@ from perdura.infra.runtime.execution.output_limit_code import (
     OUTPUT_LIMIT_EXCERPT_CHARS,
     salvage_output_limit_code,
 )
-from perdura.infra.runtime.inference.output_processor import (
-    InferenceDecisionStatus,
-    OutputProcessor,
-)
 from perdura.infra.runtime.inference.reliability import SingleCallInferenceService
 from perdura.kernel.execution.profile_config import ModelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -43,7 +39,7 @@ def _cut(code: str, keep: int) -> ModelCompletion:
 def test_cut_arguments_show_their_code_even_when_no_prefix_parses() -> None:
     code = 'body = """\nfirst line\nsecond line\n"""\nprint(body)\n'
     completion = _cut(code, len(json.dumps({"code": code})) // 2)
-    shown = salvage_output_limit_code(completion)
+    shown = salvage_output_limit_code(completion, tool_name="execute_python")
     assert shown
     assert code.startswith(shown)
     assert 'body = """\nfirst line' in shown
@@ -52,7 +48,9 @@ def test_cut_arguments_show_their_code_even_when_no_prefix_parses() -> None:
 def test_long_cut_code_is_shown_from_its_beginning_and_bounded() -> None:
     lines = [f"row_{index} = {index}\n" for index in range(2_000)]
     code = "".join(lines)
-    shown = salvage_output_limit_code(_cut(code, len(json.dumps({"code": code})) - 5))
+    shown = salvage_output_limit_code(
+        _cut(code, len(json.dumps({"code": code})) - 5), tool_name="execute_python"
+    )
     assert shown.startswith("".join(lines[:50]))
     assert lines[-10] not in shown
     assert len(shown) < OUTPUT_LIMIT_EXCERPT_CHARS + 200
@@ -65,12 +63,18 @@ def test_escapes_decode_and_an_escape_the_cut_split_is_dropped() -> None:
     completion = ModelCompletion(
         content=raw[:cut_inside_escape], usage=UsageMetrics(), finish_reason="length"
     )
-    assert salvage_output_limit_code(completion) == "name = 'café "
+    assert (
+        salvage_output_limit_code(completion, tool_name="execute_python")
+        == "name = 'café "
+    )
     whole_pair = raw.index("next")
     completion = ModelCompletion(
         content=raw[:whole_pair], usage=UsageMetrics(), finish_reason="length"
     )
-    assert salvage_output_limit_code(completion) == "name = 'café \U0001f600'\n"
+    assert (
+        salvage_output_limit_code(completion, tool_name="execute_python")
+        == "name = 'café \U0001f600'\n"
+    )
 
 
 def test_a_parsed_call_keeps_its_own_source() -> None:
@@ -87,7 +91,7 @@ def test_a_parsed_call_keeps_its_own_source() -> None:
             ),
         ),
     )
-    assert salvage_output_limit_code(completion) == code
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == code
 
 
 @given(content=st.from_regex(r"[a-z_][a-z_0-9]{0,20} = [0-9]{1,8}", fullmatch=True))
@@ -97,7 +101,7 @@ def test_prose_is_not_code(content: str) -> None:
     completion = ModelCompletion(
         content=content, usage=UsageMetrics(), finish_reason="length"
     )
-    assert salvage_output_limit_code(completion) == ""
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == ""
 
 
 def test_a_call_that_is_not_execute_python_is_not_code() -> None:
@@ -113,12 +117,10 @@ def test_a_call_that_is_not_execute_python_is_not_code() -> None:
             ),
         ),
     )
-    assert salvage_output_limit_code(completion) == ""
+    assert salvage_output_limit_code(completion, tool_name="execute_python") == ""
 
 
-def _service(
-    completion: ModelCompletion, *, output_processor: OutputProcessor | None = None
-) -> SingleCallInferenceService:
+def _service(completion: ModelCompletion) -> SingleCallInferenceService:
     return SingleCallInferenceService(
         config=ExperimentConfig(
             observation_window_ceiling=40,
@@ -128,7 +130,6 @@ def _service(
         ),
         model_name="m",
         llm_service=ScriptedLLMService([Success(completion)]),
-        output_processor=output_processor,
         provider_capability_resolver=lambda _name: None,
     )
 
@@ -136,8 +137,6 @@ def _service(
 @pytest.mark.anyio
 async def test_an_empty_length_completion_is_accepted() -> None:
     usage = UsageMetrics()
-    decision = OutputProcessor().assess_success("", usage, "length")
-    assert decision.status is InferenceDecisionStatus.ACCEPT
     completion = ModelCompletion(content="", usage=usage, finish_reason="length")
     result = await _service(completion).complete(
         [{"role": "user", "content": "Execute the next step."}],
@@ -151,8 +150,6 @@ async def test_an_empty_length_completion_is_accepted() -> None:
 @pytest.mark.anyio
 async def test_an_empty_stop_completion_is_preserved_for_step_classification() -> None:
     usage = UsageMetrics()
-    decision = OutputProcessor().assess_success("", usage, "stop")
-    assert decision.status is InferenceDecisionStatus.ACCEPT
     completion = ModelCompletion(content="", usage=usage, finish_reason="stop")
     result = await _service(completion).complete(
         [{"role": "user", "content": "Execute the next step."}],

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-sandbox-results"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the approved v7 native Runtime convergence in the sandbox result test cohort."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized implementing the v7 native Runtime refactor and delivering the temporary branch."
+
+[change.contract]
+version = 1
+approved_base = "e20bd5147e860b2881917f0595822724406d60b0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Sandbox shell and environment result tests exercise native CodeRuns while preserving real execution evidence."
+acceptance = ["Command exit status and refusal evidence remain asserted against real shell operations.", "Sealed runtime and package installation tests preserve their import, isolation, reload and removal assertions and existing CI-only categories.", "Scripted terminal reports are constructed after runtime selection and retain legacy compatibility."]
+
+[change.contract.autonomy]
+allowed = ["Migrate the three assigned sandbox result test files and their local fixtures."]
+requires_confirmation = ["Change product behavior or decisions in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Migrate scripted results and run selected native verification where locally eligible."

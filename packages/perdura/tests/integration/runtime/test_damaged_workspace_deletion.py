@@ -1,6 +1,7 @@
 """Explicit damaged deletion preserves bytes before the existing removal protocol."""
 
 import shutil
+import sqlite3
 import tarfile
 import threading
 from collections.abc import Callable
@@ -10,26 +11,32 @@ import anyio
 import httpx
 import pytest
 from helpers.computing_step import COMPUTE_UNTIL_RELEASED, release_computing_step
+from helpers.context_faults import damage_rows
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.power_loss import Drive
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
+from helpers.rejected_commits import reject_commits
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.context import ContextExecutionStatus
-from perdura.app.context_goal_completion import ContextGoalCompletion
+from perdura.infra.inbox.scheduler import ContextLanes
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_store_path,
     context_store_root,
 )
+from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.infra.runtime import context_deletion as deletion_runtime
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
-from perdura.infra.runtime.context_execution import ContextRunLoop
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -44,8 +51,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
     local_launch_effect,
 )
-
-pytestmark = pytest.mark.contract_family("runtime.context")
 
 
 def _root_contents(root: Path) -> dict[str, bytes | None]:
@@ -97,15 +102,7 @@ async def test_deletion_workers_preserve_observed_instance_root_loss(
         async with scripted_inference(store_root, monkeypatch, ()):
             async with open_lane_host(store_root) as host:
                 if phase == "ordinary_removal":
-                    owner = await _create(host, "Root-loss closed deletion")
-                    detail = await host.http.get(f"/ui-api/v1/contexts/{owner}")
-                    archived = await host.http.post(
-                        f"/api/v1/workspaces/{owner}:archive?wait_for_archived=true",
-                        json={"expected_revision": detail.json()["revision"]},
-                        headers={"Idempotency-Key": "root-loss-archive"},
-                    )
-                    assert archived.status_code == 200, archived.text
-                    assert archived.json()["lifecycle"] == "closed"
+                    owner = await _create_closed(host, "Root-loss closed deletion")
                 else:
                     owner = await _damage(host, store_root, "Root-loss deletion")
 
@@ -165,6 +162,109 @@ async def test_deletion_workers_preserve_observed_instance_root_loss(
         release.set()
 
 
+class _HeldRead:
+    """Holds one read of a store."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.released = threading.Event()
+
+    def hold(self) -> None:
+        self.reached.set()
+        if not self.released.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            raise TimeoutError("The test did not release the read")
+
+    def question(self, rows: ContextRows) -> ContextId:
+        self.hold()
+        return rows.context.context_id
+
+    def before_a_connection(self, monkeypatch: pytest.MonkeyPatch, store: Path) -> None:
+        connect = sqlite3.connect
+
+        def held(
+            database: str | Path, *arguments: object, **options: object
+        ) -> sqlite3.Connection:
+            if database == readonly_uri(store) and not self.reached.is_set():
+                self.hold()
+            return connect(database, *arguments, **options)
+
+        monkeypatch.setattr(sqlite3, "connect", held)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("damaged", "curve"),
+    ((True, False), (True, True), (False, False)),
+    ids=("damaged-question", "damaged-resource-curve", "closed-question"),
+)
+async def test_a_delete_touches_no_store_that_is_being_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: bool, curve: bool
+) -> None:
+    """A reader makes the index of the log again, beside or after the copy."""
+
+    title = "Read while deleted"
+    held, touched = _HeldRead(), threading.Event()
+    effect = "backup_damaged_workspace" if damaged else "remove_context_store"
+    original = getattr(deletion_runtime, effect)
+
+    def touching(*arguments: object) -> None:
+        touched.set()
+        original(*arguments)
+
+    monkeypatch.setattr(deletion_runtime, effect, touching)
+    async with scripted_inference(tmp_path, monkeypatch, ()):
+        async with open_lane_host(tmp_path) as host:
+            contexts = host_server_state(host.app).services.runtime.contexts
+            owner = await (_create if damaged else _create_closed)(host, title)
+            answered: list[object] = []
+            deleted: list[httpx.Response] = []
+
+            async def read() -> None:
+                answered.append(
+                    await host.http.get("/ui-api/v1/observability/resources")
+                    if curve
+                    else await contexts.read(owner, held.question)
+                )
+
+            async def delete() -> None:
+                deleted.append(
+                    await host.http.post(
+                        f"/api/v1/workspaces/{owner}:"
+                        f"{'delete-damaged' if damaged else 'delete'}",
+                        json={
+                            "confirmed_workspace_id": owner,
+                            "acknowledge_retained_private_backup": True,
+                        }
+                        if damaged
+                        else {},
+                        headers={"Idempotency-Key": "delete-while-read"},
+                    )
+                )
+
+            if curve:
+                # The open Context keeps a connection for its own questions, so
+                # only the curve opens another.
+                held.before_a_connection(
+                    monkeypatch, context_store_path(tmp_path, owner)
+                )
+            async with anyio.create_task_group() as group:
+                group.start_soon(read)
+                try:
+                    assert await anyio.to_thread.run_sync(
+                        held.reached.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    )
+                    if damaged:
+                        await _fault(host, tmp_path, owner, title)
+                    group.start_soon(delete)
+                    assert not await anyio.to_thread.run_sync(touched.wait, 0.5)
+                finally:
+                    held.released.set()
+            assert answered
+            assert deleted[0].status_code == 200, deleted[0].text
+            assert touched.is_set()
+            assert not context_store_root(tmp_path, owner).exists()
+
+
 def _backup_content(backup: Path, owner_root: Path, relative: str) -> bytes:
     with tarfile.open(backup / "contents.tar.gz", "r:gz") as archive:
         content = archive.extractfile(f"{owner_root.name}/{relative}")
@@ -189,11 +289,54 @@ async def _create(host: LaneHost, title: str) -> ContextId:
     return owner
 
 
+async def _create_closed(host: LaneHost, title: str) -> ContextId:
+    owner = await _create(host, title)
+    detail = await host.http.get(f"/ui-api/v1/contexts/{owner}")
+    archived = await host.http.post(
+        f"/api/v1/workspaces/{owner}:archive?wait_for_archived=true",
+        json={"expected_revision": detail.json()["revision"]},
+        headers={"Idempotency-Key": f"archive:{title}"},
+    )
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["lifecycle"] == "closed"
+    return owner
+
+
+@pytest.mark.anyio
+async def test_a_power_loss_leaves_no_workspace_whose_files_are_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    drive = Drive(root, tmp_path / "drive")
+    original_remove = deletion_runtime.remove_context_store
+
+    def remove(folder: Path, store: Path, require_storage: Callable[[], None]) -> None:
+        original_remove(folder, store, require_storage)
+        drive.fail()
+
+    async with scripted_inference(root, monkeypatch, ()):
+        async with open_lane_host(root) as host:
+            owner = await _create_closed(host, "Power-loss deletion")
+            drive.attach(monkeypatch)
+            with monkeypatch.context() as patched:
+                patched.setattr(deletion_runtime, "remove_context_store", remove)
+                deleted = await host.http.post(
+                    f"/api/v1/workspaces/{owner}:delete",
+                    json={},
+                    headers={"Idempotency-Key": "power-loss-delete"},
+                )
+            assert deleted.status_code == 200, deleted.text
+        drive.restore()
+        assert not context_store_root(root, owner).exists()
+
+        async with open_lane_host(root) as host:
+            contexts = host_server_state(host.app).services.runtime.state.contexts
+            assert contexts.tombstone(owner) is not None
+
+
 async def _fault(host: LaneHost, root: Path, owner: ContextId, title: str) -> None:
     detail = await host.http.get(f"/ui-api/v1/contexts/{owner}")
-    with sqlite_transaction(context_store_path(root, owner)) as connection:
-        connection.execute("""CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root
-            BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END""")
+    reject_commits(context_store_path(root, owner))
     failed = await host.http.patch(
         f"/ui-api/v1/contexts/{owner}",
         json={"expected_revision": detail.json()["revision"], "title": "Rejected"},
@@ -264,24 +407,35 @@ async def test_damaged_workspace_requires_explicit_backup_before_removal(
 
 
 @pytest.mark.anyio
-async def test_unreadable_external_reference_owner_blocks_damaged_deletion(
+@pytest.mark.parametrize("readable", (False, True))
+async def test_an_external_reader_blocks_damaged_deletion_only_while_unreadable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    readable: bool,
 ) -> None:
+    """Whether a Context refers to the damaged one is asked of its rows.
+
+    One that cannot answer blocks. One whose owner failed still answers.
+    """
+
     async with scripted_inference(tmp_path, monkeypatch, ()):
         async with open_lane_host(tmp_path) as host:
             owner = await _damage(host, tmp_path, "Damaged target")
-            external = await _damage(host, tmp_path, "Unknown references")
+            external = await _create(host, "Unknown references")
+            if readable:
+                await _fault(host, tmp_path, external, "Unknown references")
+            else:
+                damage_rows(tmp_path, external)
             result = await host.http.post(
                 f"/ui-api/v1/workspaces/{owner}:delete-damaged",
                 json={
                     "confirmed_workspace_id": owner,
                     "acknowledge_retained_private_backup": True,
                 },
-                headers={"Idempotency-Key": "blocked-reference-check"},
+                headers={"Idempotency-Key": "reference-check"},
             )
-            assert result.status_code == 503, result.text
-            assert context_store_path(tmp_path, owner).is_file()
+            assert result.status_code == (200 if readable else 503), result.text
+            assert context_store_path(tmp_path, owner).is_file() is not readable
             assert context_store_path(tmp_path, external).is_file()
 
 
@@ -360,12 +514,12 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    turn = execute_python_turn("Wait for another request", "await suspend()")
+    turn = "Wait for another request."
     async with scripted_inference(tmp_path, monkeypatch, (turn,)):
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Wait for another request",
+                    instructions="Wait for another request",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("writer-fault-after-execution"),
@@ -376,9 +530,11 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
             await wait_for_context_state(
                 state,
                 context_id=owner,
-                predicate=lambda snapshot: context_execution_status(snapshot)
-                is ContextExecutionStatus.WAITING,
-                what="the workspace execution to suspend",
+                predicate=lambda snapshot: any(
+                    note.text == turn for note in snapshot.notes
+                )
+                and not snapshot.open_code_runs,
+                what="the workspace inference to conclude",
             )
             await _fault(host, tmp_path, owner, "writer-fault-after-execution")
             removed = await host.http.post(
@@ -396,40 +552,54 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Compose only a fixed durable Work create/start marker and the existing marker-controlled computing Step; no caller-supplied source or launch environment is accepted.",
+    reason="Compose only a fixed durable Work create/start marker and the existing marker-controlled computing loop; no caller-supplied source or launch environment is accepted.",
 )
 def _computing_child_turn():
-    return execute_python_turn(
+    return code_tool_turn(
         "Keep the child computing until deletion stops it",
         """active_work = await work.create(
     goal="Remain active until the damaged subtree is removed",
     refs=[],
     done_when=["the deletion protocol stops this child"],
 )
-await active_work.start()
 """
-        + COMPUTE_UNTIL_RELEASED
-        + "\nawait suspend()",
+        + COMPUTE_UNTIL_RELEASED,
+        background=True,
     )
 
 
-def _child_is_computing(snapshot: ContextState) -> bool:
-    for step in snapshot.steps:
-        if step.terminal is not None and step.terminal.error is not None:
+def _child_is_computing(snapshot: ContextView) -> bool:
+    for fact in snapshot.inference_facts:
+        if fact.error is not None:
             raise AssertionError(
-                f"Child Step failed before deletion: {step.terminal.error}"
+                f"Child inference failed before deletion: {fact.error}"
             )
-    for run in snapshot.runs:
-        if run.error is not None:
-            raise AssertionError(f"Child Run failed before deletion: {run.error}")
-    return snapshot.has_active_step() and any(
-        item.phase is WorkPhase.ACTIVE
-        and any(
-            step.step_id == item.created_from_step_id and step.terminal is None
-            for step in snapshot.steps
-        )
-        for item in snapshot.work.items
+    for settled in snapshot.code_run_ends:
+        if settled.outcome is not CodeRunOutcome.SUCCEEDED:
+            raise AssertionError(
+                f"Child code ended before deletion: {settled.traceback}"
+            )
+    return bool(snapshot.running_code) and any(
+        item.phase is WorkPhase.ACTIVE for item in snapshot.work_items
     )
+
+
+class _Subscription:
+    """A Context log subscription whose close fails once deletion began."""
+
+    def __init__(self, inner, fails: Callable[[], bool], reached: anyio.Event):
+        self._inner = inner
+        self._fails = fails
+        self._reached = reached
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+        if self._fails():
+            self._reached.set()
+            raise OSError("Injected resource cleanup failure")
 
 
 @pytest.mark.anyio
@@ -440,43 +610,43 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
     cleanup_fails: bool,
 ) -> None:
     cleanup_failure_reached = anyio.Event()
+    deleting = False
     owner: ContextId | None = None
-    initialize = ContextRunLoop.__init__
+    initialize = ContextLanes.__init__
 
-    def initialize_loop(loop, *, context_id, residency_capacity, **arguments):
-        class Capacity:
-            async def reserve(self, key):
-                return await residency_capacity.reserve(key)
+    def initialize_loop(loop, *, context_id, contexts, **arguments):
+        class Contexts:
+            def __getattr__(self, name: str):
+                return getattr(contexts, name)
 
-            async def release(self, key):
-                await residency_capacity.release(key)
+            def subscribe(self, subscribed: ContextId):
+                return _Subscription(
+                    contexts.subscribe(subscribed),
+                    lambda: cleanup_fails and deleting and context_id == owner,
+                    cleanup_failure_reached,
+                )
 
-            def subscribe(self, listener):
-                unsubscribe = residency_capacity.subscribe(listener)
+        initialize(loop, context_id=context_id, contexts=Contexts(), **arguments)
 
-                def release_subscription():
-                    unsubscribe()
-                    if cleanup_fails and context_id == owner:
-                        cleanup_failure_reached.set()
-                        raise OSError("Injected resource cleanup failure")
-
-                return release_subscription
-
-        initialize(
-            loop, context_id=context_id, residency_capacity=Capacity(), **arguments
-        )
-
-    monkeypatch.setattr(ContextRunLoop, "__init__", initialize_loop)
+    monkeypatch.setattr(ContextLanes, "__init__", initialize_loop)
     parent_turn = execute_python_turn(
         "Create a continuing child",
-        'await agents.create("Remain active until stopped")\nawait suspend()',
+        'await agents.create("Remain active until stopped")\n' + return_expression(),
     )
-    child_turn = _computing_child_turn()
-    async with scripted_inference(tmp_path, monkeypatch, (parent_turn, child_turn)):
+    async with scripted_inference(tmp_path, monkeypatch, (parent_turn,)) as inference:
+        # The child asks while its parent's request may be open, so its turns
+        # are named by its instructions; the last one answers the end of its
+        # code when deletion left it running.
+        inference.answer_when("Remain active until stopped", _computing_child_turn())
+        inference.answer_when("Remain active until stopped", "The child computes.")
+        inference.answer_when("Remain active until stopped", "The child stopped.")
+        # A child that deletion left goes on being told of its code and its item.
+        inference.answer_when("code_run_settled", "The code ended.")
+        inference.answer_when("work.idle_reminded", "The item stays open.")
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Create the child and wait",
+                    instructions="Create the child and wait",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -490,9 +660,12 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
             await wait_for_context_state(
                 state,
                 context_id=owner,
-                predicate=lambda snapshot: context_execution_status(snapshot)
-                is ContextExecutionStatus.WAITING,
-                what="the parent to suspend after child creation",
+                predicate=lambda snapshot: bool(
+                    state.services.runtime.state.contexts.descendant_context_ids(
+                        snapshot.record.context_id
+                    )
+                ),
+                what="the parent to create its child",
             )
             children = state.services.runtime.state.contexts.descendant_context_ids(
                 owner
@@ -509,6 +682,7 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
             try:
                 with monkeypatch.context():
                     await _fault(host, tmp_path, owner, "active-subtree-parent")
+                    deleting = True
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         removed = await host.http.post(
                             f"/api/v1/workspaces/{owner}:delete-damaged",
@@ -528,88 +702,12 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
                     assert context_store_root(tmp_path, owner).exists() is cleanup_fails
                     assert context_store_root(tmp_path, child).exists() is cleanup_fails
             finally:
+                deleting = False
                 if child_shared.is_dir():
                     release_computing_step(child_shared)
                     await wait_for_context_state(
                         state,
                         context_id=child,
-                        predicate=lambda snapshot: not snapshot.has_active_step(),
-                        what="the released child Step to settle before Host teardown",
+                        predicate=lambda snapshot: not snapshot.running_code,
+                        what="the released child code to end before Host teardown",
                     )
-
-
-@pytest.mark.anyio
-async def test_damaged_deletion_abandons_a_run_completion_that_needs_admission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A healthy child's settled Run completes under the admission hold deletion holds.
-
-    The child's completion is held until deletion has started quiescing, which
-    is the order a loaded Host produces when the child settles just before the
-    operator deletes its damaged workspace.
-    """
-    deletion_quiescing = anyio.Event()
-    original_quiesce = LocalContextDeletion.quiesce
-    original_completion = ContextGoalCompletion.__call__
-
-    async def quiesce(self: LocalContextDeletion, context_id: ContextId) -> None:
-        deletion_quiescing.set()
-        await original_quiesce(self, context_id)
-
-    async def completion(self: ContextGoalCompletion, run: RunRecord) -> None:
-        await deletion_quiescing.wait()
-        await original_completion(self, run)
-
-    monkeypatch.setattr(LocalContextDeletion, "quiesce", quiesce)
-    monkeypatch.setattr(ContextGoalCompletion, "__call__", completion)
-    parent_turn = execute_python_turn(
-        "Create a child",
-        'await agents.create("Finish at once")\nawait suspend()',
-    )
-    child_turn = execute_python_turn("Finish", "return")
-    async with scripted_inference(tmp_path, monkeypatch, (parent_turn, child_turn)):
-        async with open_lane_host(tmp_path) as host:
-            created = await host.sdk.contexts.create(
-                ContextCreateRequest(
-                    goal="Create the child and wait",
-                    spec=ContextCreateSpec(
-                        model_id="fake-model",
-                        mcp_servers=(),
-                    ),
-                ),
-                idempotency_key=IdempotencyKey("settled-damaged-subtree"),
-            )
-            assert isinstance(created, Success), created
-            owner = ContextId(created.unwrap().context_id)
-            state = host_server_state(host.app)
-            await wait_for_context_state(
-                state,
-                context_id=owner,
-                predicate=lambda snapshot: context_execution_status(snapshot)
-                is ContextExecutionStatus.WAITING,
-                what="the parent to suspend after child creation",
-            )
-            (child,) = state.services.runtime.state.contexts.descendant_context_ids(
-                owner
-            )
-            await wait_for_context_state(
-                state,
-                context_id=child,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
-                what="the child Run to settle",
-            )
-            await _fault(host, tmp_path, owner, "settled-subtree-parent")
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                removed = await host.http.post(
-                    f"/api/v1/workspaces/{owner}:delete-damaged",
-                    json={
-                        "confirmed_workspace_id": owner,
-                        "acknowledge_retained_private_backup": True,
-                    },
-                    headers={"Idempotency-Key": "remove-settled-damaged-subtree"},
-                )
-            assert removed.status_code == 200, removed.text
-            assert not context_store_root(tmp_path, owner).exists()
-            assert not context_store_root(tmp_path, child).exists()

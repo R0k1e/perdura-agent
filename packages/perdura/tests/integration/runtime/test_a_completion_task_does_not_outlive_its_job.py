@@ -1,29 +1,9 @@
-"""A background Handle completion must not outlive the Job it commands.
+"""A download must not outlive the Context that started it.
 
-A real Step starts a `web.download` and returns without awaiting it, so the
-transfer is still in flight when its Job departs. Every driver on the shared
-async Handle submission path schedules a background `asyncio.Task` that awaits
-the operation's own future and then commits `complete_handle_operation`; that
-commit reaches `JobActorAccess.submit`, which answers a departed Job with
-`JobNotFoundError`. Nothing retrieved that exception, so asyncio's default
-handler reported it after the run had already produced its result:
-
-    ERROR asyncio:default_exception_handler - Task exception was never retrieved
-    future: <Task-4654 coro=<WebDownloadDriver
-      ._complete_download_operation_and_cleanup() ...>
-      exception=JobNotFoundError("job_supervisor.py:JobSupervisor._require_actor:
-                                  Job does not exist; job_id='...' active_jobs=()")>
-
-Two contracts follow, and this file states both against the same run, because
-they are only meaningful together: a released Job's Job-scoped work is killed
-rather than left running unobserved, and a completion that still arrives for a
-released Job -- cancellation and a resolving future race, so one still can --
-commits nothing and reports nothing.
-
-The Step here drives `web`; all four drivers on that path (`shell`, `mcp`,
-`web`, `code`) share the one `HandleCompletionTasks` authority where both
-halves live, so repeating this traversal per driver would state one mechanism
-four times.
+Code starts a `web.download` and returns without awaiting it, so the transfer
+is still in flight when its Context is released. The runtime then stops the
+transfer: it writes no more bytes, commits nothing for a Context that is gone,
+and reports no exception nobody retrieved.
 """
 
 from __future__ import annotations
@@ -38,7 +18,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import open_test_http_client
 from helpers.queued_inference import (
     ExecutePythonTurn,
@@ -47,23 +27,8 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.tool_sandbox_lane_support import network_endpoint_rule
-from perdura.abi.plugin.permission import (
-    PermissionRulesDraft,
-)
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
-from perdura.sdk._generated.models import (
-    NetworkNamespace,
-    PermissionLevel,
-)
 from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -89,9 +54,10 @@ def _two_transfers_code(base_url: str) -> ExecutePythonTurn:
 
     return execute_python_turn(
         "Starting one transfer that settles and one that outlives this Step.",
-        f"""settled = await web.download({base_url + "/" + _SETTLED_NAME!r}, filename={_SETTLED_NAME!r})
-held = await web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
-await settled.get()
+        f"""settled = web.download({base_url + "/" + _SETTLED_NAME!r}, filename={_SETTLED_NAME!r})
+held = web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
+held = await held.handle()
+await settled
 report = {{
     "settled_download_id": settled.download_id,
     "held_download_id": held.download_id,
@@ -207,25 +173,10 @@ def _capture_unhandled_loop_errors() -> Iterator[_UnhandledLoopErrors]:
         loop.set_exception_handler(previous)
 
 
-def _fixture_endpoint_permissions(port: int) -> PermissionRulesDraft:
-    """Authorize only reads from the actual allocated download origin."""
-    return PermissionRulesDraft(
-        rules=[
-            network_endpoint_rule(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.TASK,
-                host=_HeldOriginFixture.ORIGIN_HOST,
-                port=port,
-                level=PermissionLevel.READ,
-            )
-        ]
-    )
-
-
 async def _run(client: Client, task: str, port: int) -> object:
     result_created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -266,7 +217,7 @@ async def test_a_departed_job_kills_its_transfer_and_commands_nothing(
                     "start a transfer that outlives its Job",
                     origin.port,
                 )
-                assert completed.status is ContextGoalStatus.RETURNED, completed.error
+                assert completed.status is RunOutcomeStatus.RETURNED, completed.error
                 # The control transfer settles while the Job is still
                 # resident, so its file is on disk before anything departs.
                 (settled_file,) = _downloaded(store_root, _SETTLED_NAME)
@@ -298,6 +249,3 @@ async def test_a_departed_job_kills_its_transfer_and_commands_nothing(
     # never reported by asyncio's default handler.
     completion_reports_reaching_asyncio = unhandled.reports()
     assert completion_reports_reaching_asyncio == ()
-
-
-pytestmark = pytest.mark.contract_family("runtime.context")

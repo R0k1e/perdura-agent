@@ -5,15 +5,19 @@ from pathlib import Path
 
 import pytest
 from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    return_expression,
     scripted_inference,
 )
 from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import OwnerScopeKind
@@ -23,9 +27,9 @@ from perdura.contracts.public.context_creation import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.run.inbox_models import RunInboxDeliveryPhase
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId
+from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.resolution import ResolvedContext
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -35,7 +39,40 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
+
+
+def _admitted(state: ContextView) -> tuple[InferenceAdmission, ...]:
+    return tuple(
+        admission for admission in state.inferences if admission.lifecycle is not None
+    )
+
+
+def _configuration(
+    state: ContextView, admission: InferenceAdmission
+) -> ResolvedContext:
+    return state.configuration_of(admission)
+
+
+def _settled_reader_of(
+    state: ContextView, message_id: MessageId
+) -> InferenceAdmission | None:
+    """The settled Inference that took `message_id` as its input."""
+    return next(
+        (
+            admission
+            for admission in _admitted(state)
+            if message_id
+            in (
+                admission.origin.input_message_id,
+                admission.request_message_id,
+                *admission.additional_input_ids,
+            )
+            and admission.lifecycle is not None
+            and RunPhase(admission.lifecycle.phase.value) in SETTLED_PHASES
+        ),
+        None,
+    )
 
 
 @local_launch_effect(
@@ -85,11 +122,12 @@ report = {{"refused": refused, "agent_refused": agent_refused}}""",
             (
                 program,
                 execute_python_turn(
-                    "Return the completed security observation.", "return report"
+                    "Return the completed security observation.",
+                    return_expression("report"),
                 ),
                 execute_python_turn(
                     "Use a later independently admitted execution.",
-                    'return {"later": True}',
+                    return_expression('{"later": True}'),
                 ),
             ),
         ):
@@ -107,7 +145,7 @@ report = {{"refused": refused, "agent_refused": agent_refused}}""",
                 assert result.status_code == 200, result.text
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Use the operator run flags",
+                        instructions="Use the operator run flags",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=(),
@@ -124,38 +162,40 @@ report = {{"refused": refused, "agent_refused": agent_refused}}""",
                 assert isinstance(completed, Success), completed
                 first = completed.unwrap()
                 owner = ContextId(str(first.context_id))
-                evidence = host_server_state(host.app).services.runtime.resident_state(
-                    owner
+                evidence = await view_context(
+                    host_server_state(host.app).services.runtime, owner
                 )
                 assert first.output == {"refused": refused, "agent_refused": True}, [
-                    (step.terminal, step.run_id) for step in evidence.steps
+                    (item.claim.code_run_id, item.outcome, item.detail)
+                    for item in evidence.code_run_ends
                 ]
 
-                state = host_server_state(host.app).services.runtime.resident_state(
-                    owner
+                state = await view_context(
+                    host_server_state(host.app).services.runtime, owner
                 )
-                [run] = state.runs
-                assert run.configuration.settings.sandbox.value == (
+                [run] = _admitted(state)
+                configuration = _configuration(state, run)
+                assert configuration.settings.sandbox.value == (
                     instance_sandbox if sandbox is None else sandbox.value
                 )
-                assert run.configuration.settings.approval.value == (
+                assert configuration.settings.approval.value == (
                     "never" if approval is None else approval.value
                 )
                 if sandbox is not None:
                     assert (
-                        run.configuration.setting_origin_for("sandbox").scope
+                        configuration.setting_origin_for("sandbox").scope
                         is OwnerScopeKind.CONTEXT
                     )
                 if approval is not None:
                     assert (
-                        run.configuration.setting_origin_for("approval").scope
+                        configuration.setting_origin_for("approval").scope
                         is OwnerScopeKind.CONTEXT
                     )
                 assert not any(
                     isinstance(message.content, InteractionRequestContent)
                     and isinstance(message.content.request, ApprovalRequest)
                     and message.content.request.waits_for_decision
-                    for message in state.communication.messages
+                    for message in state.messages
                 )
                 if outside:
                     assert not external.exists()
@@ -170,29 +210,25 @@ report = {{"refused": refused, "agent_refused": agent_refused}}""",
                 final = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(owner),
-                    predicate=lambda state: any(
-                        delivery.phase is RunInboxDeliveryPhase.CONSUMED
-                        and state.run(delivery.run_id).phase in SETTLED_RUN_PHASES
-                        for delivery in state.inbox.deliveries_of_message(message_id)
-                    ),
+                    predicate=lambda state: _settled_reader_of(
+                        state, MessageId(str(message_id))
+                    )
+                    is not None,
                     what="the exact later task consumed by its execution",
                 )
-                deliveries = final.inbox.deliveries_of_message(message_id)
-                [later] = [
-                    final.run(delivery.run_id)
-                    for delivery in deliveries
-                    if delivery.phase is RunInboxDeliveryPhase.CONSUMED
-                ]
-                assert later.invocation.run_id != run.invocation.run_id
-                assert later.configuration.settings.sandbox.value == instance_sandbox
-                assert later.configuration.settings.approval.value == (
+                later = _settled_reader_of(final, MessageId(str(message_id)))
+                assert later is not None
+                assert later.origin != run.origin
+                later_configuration = _configuration(final, later)
+                assert later_configuration.settings.sandbox.value == instance_sandbox
+                assert later_configuration.settings.approval.value == (
                     "never" if approval is None else "on-request"
                 )
                 assert (
-                    later.configuration.setting_origin_for("sandbox").scope
+                    later_configuration.setting_origin_for("sandbox").scope
                     is OwnerScopeKind.INSTANCE
                 )
                 assert (
-                    later.configuration.setting_origin_for("approval").scope
+                    later_configuration.setting_origin_for("approval").scope
                     is OwnerScopeKind.INSTANCE
                 )

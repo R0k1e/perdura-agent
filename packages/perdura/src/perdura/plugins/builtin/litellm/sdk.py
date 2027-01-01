@@ -15,6 +15,8 @@ import threading
 from types import ModuleType
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from perdura.plugins.builtin.litellm.endpoint import check_litellm_requests
+
 
 class _Attempt:
     def __init__(self) -> None:
@@ -43,9 +45,8 @@ def _import_litellm_sdk() -> ModuleType:
     before = set(sys.modules)
     try:
         litellm = importlib.import_module("litellm")
-        tiktoken = importlib.import_module("tiktoken")
         importlib.import_module("litellm.litellm_core_utils.default_encoding")
-        tiktoken.get_encoding("o200k_base")
+        check_litellm_requests()
         litellm.set_verbose = False
         litellm.suppress_debug_info = True
         _route_sdk_loggers_to_process_logging(
@@ -205,10 +206,16 @@ def bind(module: str, name: str | None = None) -> Deferred:
 
 if TYPE_CHECKING:
     import litellm
+    from litellm.llms.custom_httpx.http_handler import get_async_httpx_client
     from litellm.responses.sse_output_recovery import record_output_item_chunk
     from litellm.types.llms.openai import ResponsesAPIResponse
+    from litellm.types.utils import LlmProviders
 else:
     litellm = bind("litellm")
+    get_async_httpx_client = bind(
+        "litellm.llms.custom_httpx.http_handler", "get_async_httpx_client"
+    )
+    LlmProviders = bind("litellm.types.utils", "LlmProviders")
     ResponsesAPIResponse = bind("litellm.types.llms.openai", "ResponsesAPIResponse")
     record_output_item_chunk = bind(
         "litellm.responses.sse_output_recovery", "record_output_item_chunk"
@@ -216,8 +223,10 @@ else:
 
 __all__ = [
     "Deferred",
+    "LlmProviders",
     "ResponsesAPIResponse",
     "bind",
+    "get_async_httpx_client",
     "litellm",
     "load_litellm_sdk",
     "record_output_item_chunk",

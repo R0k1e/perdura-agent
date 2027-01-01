@@ -146,7 +146,9 @@ class PreparedProviderSearchPort(Protocol):
     @property
     def host_admission(self) -> ModelSearchAdmission: ...
 
-    def bind(self, operation_id: OperationId) -> PreparedProviderSearchPort: ...
+    def bind(self, operation_id: OperationId) -> PreparedProviderSearchPort:
+        """The search itself: it belongs to the call that prepared it."""
+        ...
 
     async def invoke(
         self,

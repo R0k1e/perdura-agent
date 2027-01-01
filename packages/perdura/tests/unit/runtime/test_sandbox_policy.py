@@ -58,7 +58,7 @@ def test_full_access_releases_isolation_even_when_a_sandbox_was_probed() -> None
         assert ProcessBoundaryGuarantee.PYTHON_CONFINEMENT not in boundary.guarantees
         assert ProcessBoundaryGuarantee.PROCESS_LIFECYCLE in boundary.guarantees
         assert ProcessBoundaryGuarantee.RESOURCE_LIMITS in boundary.guarantees
-        assert ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT in boundary.guarantees
+        assert ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT in boundary.guarantees
         assert boundary.degradation is not None
         assert boundary.degradation.code is ProcessBoundaryDegradationCode.UNSANDBOXED
         assert boundary.degradation.detail == "full-access runs with no OS sandbox"

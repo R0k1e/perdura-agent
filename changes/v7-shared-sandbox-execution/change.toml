@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-shared-sandbox-execution"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime retirement plan P7-7 shared execution extraction before deleting the legacy Step execution flow. Native CodeRuns and sandbox bootstrap use tool registration metadata, line instrumentation and a kernel-bound assertion marker defined in that flow."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Common line tracking, function registration and kernel symbol bindings are owned independently of the Step executor."
+acceptance = ["Native CodeRun execution and bootstrap import the common mechanisms from their owners; existing Step and native behavior evidence for line attribution, functions and assertion restoration continues to pass."]
+
+[change.contract.autonomy]
+allowed = ["Move the shared declarations and their exclusive helpers to their existing sandbox owners; update direct imports and preserve existing behavior"]
+requires_confirmation = ["Changing a decision in the runtime plan", "Removing Step execution before the approved cutover"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move line tracking into the existing deadline and frame boundary owner, tool maps and function registration into function observation, and the assertion kernel marker into sandbox builtins. Keep Step-only transformers and execution in place."

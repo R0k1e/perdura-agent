@@ -142,7 +142,7 @@ fi
 if [[ "${1:-}" == "run" && "${2:-}" == "python" && "${3:-}" == "-m" && "${4:-}" == "perdura.infra.plugin.builtin_declaration_documents" ]]; then
   exit "${PERDURA_TEST_DECLARATIONS_EXIT:-0}"
 fi
-if [[ "${1:-}" == "run" && "${2:-}" == "playwright" ]]; then
+if [[ "${1:-}" == "run" && "${2:-}" == "perdura" ]]; then
   exit "${PERDURA_TEST_BROWSER_EXIT:-0}"
 fi
 if [[ "${1:-}" == "run" && "${2:-}" == "python" && "${3:-}" == "-c" ]]; then
@@ -1005,9 +1005,11 @@ def test_explicit_browser_preparation_preserves_installed_core(
     assert [line for line in operations if line.startswith("uv sync")] == [
         "uv sync --locked --package perdura-cli --no-default-groups"
     ]
-    assert "uv run --no-sync playwright install chromium" in operations
+    assert (
+        f"uv run --no-sync perdura --instance {tmp_path / 'instance'} "
+        "plugin-deps install tool-browser"
+    ) in operations
     if browser_exit == 0:
-        assert "uv run --no-sync playwright install --list" in operations
         assert (
             "uv run --no-sync python -m perdura.infra.setup.playwright_runtime_probe --launch"
             in operations
@@ -1854,6 +1856,3 @@ def test_uninstall_after_an_install_leaves_the_home_as_it_was(tmp_path: Path) ->
     assert (checkout / "scripts/install.sh").is_file()
     kept = [line for line in removed.stdout.splitlines() if line.startswith("Keep: ")]
     assert [line for line in kept if str(checkout) in line] == kept != []
-
-
-pytestmark = pytest.mark.contract_family("cli.public")

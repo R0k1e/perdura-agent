@@ -24,11 +24,19 @@ filter has meanwhile begun to admit.
 
 from __future__ import annotations
 
+import sys
 import types
 from collections.abc import Mapping
 from typing import Final
 
-from perdura.infra.runtime.sandbox.patches import SECCOMP_ADMITTED_SYSCALLS
+from perdura.infra.runtime.sandbox.patches import (
+    SECCOMP_ADMITTED_SYSCALLS,
+    SECCOMP_CONDITIONALLY_ADMITTED_OPERATIONS,
+)
+from perdura.infra.runtime.sandbox.seatbelt_admitted import (
+    SEATBELT_ADMITTED_OPERATIONS,
+    SEATBELT_ADMITTED_SYSCALLS,
+)
 
 # The timestamp syscalls behind every "preserve mtime" operation. An
 # architecture implements only some of them (arm64 has utimensat alone), which
@@ -52,7 +60,15 @@ _XATTR_WRITE_SYSCALLS: Final[tuple[str, ...]] = (
     "lsetxattr",
     "fsetxattr",
 )
+_XATTR_REMOVE_SYSCALLS: Final[tuple[str, ...]] = (
+    "removexattr",
+    "lremovexattr",
+    "fremovexattr",
+)
 _MODE_SYSCALLS: Final[tuple[str, ...]] = ("chmod", "fchmod", "fchmodat", "fchmodat2")
+_MKNOD_SYSCALLS: Final[tuple[str, ...]] = ("mknod", "mknodat")
+_CHROOT_SYSCALLS: Final[tuple[str, ...]] = ("chroot",)
+_PRIORITY_SYSCALLS: Final[tuple[str, ...]] = ("setpriority",)
 
 # Operation -> the syscalls that carry its metadata work: the calls whose
 # admission decides whether it succeeds, not a complete syscall trace of it.
@@ -72,10 +88,16 @@ _OPERATION_SYSCALLS: Final[Mapping[str, tuple[str, ...]]] = {
         *_XATTR_READ_SYSCALLS,
         *_XATTR_WRITE_SYSCALLS,
     ),
+    "os.chmod": _MODE_SYSCALLS,
     "os.utime": _TIMESTAMP_SYSCALLS,
     "os.setxattr": _XATTR_WRITE_SYSCALLS,
     "os.listxattr": _XATTR_READ_SYSCALLS,
     "os.getxattr": _XATTR_READ_SYSCALLS,
+    "os.removexattr": _XATTR_REMOVE_SYSCALLS,
+    "os.mknod": _MKNOD_SYSCALLS,
+    "os.mkfifo": _MKNOD_SYSCALLS,
+    "os.chroot": _CHROOT_SYSCALLS,
+    "os.setpriority": _PRIORITY_SYSCALLS,
     # The labels cp, tar and rsync print for the same calls.
     "preserving times for": _TIMESTAMP_SYSCALLS,
     "Cannot utime": _TIMESTAMP_SYSCALLS,
@@ -84,10 +106,18 @@ _OPERATION_SYSCALLS: Final[Mapping[str, tuple[str, ...]]] = {
 
 
 def _unadmitted(operation: str) -> tuple[str, ...]:
+    if sys.platform == "darwin":
+        if operation in SEATBELT_ADMITTED_OPERATIONS:
+            return ()
+        admitted: tuple[str, ...] = SEATBELT_ADMITTED_SYSCALLS
+    else:
+        if operation in SECCOMP_CONDITIONALLY_ADMITTED_OPERATIONS:
+            return ()
+        admitted = SECCOMP_ADMITTED_SYSCALLS
     return tuple(
         syscall
         for syscall in _OPERATION_SYSCALLS.get(operation, ())
-        if syscall not in SECCOMP_ADMITTED_SYSCALLS
+        if syscall not in admitted
     )
 
 
@@ -121,13 +151,13 @@ def operation_at_raise_site(exc: BaseException) -> str | None:
     """
 
     candidates: list[str] = []
-    traceback: types.TracebackType | None = exc.__traceback__
-    while traceback is not None:
-        frame = traceback.tb_frame
+    tb: types.TracebackType | None = exc.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
         module_name = frame.f_globals.get("__name__")
         if isinstance(module_name, str):
             candidates.append(f"{module_name}.{frame.f_code.co_name}")
-        traceback = traceback.tb_next
+        tb = tb.tb_next
     for candidate in reversed(candidates):
         if candidate in _OPERATION_SYSCALLS:
             return candidate
@@ -138,8 +168,9 @@ def explain_syscall_refusal(operation: str) -> str | None:
     """Name the syscalls this boundary does not admit for *operation*.
 
     ``None`` when the operation is unknown here, and ``None`` when every
-    syscall it issues is admitted -- an EPERM there is somebody else's to
-    explain, and this module says nothing about it.
+    syscall it issues is admitted on the active platform's rule table -- an
+    EPERM there is somebody else's to explain, and this module says nothing
+    about it.
     """
 
     unadmitted = _unadmitted(operation)

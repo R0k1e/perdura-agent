@@ -11,7 +11,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-DEFAULT_REDIRECT_URI = "http://127.0.0.1:8765/mcp/oauth/callback"
+MCP_OAUTH_CALLBACK_PATH = "/mcp/oauth/callback"
 _AUTH_PARAM_PATTERN = re.compile(
     r"(?P<name>[A-Za-z][A-Za-z0-9_-]*)=(?:\"(?P<quoted>[^\"]*)\"|(?P<plain>[^,\s]+))"
 )
@@ -251,8 +251,12 @@ def parse_token_response(payload: Mapping[str, object]) -> OAuthTokenSet:
     refresh_token = payload.get("refresh_token")
     expires_in = payload.get("expires_in")
     scope = payload.get("scope", ())
-    if not isinstance(token_type, str):
-        raise ValueError("MCP OAuth token response token_type must be text")
+    # RFC 6749 compares the token type without regard to case.
+    if (
+        not isinstance(token_type, str)
+        or token_type.casefold() != OAuthTokenType.BEARER.value.casefold()
+    ):
+        raise ValueError("MCP OAuth token response token_type must be Bearer")
     if refresh_token is not None and not isinstance(refresh_token, str):
         raise ValueError("MCP OAuth token response refresh_token must be text")
     if expires_in is not None and not isinstance(expires_in, int):
@@ -268,7 +272,7 @@ def parse_token_response(payload: Mapping[str, object]) -> OAuthTokenSet:
     return OAuthTokenSet(
         access_token=access_token,
         refresh_token=refresh_token,
-        token_type=token_type,
+        token_type=OAuthTokenType.BEARER,
         expires_in=expires_in,
         scope=union_scopes(scopes),
     )
@@ -292,20 +296,6 @@ def _response_json_mapping(response: httpx.Response) -> Mapping[str, object]:
             )
         normalized[key] = value
     return normalized
-
-
-def parse_insufficient_scope_challenge(challenge: str) -> tuple[str, ...]:
-    scheme, separator, parameters = challenge.strip().partition(" ")
-    if separator == "" or scheme.lower() != "bearer":
-        raise ValueError("MCP insufficient_scope challenge must be Bearer")
-    values: dict[str, str] = {}
-    for match in _AUTH_PARAM_PATTERN.finditer(parameters):
-        value = match.group("quoted") or match.group("plain")
-        if value is not None:
-            values[match.group("name")] = value
-    if values.get("error") != "insufficient_scope":
-        raise ValueError("MCP response is not an insufficient_scope challenge")
-    return union_scopes((tuple(values.get("scope", "").split()),))
 
 
 def parse_protected_resource_metadata_challenge(
@@ -411,7 +401,7 @@ def build_authorization_request(
     state: str,
     code_challenge: str,
     scopes: tuple[str, ...],
-    redirect_uri: str = DEFAULT_REDIRECT_URI,
+    redirect_uri: str,
 ) -> AuthorizationRequest:
     normalized_scopes = union_scopes(scopes)
     _require_nonempty("resource", resource)
@@ -448,7 +438,7 @@ def build_token_request(
     resource: str,
     code: str,
     code_verifier: str,
-    redirect_uri: str = DEFAULT_REDIRECT_URI,
+    redirect_uri: str,
 ) -> TokenRequest:
     for name, value in (
         ("resource", resource),
@@ -512,13 +502,6 @@ def union_scopes(*scope_sets: tuple[object, ...]) -> tuple[str, ...]:
     return tuple(sorted(normalized))
 
 
-def reject_dynamic_client_registration() -> None:
-    raise ValueError(
-        "MCP OAuth Dynamic Client Registration is unsupported; "
-        "configure a Client ID Metadata Document or a pre-registered client"
-    )
-
-
 def _require_nonempty(name: str, value: str) -> str:
     normalized = value.strip()
     if not normalized:
@@ -527,7 +510,7 @@ def _require_nonempty(name: str, value: str) -> str:
 
 
 __all__ = [
-    "DEFAULT_REDIRECT_URI",
+    "MCP_OAUTH_CALLBACK_PATH",
     "AuthorizationRequest",
     "AuthorizationServerMetadata",
     "ClientRegistration",
@@ -541,11 +524,9 @@ __all__ = [
     "build_refresh_request",
     "build_token_request",
     "metadata_discovery_candidates",
-    "parse_insufficient_scope_challenge",
     "parse_protected_resource_metadata",
     "parse_protected_resource_metadata_challenge",
     "parse_token_response",
-    "reject_dynamic_client_registration",
     "union_scopes",
     "validate_authorization_server_metadata",
     "validate_callback_issuer",

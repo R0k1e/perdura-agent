@@ -2,21 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
 from pathlib import Path
-from typing import Protocol, runtime_checkable
 
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_history import MessageHistoryPage
-from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.messaging.actor_current_state import (
-    ActorCurrentStateMaterialization,
-    ActorStateCommitPlan,
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.command import CommandFingerprint
-from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -179,6 +169,13 @@ class MessageLogOperationFailed(MessageLogError):
         )
 
 
+class MessageLogCommitRolledBack(MessageLogOperationFailed):
+    """A commit lacked a machine resource, and nothing of it was kept.
+
+    The store is intact and its writer goes on, so only the request fails.
+    """
+
+
 class MessageLogCapabilityUnavailable(MessageLogError):
     """The admitted store lacks a declared optional read capability."""
 
@@ -210,16 +207,32 @@ class MessageLogClosed(MessageLogError):
         )
 
 
-class ActorCurrentStateInvalid(MessageLogError):
-    """Materialized current state cannot satisfy its closed durable contract."""
+class StoreRefused(MessageLogError):
+    """The rows of a store do not read, or belong to another owner."""
 
     def __init__(self, *, path: Path, scope: MessageScope, reason: str) -> None:
         self.path = path
         self.scope = scope
         self.reason = reason
         super().__init__(
-            "ActorCurrentStateStore.read_current_state: invalid materialization; "
+            "The store cannot serve its owner; "
             f"path={str(path)!r} scope={scope.value!r} reason={reason}"
+        )
+
+
+class StoredRowInvalid(MessageLogError):
+    """One stored object is not what a Command wrote, or not what this build reads."""
+
+    def __init__(
+        self, *, kind: str, key: str, reason: str, number: int | None = None
+    ) -> None:
+        self.kind = kind
+        self.key = key
+        self.reason = reason
+        # The order in which the row was first put, which says where to read on.
+        self.number = number
+        super().__init__(
+            f"A stored row does not read; kind={kind!r} key={key!r} reason={reason}"
         )
 
 
@@ -270,100 +283,16 @@ class MessageLogDecodeFailed(LegacyRuntimeStateDetected):
         )
 
 
-@runtime_checkable
-class MessageLog(Protocol):
-    """The sole durable history and current-state boundary for one Actor scope."""
-
-    @property
-    def owner_id(self) -> ActorStateOwnerId: ...
-
-    async def commit_batch(
-        self,
-        *,
-        command_id: CommandId,
-        command_name: CommandName,
-        command_fingerprint: CommandFingerprint,
-        messages: tuple[Message, ...],
-        state_plan: ActorStateCommitPlan,
-        tombstones: tuple[MessageTombstone, ...] = (),
-        next_state: BaseModel | None = None,
-    ) -> AppendReceipt:
-        """Commit the batch; `tombstones` are rewritten in the same transaction."""
-        ...
-
-    async def read_command_receipt(
-        self,
-        command_id: CommandId,
-    ) -> CommandCommitReceipt | None: ...
-
-    def iter_after(
-        self,
-        position: LogPosition,
-    ) -> AsyncGenerator[PositionedMessage]: ...
-
-    async def get(self, message_id: MessageId) -> PositionedMessage | None: ...
-
-    # Every named Message the log holds, keyed by identity, read in one round
-    # trip; an identity the log does not hold is absent from the answer.
-    async def get_many(
-        self,
-        message_ids: tuple[MessageId, ...],
-    ) -> Mapping[MessageId, PositionedMessage]: ...
-
-    async def read_after(
-        self,
-        position: LogPosition,
-        *,
-        limit: int,
-    ) -> MessageLogPage: ...
-
-    async def read_by_name(
-        self,
-        name: MessageName,
-        *,
-        after: LogPosition,
-        limit: int,
-        after_subposition: int | None = None,
-    ) -> MessageLogPage: ...
-
-    async def read_named_before_time(
-        self,
-        name: MessageName,
-        *,
-        high_water: LogPosition,
-        before: MessageTimeKey | None,
-        limit: int,
-        not_before: OccurredAt | None = None,
-        only_admission_wait_anchors: bool = False,
-    ) -> MessageLogPage: ...
-
-    async def read_history(
-        self,
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageHistoryPage: ...
-
-    async def high_water(self) -> LogPosition: ...
-
-    async def read_current_state(self) -> ActorCurrentStateMaterialization: ...
-
-    async def read_complete_state(self) -> ActorCurrentStateMaterialization: ...
-
-    async def close(self) -> None: ...
-
-
 __all__ = [
-    "ActorCurrentStateInvalid",
     "AppendReceipt",
     "CommandCommitReceipt",
     "CommandIdReuseDetected",
     "ConcurrentWriterDetected",
     "FramedMessage",
     "LegacyRuntimeStateDetected",
-    "MessageLog",
     "MessageLogCapabilityUnavailable",
     "MessageLogClosed",
+    "MessageLogCommitRolledBack",
     "MessageLogDecodeFailed",
     "MessageLogError",
     "MessageLogOperationFailed",
@@ -371,4 +300,6 @@ __all__ = [
     "MessageLogValidationFailed",
     "MessageTimeKey",
     "PositionedMessage",
+    "StoreRefused",
+    "StoredRowInvalid",
 ]

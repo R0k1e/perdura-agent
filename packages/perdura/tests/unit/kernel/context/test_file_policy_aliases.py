@@ -11,8 +11,8 @@ from perdura.abi.execution.sandbox_policy import (
     EscalationKind,
     GrantExtent,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
     PermissionConfiguration,
@@ -98,7 +98,7 @@ def _policy(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Workspace",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=rules)
         ),

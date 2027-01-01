@@ -20,7 +20,6 @@ export type ChannelComposerModel = {
   draftScope: string;
   error: unknown;
   onSend: (snapshot: ChannelSendSnapshot) => Promise<{ message_id: string } | void> | void;
-  placeholder: string;
   sending: boolean;
   target: ChannelComposerTarget | null;
 };

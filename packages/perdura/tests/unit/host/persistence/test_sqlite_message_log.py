@@ -8,6 +8,7 @@ import aiosqlite
 import anyio
 import anyio.to_thread
 import pytest
+from helpers.message_log_commits import commit_messages
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.notice.message import (
@@ -25,22 +26,16 @@ from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log import sqlite as sqlite_module
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.messaging import message_log as message_log_contract
-from perdura.kernel.messaging.actor_current_state import (
-    ActorCurrentStateMaterialization,
-    ActorStateCommitPlan,
-    ActorStateInitialPlan,
-    ActorStateOwnerId,
-)
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
     MessageLogClosed,
@@ -48,9 +43,9 @@ from perdura.kernel.messaging.message_log import (
     MessageLogOperationFailed,
     MessageLogValidationFailed,
 )
+from perdura.kernel.messaging.rows import RowStore
 from perdura.primitive.identities import (
     CommandId,
-    CommandName,
     ContextId,
     LogPosition,
     MessageId,
@@ -59,8 +54,6 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict
-
-from packages.perdura.tests.helpers.message_log import commit_messages
 
 
 @pytest.fixture
@@ -81,17 +74,14 @@ def sqlite_connections(
     return connections
 
 
-def _initial_plan() -> ActorStateInitialPlan:
-    context_id = ContextId("test-context")
-    return plan_initial_context_state(
-        ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Storage matrix",
-                goal="Exercise the message log",
-            ),
+def _first_rows(rows: RowStore) -> None:
+    ContextTransaction(rows, LogPosition(0)).put(
+        ContextMetadata(
+            context_id=ContextId("test-context"),
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title="Storage matrix",
+            instructions="Exercise the message log",
         )
     )
 
@@ -133,7 +123,7 @@ def _registry() -> EffectiveMessageDefinitionRegistry:
         )
     )
     registry.close()
-    resolver, _installer = compose_effective_message_definition_registry(registry)
+    resolver = EffectiveMessageDefinitionRegistry(registry)
     return resolver
 
 
@@ -169,8 +159,8 @@ async def test_fresh_store_appends_and_reads_canonical_messages(tmp_path: Path) 
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     messages = (
         _message("message-1", title="compressible café " * 128),
@@ -236,41 +226,24 @@ async def test_fresh_store_appends_and_reads_canonical_messages(tmp_path: Path) 
 
 
 @pytest.mark.anyio
-async def test_open_configures_wal_journal_mode_and_normal_synchronous(
+async def test_the_drive_holds_every_commit_of_a_store(
     tmp_path: Path,
     sqlite_connections: dict[Path, aiosqlite.Connection],
 ) -> None:
-    """domain.db must use the same durability tradeoff as traces.db.
-
-    `sqlite_span_exporter.py` already sets `journal_mode=WAL` and
-    `synchronous=NORMAL` for traces.db; the Job MessageLog authority is the
-    write path a recorded syscall commits through several times per call, so
-    it must not be left on SQLite's default rollback-journal/FULL pairing,
-    which fsyncs twice per commit.
-    """
-
     db_path = tmp_path / "domain.db"
     log = await SQLiteMessageLog.create_exclusive(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
-    try:
-        journal_mode_row = await (
-            await sqlite_connections[log.path.resolve()].execute("PRAGMA journal_mode")
-        ).fetchone()
-        synchronous_row = await (
-            await sqlite_connections[log.path.resolve()].execute("PRAGMA synchronous")
-        ).fetchone()
-    finally:
-        await log.close()
-
-    assert journal_mode_row is not None
-    assert journal_mode_row[0] == "wal"
-    assert synchronous_row is not None
-    assert synchronous_row[0] == 1  # PRAGMA synchronous=NORMAL
+    connection = sqlite_connections[log.path.resolve()]
+    assert await connection.execute_fetchall("PRAGMA journal_mode") == [("wal",)]
+    # FULL, and past the cache of the drive.
+    assert await connection.execute_fetchall("PRAGMA synchronous") == [(2,)]
+    assert await connection.execute_fetchall("PRAGMA fullfsync") == [(1,)]
+    await log.close()
 
 
 @pytest.mark.anyio
@@ -292,8 +265,8 @@ async def test_open_upgrades_a_pre_wal_store_to_wal_journal_mode(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await created.close()
 
@@ -307,7 +280,7 @@ async def test_open_upgrades_a_pre_wal_store_to_wal_journal_mode(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         journal_mode_row = await (
@@ -342,8 +315,8 @@ async def test_create_exclusive_leaves_no_reservation_sidecar_residue(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     try:
         entries = {entry.name for entry in tmp_path.iterdir()}
@@ -362,7 +335,7 @@ async def test_read_only_open_does_not_create_a_missing_store(tmp_path: Path) ->
             db_path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
     assert not db_path.parent.exists()
@@ -377,8 +350,8 @@ async def test_read_only_snapshot_rejects_canonical_commit_without_mutation(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await writer.close()
     bytes_before = db_path.read_bytes()
@@ -386,7 +359,7 @@ async def test_read_only_snapshot_rejects_canonical_commit_without_mutation(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         with pytest.raises(MessageLogOperationFailed):
@@ -412,8 +385,8 @@ async def test_store_admission_requires_current_domain_definitions(
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await commit_messages(
         writer,
@@ -425,13 +398,13 @@ async def test_store_admission_requires_current_domain_definitions(
     await writer.close()
     empty = MessageDefinitionRegistry()
     empty.close()
-    definitions, _installer = compose_effective_message_definition_registry(empty)
+    definitions = EffectiveMessageDefinitionRegistry(empty)
     with pytest.raises(MessageLogDecodeFailed, match=r"task\.created"):
         await SQLiteMessageLog.open(
             db_path,
             definitions=definitions,
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
 
@@ -443,8 +416,8 @@ async def test_raw_history_page_cursor_advances_without_overlap(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await commit_messages(
         log,
@@ -482,8 +455,8 @@ async def test_commit_rejects_invalid_payload_without_partial_rows(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
 
     invalid = _message("message-invalid").model_copy(
@@ -523,8 +496,8 @@ async def test_a_value_over_the_stored_bound_is_refused_by_a_fact_that_names_it(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
 
     with pytest.raises(MessageLogValidationFailed) as captured:
@@ -556,8 +529,8 @@ async def test_existing_message_identity_rejects_whole_batch_before_insert(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await commit_messages(
         log,
@@ -593,8 +566,8 @@ async def test_reply_and_causal_parents_accept_only_prior_messages(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await commit_messages(
         log,
@@ -636,8 +609,8 @@ async def test_invalid_parent_relation_rolls_back_whole_batch(
         tmp_path / f"{relation}-{target}.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     first_id = "message-first"
     target_id = {
@@ -721,8 +694,8 @@ async def test_public_operations_normalize_sqlite_failures(
         tmp_path / f"{operation}.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await sqlite_connections[log.path.resolve()].execute("DROP TABLE message_log")
     await sqlite_connections[log.path.resolve()].commit()
@@ -735,7 +708,7 @@ async def test_public_operations_normalize_sqlite_failures(
 
 
 _CLOSED_OPERATIONS = (
-    "commit_batch",
+    "execute",
     "read_command_receipt",
     "get",
     "iter_after",
@@ -744,23 +717,18 @@ _CLOSED_OPERATIONS = (
     "read_named_before_time",
     "read_history",
     "high_water",
-    "read_current_state",
+    "read_rows",
 )
 
 
-async def _invoke_operation(
-    log: SQLiteMessageLog,
-    operation: str,
-    *,
-    state_plan: ActorStateCommitPlan,
-) -> None:
-    if operation == "commit_batch":
-        await log.commit_batch(
+async def _invoke_operation(log: SQLiteMessageLog, operation: str) -> None:
+    if operation == "execute":
+        await commit_messages(
+            log,
             command_id=CommandId("command-after-close"),
-            command_name=CommandName("tests.after_close"),
             command_fingerprint=CommandFingerprint("d" * 64),
+            expected_position=LogPosition(0),
             messages=(_message("message-after-close"),),
-            state_plan=state_plan,
         )
         return
     if operation == "iter_after":
@@ -769,8 +737,8 @@ async def _invoke_operation(
     if operation == "read_history":
         await log.read_history(after=LogPosition(0), limit=1)
         return
-    if operation == "read_current_state":
-        await log.read_current_state()
+    if operation == "read_rows":
+        await log.read_rows(lambda rows, position: position)
         return
     await _invoke_read_operation(log, operation)
 
@@ -791,14 +759,13 @@ async def test_every_operation_is_refused_once_the_log_is_closed(
         tmp_path / f"closed-{operation}.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
-    state_plan = _commit_plan(await log.read_current_state())
     await log.close()
 
     with pytest.raises(MessageLogClosed) as captured:
-        await _invoke_operation(log, operation, state_plan=state_plan)
+        await _invoke_operation(log, operation)
 
     assert captured.value.location == f"SQLiteMessageLog.{operation}"
     assert captured.value.path == tmp_path / f"closed-{operation}.db"
@@ -812,8 +779,8 @@ async def test_closing_twice_is_one_completed_release(tmp_path: Path) -> None:
         tmp_path / "closed-twice.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
 
     await log.close()
@@ -833,8 +800,8 @@ async def test_operations_are_refused_while_connection_release_is_pending(
         tmp_path / "closing.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     close_started = anyio.Event()
     release_close = anyio.Event()
@@ -880,15 +847,15 @@ async def test_store_removal_guard_joins_every_open_handle_release(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     first_driver = sqlite_connections[first.path.resolve()]
     second = await SQLiteMessageLog.open(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     first_close_started = anyio.Event()
     release_first_close = anyio.Event()
@@ -926,27 +893,6 @@ async def test_store_removal_guard_joins_every_open_handle_release(
     await SQLiteMessageLog.await_pending_closes(path)
 
 
-def _commit_plan(
-    materialization: ActorCurrentStateMaterialization,
-) -> ActorStateCommitPlan:
-    root = materialization.root
-    if root is None:
-        raise ValueError(
-            "test_sqlite_message_log._commit_plan: a freshly opened store must "
-            "carry a current-state root"
-        )
-    return ActorStateCommitPlan(
-        scope=root.scope,
-        owner_id=root.owner_id,
-        expected_position=LogPosition(0),
-        resulting_position=LogPosition(1),
-        required_partitions=tuple(
-            descriptor.partition for descriptor in root.partitions
-        ),
-        partition_deltas=(),
-    )
-
-
 @pytest.mark.anyio
 async def test_open_rejects_batch_indices_that_do_not_follow_log_order(
     tmp_path: Path,
@@ -956,8 +902,8 @@ async def test_open_rejects_batch_indices_that_do_not_follow_log_order(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await commit_messages(
         log,
@@ -989,7 +935,7 @@ async def test_open_rejects_batch_indices_that_do_not_follow_log_order(
             path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
 
@@ -1003,8 +949,8 @@ async def test_open_normalizes_sqlite_connection_failure_before_returning_adapte
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await provisioned.close()
 
@@ -1022,7 +968,7 @@ async def test_open_normalizes_sqlite_connection_failure_before_returning_adapte
             path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
 
     assert captured.value.location == "SQLiteMessageLog.open"
@@ -1038,8 +984,8 @@ async def test_open_validates_existing_store_without_blocking_event_loop(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await initialized.close()
     validation_started = threading.Event()
@@ -1064,17 +1010,19 @@ async def test_open_validates_existing_store_without_blocking_event_loop(
                     path,
                     definitions=_registry(),
                     scope=MessageScope.CONTEXT,
-                    owner_id=ActorStateOwnerId("test-context"),
+                    owner_id=LogOwnerId("test-context"),
                 )
             )
 
         task_group.start_soon(open_existing_store)
-        validation_did_start = await anyio.to_thread.run_sync(
-            validation_started.wait,
-            1.0,
-        )
-        assert validation_did_start
-        release_validation.set()
+        try:
+            validation_did_start = await anyio.to_thread.run_sync(
+                validation_started.wait,
+                1.0,
+            )
+            assert validation_did_start
+        finally:
+            release_validation.set()
 
     assert len(opened) == 1
     await opened[0].close()
@@ -1090,8 +1038,8 @@ async def test_close_normalizes_and_retains_sqlite_failure(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
 
     async def fail_close() -> None:
@@ -1132,8 +1080,8 @@ async def test_commit_normalizes_begin_failure_without_starting_transaction(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await sqlite_connections[log.path.resolve()].execute("PRAGMA busy_timeout = 0")
     lock_connection = sqlite3.connect(path, timeout=30)
@@ -1152,7 +1100,7 @@ async def test_commit_normalizes_begin_failure_without_starting_transaction(
         lock_connection.close()
 
     try:
-        assert captured.value.location == "SQLiteMessageLog.commit_batch"
+        assert captured.value.location == "SQLiteMessageLog.execute"
         assert await log.high_water() == LogPosition(0)
     finally:
         await log.close()
@@ -1168,8 +1116,8 @@ async def test_commit_failure_rolls_back_before_connection_reuse(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
 
     async def fail_commit() -> None:
@@ -1186,7 +1134,7 @@ async def test_commit_failure_rolls_back_before_connection_reuse(
                 messages=(_message("message-commit-failure"),),
             )
 
-    assert captured.value.location == "SQLiteMessageLog.commit_batch"
+    assert captured.value.location == "SQLiteMessageLog.execute"
     assert await log.high_water() == LogPosition(0)
     await log.close()
 
@@ -1201,8 +1149,8 @@ async def test_commit_normalizes_rollback_failure(
         tmp_path / "domain.db",
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
 
     async def fail_rollback() -> None:
@@ -1222,7 +1170,7 @@ async def test_commit_normalizes_rollback_failure(
                 messages=(invalid,),
             )
 
-    assert captured.value.location == "SQLiteMessageLog.commit_batch"
+    assert captured.value.location == "SQLiteMessageLog.execute"
     await sqlite_connections[log.path.resolve()].rollback()
     assert await log.high_water() == LogPosition(0)
     await log.close()
@@ -1241,9 +1189,8 @@ def _canonical_store_contents(path: Path) -> tuple[tuple[tuple[object, ...], ...
             tuple(connection.execute(query))
             for query in (
                 "SELECT * FROM message_log ORDER BY 1, 2",
-                "SELECT * FROM actor_state_root ORDER BY 1, 2",
-                "SELECT * FROM actor_state_partition ORDER BY 1, 2",
-                "SELECT * FROM actor_state_record ORDER BY 1, 2",
+                "SELECT * FROM object ORDER BY 1, 2",
+                "SELECT * FROM object_lookup ORDER BY 1, 2",
             )
         )
 
@@ -1253,8 +1200,8 @@ async def _existing_time_test_store(path: Path) -> None:
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     messages = tuple(
         _message(f"timed-{index}").model_copy(
@@ -1288,7 +1235,7 @@ async def test_named_time_read_pages_ties_clock_rollback_and_high_water(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         first = await log.read_named_before_time(
@@ -1333,7 +1280,7 @@ async def test_existing_no_time_index_read_only_refuses_capability_then_owner_in
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         assert await reader.high_water() == LogPosition(5)
@@ -1358,7 +1305,7 @@ async def test_existing_no_time_index_read_only_refuses_capability_then_owner_in
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     await writer.close()
     with sqlite3.connect(path) as connection:
@@ -1395,7 +1342,7 @@ async def test_invalid_time_structure_is_refused_before_owner_ddl(
             path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
         )
     with sqlite3.connect(path) as connection:
         assert (
@@ -1435,7 +1382,7 @@ async def test_time_index_creation_failure_rolls_back_and_normal_open_retries(
                 path,
                 definitions=_registry(),
                 scope=MessageScope.CONTEXT,
-                owner_id=ActorStateOwnerId("test-context"),
+                owner_id=LogOwnerId("test-context"),
             )
     with sqlite3.connect(path) as connection:
         assert connection.execute(
@@ -1447,7 +1394,7 @@ async def test_time_index_creation_failure_rolls_back_and_normal_open_retries(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         page = await log.read_named_before_time(
@@ -1464,7 +1411,7 @@ async def test_time_index_creation_failure_rolls_back_and_normal_open_retries(
 @pytest.mark.anyio
 async def test_named_time_pages_execute_bounded_indexed_seek_queries(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    sqlite_connections: dict[Path, aiosqlite.Connection],
 ) -> None:
     path = tmp_path / "domain.db"
     await _existing_time_test_store(path)
@@ -1472,50 +1419,38 @@ async def test_named_time_pages_execute_bounded_indexed_seek_queries(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
-    statements: list[tuple[str, tuple[object, ...]]] = []
-    original_execute = aiosqlite.Connection.execute
-
-    async def record_execute(
-        connection: aiosqlite.Connection,
-        sql: str,
-        parameters: tuple[object, ...] = (),
-    ) -> aiosqlite.Cursor:
-        statements.append((sql, parameters))
-        return await original_execute(connection, sql, parameters)
-
+    statements: list[str] = []
+    connection = sqlite_connections[path]
     try:
-        with monkeypatch.context() as patch:
-            patch.setattr(aiosqlite.Connection, "execute", record_execute)
-            first = await log.read_named_before_time(
-                parse_message_name("task.created"),
-                high_water=LogPosition(5),
-                before=None,
-                limit=1,
-            )
-            second = await log.read_named_before_time(
-                parse_message_name("task.created"),
-                high_water=LogPosition(5),
-                before=message_log_contract.MessageTimeKey(
-                    occurred_at=OccurredAt(30.0),
-                    sequence=LogPosition(3),
-                ),
-                limit=1,
-            )
+        await connection.set_trace_callback(statements.append)
+        first = await log.read_named_before_time(
+            parse_message_name("task.created"),
+            high_water=LogPosition(5),
+            before=None,
+            limit=1,
+        )
+        second = await log.read_named_before_time(
+            parse_message_name("task.created"),
+            high_water=LogPosition(5),
+            before=message_log_contract.MessageTimeKey(
+                occurred_at=OccurredAt(30.0),
+                sequence=LogPosition(3),
+            ),
+            limit=1,
+        )
+        await connection.set_trace_callback(None)
         assert tuple(row[0] for row in first) == (LogPosition(5),)
         assert tuple(row[0] for row in second) == (LogPosition(1),)
         assert len(statements) <= 4
         reads = tuple(
-            (sql, parameters)
-            for sql, parameters in statements
-            if sql.startswith("SELECT * FROM message_log")
+            sql for sql in statements if sql.startswith("SELECT * FROM message_log")
         )
         assert len(reads) == 2
         with sqlite3.connect(path) as connection:
             plans = tuple(
-                tuple(connection.execute("EXPLAIN QUERY PLAN " + sql, parameters))
-                for sql, parameters in reads
+                tuple(connection.execute("EXPLAIN QUERY PLAN " + sql)) for sql in reads
             )
         for plan in plans:
             indexed_searches = tuple(
@@ -1526,11 +1461,8 @@ async def test_named_time_pages_execute_bounded_indexed_seek_queries(
                 )
             )
             assert indexed_searches
-        sql, parameters = reads[1]
         with sqlite3.connect(path) as connection:
-            continuation_program = tuple(
-                connection.execute("EXPLAIN " + sql, parameters)
-            )
+            continuation_program = tuple(connection.execute("EXPLAIN " + reads[1]))
         seek_key_widths = tuple(
             row[5]
             for row in continuation_program
@@ -1573,7 +1505,7 @@ async def test_named_time_public_read_refuses_invalid_limit(
         path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
+        owner_id=LogOwnerId("test-context"),
     )
     try:
         with pytest.raises(MessageLogValidationFailed):
@@ -1596,8 +1528,8 @@ async def test_existing_only_open_does_not_recreate_a_store_removed_after_valida
         db_path,
         definitions=_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId("test-context"),
-        initial_plan=_initial_plan(),
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
     )
     await writer.close()
     original = sqlite_module.validate_existing_store
@@ -1614,7 +1546,44 @@ async def test_existing_only_open_does_not_recreate_a_store_removed_after_valida
             db_path,
             definitions=_registry(),
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId("test-context"),
+            owner_id=LogOwnerId("test-context"),
             existing_only=True,
         )
     assert not db_path.exists()
+
+
+@pytest.mark.anyio
+async def test_a_colliding_short_message_identity_is_refused_and_leaves_the_original(
+    tmp_path: Path,
+) -> None:
+    first_command = CommandId("command-short-first")
+    short_id = str(derive_message_id(first_command, 0))
+    log = await SQLiteMessageLog.create_exclusive(
+        tmp_path / "domain.db",
+        definitions=_registry(),
+        scope=MessageScope.CONTEXT,
+        owner_id=LogOwnerId("test-context"),
+        first_rows=_first_rows,
+    )
+    await commit_messages(
+        log,
+        command_id=first_command,
+        command_fingerprint=CommandFingerprint("d" * 64),
+        expected_position=LogPosition(0),
+        messages=(_message(short_id),),
+    )
+
+    with pytest.raises(MessageLogValidationFailed) as captured:
+        await commit_messages(
+            log,
+            command_id=CommandId("command-short-other"),
+            command_fingerprint=CommandFingerprint("e" * 64),
+            expected_position=LogPosition(1),
+            messages=(_message(short_id),),
+        )
+
+    assert captured.value.reason == "message_id_already_committed"
+    assert await log.high_water() == LogPosition(1)
+    stored = await log.get(MessageId(short_id))
+    assert stored is not None
+    await log.close()

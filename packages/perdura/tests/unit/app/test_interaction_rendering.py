@@ -180,14 +180,21 @@ def test_choose_one_projection_preserves_every_option_value(values: list[str]) -
 
 
 @pytest.mark.parametrize("label", [None, "Cancel", "Keep working"])
-def test_a_channel_confirmation_is_answered_yes_or_no(label: str | None) -> None:
+@pytest.mark.parametrize(
+    ("body", "shown"),
+    [("The wall turns blue.", "Paint it?\nThe wall turns blue."), ("", "Paint it?")],
+)
+def test_a_channel_confirmation_states_its_question_and_takes_yes_or_no(
+    label: str | None, body: str, shown: str
+) -> None:
     rendered = render_interaction_request(
         ConfirmationRequest(
             intent=InteractionIntent.CONFIRMATION,
-            title="Confirm action",
-            body="Continue?",
+            title="Paint it?",
+            body=body,
             cancel_label=label,
         )
     )
     assert isinstance(rendered, ApprovalInteraction)
+    assert rendered.body == shown
     assert (rendered.approve_label, rendered.deny_label) == ("Yes", "No")

@@ -6,15 +6,17 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
+from helpers.context_view import view_context
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.inference_phases import SETTLED_PHASES
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, RunId
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -32,10 +34,15 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
-_PARK_RUN = execute_python_turn(
-    "Park so the directory can archive a live workspace.", "await suspend()"
+_WAIT_FOR_ARCHIVE = code_tool_turn(
+    "Wait while the directory archives a live workspace.",
+    "import asyncio\n"
+    "await me.dashboard.send('Ready for archive.')\n"
+    "await asyncio.Event().wait()",
+    background=True,
+    notify="never",
 )
 
 
@@ -83,7 +90,9 @@ async def test_workspace_archive_and_restore_from_the_directory(
 ) -> None:
     store_root = tmp_path / "instance"
     async with scripted_inference(
-        store_root, monkeypatch, ("The local model is ready.", _PARK_RUN)
+        store_root,
+        monkeypatch,
+        ("The local model is ready.", _WAIT_FOR_ARCHIVE, "Waiting for archive."),
     ) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -120,7 +129,7 @@ async def test_workspace_archive_and_restore_from_the_directory(
 
                     started_result = await sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Archive this workspace from the directory and restore it.",
+                            instructions="Archive this workspace from the directory and restore it.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -134,16 +143,19 @@ async def test_workspace_archive_and_restore_from_the_directory(
                     admitted = await wait_for_context_state(
                         state,
                         context_id=str(context_id),
-                        predicate=lambda snapshot: bool(snapshot.runs),
-                        what="the workspace's initial execution evidence",
+                        predicate=lambda snapshot: bool(snapshot.running_code)
+                        and snapshot.active_inference is None
+                        and bool(snapshot.inference_facts)
+                        and snapshot.inference_facts[-1].phase is RunPhase.SUCCEEDED
+                        and any(
+                            getattr(message.content, "text", None)
+                            == "Ready for archive."
+                            for message in snapshot.messages
+                        ),
+                        what="live native code waiting for the workspace archive",
                     )
-                    run_id = admitted.runs[0].invocation.run_id
-                    await wait_for_run_phase(
-                        state,
-                        context_id=str(context_id),
-                        run_id=str(run_id),
-                        phase=RunPhase.WAITING,
-                    )
+                    (claim,) = admitted.running_code
+                    inference_id = admitted.inference_facts[-1].inference_id
 
                     observation = await _observe_browser_archive(
                         token=http_app_token(app),
@@ -163,7 +175,14 @@ async def test_workspace_archive_and_restore_from_the_directory(
                     )
                     assert isinstance(reading, Success), reading
                     assert reading.unwrap().lifecycle == "open"
-                    after_run = state.services.runtime.resident_state(context_id).run(
-                        RunId(run_id)
+                    after = await view_context(state.services.runtime, context_id)
+                    (inference,) = (
+                        fact
+                        for fact in after.inference_facts
+                        if fact.inference_id == inference_id
                     )
-                    assert after_run.phase in SETTLED_RUN_PHASES
+                    assert inference.phase in SETTLED_PHASES
+                    assert not after.running_code
+                    (settlement,) = after.code_run_ends
+                    assert settlement.claim == claim
+                    assert settlement.outcome is CodeRunOutcome.CANCELLED

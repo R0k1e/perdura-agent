@@ -39,8 +39,9 @@ def messages_reply(
     sequence: int,
     text: str | None = None,
     code: str | None = None,
+    tool: str = "code",
 ) -> httpx.Response:
-    """One successful reply: an ``execute_python`` call with `code`, else `text`.
+    """One successful reply: a call of `tool` with `code`, else `text`.
 
     A request that asks for a stream is answered with the Messages event
     stream; any other with one message document.
@@ -50,7 +51,7 @@ def messages_reply(
         block: dict[str, object] = {
             "type": "tool_use",
             "id": f"toolu_{sequence}",
-            "name": "execute_python",
+            "name": tool,
             "input": {"code": code},
         }
         stop_reason = "tool_use"

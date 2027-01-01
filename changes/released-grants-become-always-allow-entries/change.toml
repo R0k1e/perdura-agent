@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "released-grants-become-always-allow-entries"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: one form per fact, by replacement. The start-up pass that turned stored grants into always-allow entries is removed; the upgrade does that conversion once instead, so no permission a person gave is lost."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "4e3b92fe3f595a2d549f149c70e0a18c20354e68" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Upgrading a released Instance gives Settings the always-allow entries a released Host made of the grants of its ready Contexts at its next start, once, and drops from each Context the rules that decide nothing."
+acceptance = ["A v0.1.4 store with a grant of each kind and blocks yields the same entries as a plain v0.1.4 restart of it, and no other.", "Blocks on an MCP server and on a conversation stay.", "The Instance store is published before any Context store."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the two steps run in the transform order"]
+requires_confirmation = ["Adding an entry a released Host would not have made"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Call the permission line's functions from an Instance step and a Context step, publish the Instance store first, and prove it on a new v0.1.4 capture."

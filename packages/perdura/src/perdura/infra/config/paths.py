@@ -23,6 +23,7 @@ PLUGINS_DIRNAME = "plugins"
 _RUNTIME_STATUS_FILENAME = "runtime_status.json"
 _HEALTH_REPORT_FILENAME = "health_report.json"
 _SECRETS_DIRNAME = "secrets"  # pragma: allowlist secret
+KEYRING_INDEX_FILENAME = "keyring_index.json"
 _SECRETS_OPERATIONS_FILENAME = "operations.json"  # pragma: allowlist secret
 _MCP_OAUTH_DIRNAME = "mcp-oauth"
 _MCP_OAUTH_STATE_FILENAME = "state.json"
@@ -59,7 +60,7 @@ def instance_secrets_dir(instance_dir: Path) -> Path:
 
 
 def instance_secrets_operations_path(instance_dir: Path) -> Path:
-    """Return the sole instance secret-operations ledger path."""
+    """Return the retired secret receipts file, which a started Host removes."""
 
     return instance_dir / _SECRETS_DIRNAME / _SECRETS_OPERATIONS_FILENAME
 

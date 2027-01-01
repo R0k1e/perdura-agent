@@ -5,12 +5,12 @@ import shutil
 from pathlib import Path
 
 import pytest
+from helpers.plugin_authoring import write_plugin_zip
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from perdura.infra.plugin.package_archive import (
     build_canonical_plugin_package,
     read_canonical_plugin_package,
-    write_canonical_plugin_package,
 )
 
 
@@ -57,7 +57,7 @@ def test_canonical_package_is_byte_stable_and_round_trips(
 
     first = build_canonical_plugin_package(source)
     second = build_canonical_plugin_package(source)
-    output = write_canonical_plugin_package(first, package_root=tmp_path / "packages")
+    output = write_plugin_zip(first, tmp_path / "packages")
     loaded = read_canonical_plugin_package(output)
 
     assert first.content == second.content == loaded.content

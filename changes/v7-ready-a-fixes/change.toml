@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-ready-a-fixes"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Fix the failures of the first whole-branch gate."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "165e0c2984d9ab7ee9f3574a3c3881d73992d116" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every test that failed in the whole-branch gate passes, through a product fix proven by the failing test or a port of a Step-era test to native objects."
+acceptance = ["Each listed node passes in a targeted run and static checks pass."]
+
+[change.contract.autonomy]
+allowed = ["Change product code, docs and tests needed for this outcome"]
+requires_confirmation = ["Changing a decision listed in decision-constraints"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Group the failures by cause and fix each cause."

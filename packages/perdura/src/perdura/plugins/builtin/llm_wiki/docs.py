@@ -22,9 +22,9 @@ from perdura.primitive.text import CELL_MARK
 
 def get_module_docs() -> ModuleDocs:
     return ModuleDocs(
-        prompt_summary="Markdown memory: read a known document, search by content, or write a new document.",
+        prompt_summary="Markdown memory: read a document, search by content, or write one.",
         info_doc=(
-            "Memory documents have names ending in .md inside their store; rooted links stay inside that store. Organize them by subject. Each directory's index.md lists its documents and subdirectories. An insight is a durable assertion; a diary records what happened. Record exact values and sources rather than retelling Steps. Settings remain settings."
+            "Memory documents have names ending in .md inside their store; rooted links stay inside that store. Each directory's index.md lists its documents and subdirectories; organize them by subject. Settings remain settings."
         ),
     )
 
@@ -195,8 +195,10 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         descriptions={
             "path": (
                 "The document's name inside its store, ending in .md: what "
-                "wiki.read takes, and the path joined onto me.jobdir/memory "
-                "or me.homedir/memory to edit or delete."
+                "wiki.read takes, and the path to edit or delete inside "
+                "me.userdir/memory for scope='personal', else inside "
+                "me.workspace/memory, or me.workspace/.perdura/memory in a "
+                "workspace opened on a folder."
             ),
             "context_id": "The exact Context that owns this memory document.",
             "title": "Concept title.",

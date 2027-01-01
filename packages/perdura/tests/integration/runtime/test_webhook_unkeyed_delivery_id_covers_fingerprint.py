@@ -19,7 +19,7 @@ from perdura.contracts.webhooks import (
     WebhookResult,
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.webhooks import (
     REGISTER_WEBHOOK_ENDPOINT,
     RegisterWebhookEndpoint,
@@ -32,10 +32,7 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import CommandId, MessageId, OccurredAt, RequestId
 from returns.result import Result, Success
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.events"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 class _FixedClockRuntime:
@@ -46,7 +43,7 @@ class _FixedClockRuntime:
         self.commands: list[Command] = []
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self._runtime.state
 
     def command_time(self) -> OccurredAt:

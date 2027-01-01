@@ -48,11 +48,32 @@ it("names the parent a workspace is waiting on and opens the parent", async () =
   try {
     expect(view.text()).toContain("Finance app cannot open because Personal is unavailable.");
     await view.click("Open Personal");
-    expect(useWorkspaceStore.getState().selectedContextTarget).toEqual({ connectionId: "remote", contextId: "personal", runId: null });
+    expect(useWorkspaceStore.getState().selectedContextTarget).toEqual({ connectionId: "remote", contextId: "personal", inferenceId: null });
   } finally { await view.close(); }
 });
 
-const ownerFailures = ["records_invalid", "plugin_failed", "store_failed", "other"] as const;
+it("says that a workspace is still being created and asks for no restart", async () => {
+  const view = await mount(<AvailabilityNotice connectionId="remote" sources={[{ context_id: "finance", title: "Finance app", unavailable_reason: null, unavailable_context_id: "finance", unavailable_cause: "being_created", unavailable_plugins: [] }]} />);
+  try {
+    expect(view.text()).toContain("Finance app is still being created.");
+    expect(view.text()).not.toContain(t("personal.unavailableCause.restart"));
+  } finally { await view.close(); }
+});
+
+const triedAgain = ["store_not_opened", "open_files_exhausted", "memory_exhausted", "disk_full"] as const;
+
+it.each([Locale.EN, Locale.ZH_CN].flatMap(locale => triedAgain.map(failure => [locale, failure] as const)))("states in %s why a workspace is tried again (%s) and asks for no restart", async (locale, kind) => {
+  setLocale(locale);
+  const failure = unavailable({ context_id: "finance", cause: "owner_failed", failure: kind, plugins: [] });
+  const view = await mount(<RetryableFailure connectionId="remote" failure={failure} onRetry={() => undefined} />);
+  try {
+    expect(view.text()).toContain(t(`personal.unavailableCause.ownerFailed.${kind}`, { workspace: "Finance app" }));
+    expect(view.text()).toContain(t("personal.unavailableCause.triedAgain"));
+    expect(view.text()).not.toContain(t("personal.unavailableCause.restart"));
+  } finally { await view.close(); setLocale(Locale.EN); }
+});
+
+const ownerFailures = ["records_invalid", "store_failed", "other"] as const;
 
 it.each([Locale.EN, Locale.ZH_CN].flatMap(locale => ownerFailures.map(failure => [locale, failure] as const)))("states in %s what failed for an owner failure (%s) and the restart that opens it", async (locale, kind) => {
   setLocale(locale);

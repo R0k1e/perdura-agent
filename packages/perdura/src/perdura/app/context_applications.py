@@ -14,25 +14,21 @@ from perdura.abi.plugin.ownership import (
 )
 from perdura.abi.plugin.port import PluginPortBinding
 from perdura.abi.plugin.ui import PluginUiRegistration, plugin_display_name
-from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.contracts.dashboard.contexts import DashboardContextApplicationView
 from perdura.contracts.dashboard.descriptors import DashboardBridgeSpecView
-from perdura.kernel.context.resolution import ResolvedContext, ResolvedPlugin
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.resolution import (
+    BuiltContext,
+    ResolvedContext,
+    ResolvedPlugin,
+)
 from perdura.primitive.identities import (
     ContextId,
     DashboardDescriptorId,
+    InferenceAddress,
     PluginName,
-    RunId,
 )
-
-
-class ContextApplicationRegistry(Protocol):
-    def list_plugin_ui_contributions(self) -> tuple[PluginUiRegistration, ...]: ...
-
-    def plugin_package(
-        self, name: str, plugin_version: str
-    ) -> PluginPackageRegistration | None: ...
 
 
 class PluginPortBindingDirectory(Protocol):
@@ -48,7 +44,7 @@ class ContextApplication:
 
 
 def effective_context_applications(
-    registry: ContextApplicationRegistry,
+    registry: PluginRegistry,
     *,
     context_id: ContextId,
     configuration: ResolvedContext,
@@ -129,7 +125,7 @@ def _owned_by(application: ContextApplication, context_id: ContextId) -> bool:
 
 
 def owned_context_applications(
-    registry: ContextApplicationRegistry,
+    registry: PluginRegistry,
     *,
     context_id: ContextId,
     configuration: ResolvedContext,
@@ -146,17 +142,15 @@ def owned_context_applications(
 
 class _ApplicationRuntimeView(Protocol):
     @property
-    def registry(self) -> ContextApplicationRegistry: ...
+    def registry(self) -> PluginRegistry: ...
 
 
 class ContextApplicationConfigurations(Protocol):
     async def configuration_for_held(
-        self, state: ContextState, run_id: RunId | None = None
-    ) -> ResolvedContext: ...
+        self, state: ContextNow, run_id: InferenceAddress | None = None
+    ) -> BuiltContext: ...
 
-    def runtime_for(
-        self, configuration: ResolvedContext
-    ) -> _ApplicationRuntimeView: ...
+    def runtime_for(self, configuration: BuiltContext) -> _ApplicationRuntimeView: ...
 
 
 class ContextOwnedApplications:
@@ -165,7 +159,7 @@ class ContextOwnedApplications:
     def __init__(self, configurations: ContextApplicationConfigurations) -> None:
         self._configurations = configurations
 
-    async def owned_held(self, state: ContextState) -> tuple[PluginName, ...]:
+    async def owned_held(self, state: ContextNow) -> tuple[PluginName, ...]:
         configuration = await self._configurations.configuration_for_held(state)
         return owned_context_applications(
             self._configurations.runtime_for(configuration).registry,
@@ -175,17 +169,19 @@ class ContextOwnedApplications:
 
 
 def project_context_applications(
-    registry: ContextApplicationRegistry,
+    registry: PluginRegistry,
     *,
     bindings: PluginPortBindingDirectory,
     context_id: ContextId,
     configuration: ResolvedContext,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
     owned_only: bool = False,
+    unavailable_reason: str | None = None,
 ) -> tuple[DashboardContextApplicationView, ...]:
     """Read the same effective binding as execution; register its exact UI grant.
 
     ``owned_only`` keeps the apps the Context owns, as the Apps center lists them.
+    ``unavailable_reason`` is the refusal a port call of these apps meets now.
     """
     views: list[DashboardContextApplicationView] = []
     for application in effective_context_applications(
@@ -200,7 +196,7 @@ def project_context_applications(
             instance_key=key,
             activation_message_id=binding.binding_message_id,
             context_id=context_id,
-            run_id=run_id,
+            inference_id=inference_id,
         )
         bindings.register_plugin_port_binding(grant)
         owner_path = quote(str(context_id), safe="")
@@ -210,7 +206,7 @@ def project_context_applications(
         views.append(
             DashboardContextApplicationView(
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
                 id=application_descriptor_id(context_id, binding.name),
                 title=plugin_display_name(registration.plugin_name),
                 src=(
@@ -228,7 +224,7 @@ def project_context_applications(
                     token=grant.binding_id,
                     own_page=bool(command_app and command_app.page_files),
                 ),
-                unavailable_reason=None,
+                unavailable_reason=unavailable_reason,
             )
         )
     return tuple(views)
@@ -236,7 +232,6 @@ def project_context_applications(
 
 __all__ = [
     "ContextApplication",
-    "ContextApplicationRegistry",
     "ContextOwnedApplications",
     "application_descriptor_id",
     "dashboard_application_link",

@@ -14,7 +14,6 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.webhook import (
     WEBHOOK_DELIVERY_RECEIVED,
     WebhookDeliveryReceived,
-    WebhookEndpointId,
 )
 from perdura.primitive.identities import MessageId, OccurredAt, RuntimeComponentId
 from pydantic import BaseModel, ConfigDict, Field
@@ -58,32 +57,6 @@ class WebhookDeliveryRecord(BaseModel):
         )
 
 
-def bounded_endpoint_deliveries(
-    deliveries: tuple[WebhookDeliveryRecord, ...],
-    endpoint_id: WebhookEndpointId,
-    limit: int,
-) -> tuple[WebhookDeliveryRecord, ...]:
-    matching = tuple(
-        record for record in deliveries if record.delivery.endpoint_id == endpoint_id
-    )
-    overflow = len(matching) - limit
-    if overflow <= 0:
-        return deliveries
-    drop_ids = frozenset(
-        record.received_message_id
-        for record in sorted(
-            matching,
-            key=lambda record: (
-                float(record.received_at),
-                str(record.received_message_id),
-            ),
-        )[:overflow]
-    )
-    return tuple(
-        record for record in deliveries if record.received_message_id not in drop_ids
-    )
-
-
 def webhook_message(
     name: MessageName,
     message_id: MessageId,
@@ -113,6 +86,5 @@ __all__ = [
     "WebhookTargetId",
     "WebhookTargetOutcome",
     "WebhookTargetOutcomeStatus",
-    "bounded_endpoint_deliveries",
     "webhook_message",
 ]

@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,7 +11,6 @@ from unittest.mock import AsyncMock
 import pytest
 from helpers.builtin_plugins import builtin_implementations
 from helpers.config_service import build_test_config_service
-from helpers.context_execution import read_responsible
 from helpers.context_plugin_services import _call, _harness
 from helpers.granted_objects import granted
 from helpers.mcp_sessions import invoke_prepared_mcp
@@ -47,14 +47,13 @@ from perdura.app.plugin_host.context_secrets import (
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
 )
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.run.models import RunInvocation
 from perdura.plugins.builtin.mcp.driver import MCPDriver, MCPSessionResource
 from perdura.plugins.builtin.mcp.runtime_settings import (
     resolve_prepared_mcp_runtime_server,
@@ -62,8 +61,6 @@ from perdura.plugins.builtin.mcp.runtime_settings import (
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    OperationId,
-    RunId,
     SecretName,
 )
 from pydantic import SecretStr
@@ -79,7 +76,9 @@ async def _actual_secret_fixture(root: Path):
         plugin_registry=_materializer.registry,
     )
     service = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     return runtime, backend, service
 
@@ -136,20 +135,6 @@ async def _foreign_boundary(
     state = owner_runtime.states[ContextId("leaf")]
     child = state.record
     lineage = ContextLineage(nodes=(parent, child))
-    configuration = resolve_context(lineage)
-    run_id = RunId("mcp-run")
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=child.context_id,
-            run_id=run_id,
-            operation_id=OperationId("invoke"),
-        ),
-        lineage,
-        configuration=configuration,
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
-    )
 
     def forbidden_values():
         raise AssertionError("Public MCP metadata must not request secret values")
@@ -223,12 +208,13 @@ async def _foreign_boundary(
                 raise PermissionError("Admitted secret value is unavailable")
             return value
 
-        return SecretResolver(read, binding_metadata=binding_metadata)
+        values = await with_secrets(lambda: {name: read(name) for name in stored})
+        return SecretResolver(values.get, binding_metadata=binding_metadata)
 
     context = SimpleNamespace(
         instance_id=InstanceId("isolated-instance"),
         context_id=child.context_id,
-        run_id=run_id,
+        run_id=None,
         require_permissions=authorize,
         resolve_runtime_config=AsyncMock(return_value=service),
         resolve_package_mcp_servers=AsyncMock(return_value=()),
@@ -285,6 +271,15 @@ async def _foreign_boundary(
     )
     opened = AsyncMock()
     monkeypatch.setattr(MCPSessionResource, "open", opened)
+    if deny_secret:
+        with pytest.raises(PermissionError):
+            await invoke_prepared_mcp(
+                operations["mcp.connect"], {"connect_id": "own-server"}, context
+            )
+        assert decisions[-1].denied
+        assert value_reads == []
+        opened.assert_not_awaited()
+        return
     connected = await invoke_prepared_mcp(
         operations["mcp.connect"], {"connect_id": "own-server"}, context
     )
@@ -305,7 +300,7 @@ async def _foreign_boundary(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("deny_secret", [False, True])
-async def test_parent_secret_materializes_for_own_server_despite_stored_none(
+async def test_parent_secret_materializes_for_own_server_unless_a_rule_forbids_it(
     tmp_path, monkeypatch, deny_secret
 ):
     await _foreign_boundary(tmp_path, monkeypatch, deny_secret)
@@ -321,7 +316,7 @@ def _current_context_resolver(runtime, backend):
         )
     )
     return ConfiguredContextSecretResolvers(
-        configuration, backend, SameRunSecretWrites(runtime.resident_state, backend)
+        configuration, backend, SameRunSecretWrites(runtime.now_at_once, backend)
     )(context_id=ContextId("leaf"), run_id=None)
 
 
@@ -406,15 +401,24 @@ async def _actual_lifetime(root: Path):
     assert (
         resolver.binding_metadata("api").binding_identity == original.binding_identity
     )
-    materialized = resolve_prepared_mcp_runtime_server(
-        server,
-        (),
-        endpoint=prepared,
-        secret_resolver=_current_context_resolver(runtime, backend),
+    materialized = await with_secrets(
+        partial(
+            resolve_prepared_mcp_runtime_server,
+            server,
+            (),
+            endpoint=prepared,
+            secret_resolver=_current_context_resolver(runtime, backend),
+        )
     )
     assert "rotated-lifetime-value" in materialized.credentials
-    frozen_materialized = resolve_prepared_mcp_runtime_server(
-        server, (), endpoint=prepared, secret_resolver=resolver
+    frozen_materialized = await with_secrets(
+        partial(
+            resolve_prepared_mcp_runtime_server,
+            server,
+            (),
+            endpoint=prepared,
+            secret_resolver=resolver,
+        )
     )
     assert "rotated-lifetime-value" in frozen_materialized.credentials
 

@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "providers-share-one-request-layer"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (plan sections 8.y, 8.z and 8.w): one shared model provider layer with a thin adapter for each endpoint."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized sharing one internal request layer between the three built-in model providers, with no behaviour change, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The LiteLLM, Codex subscription and Claude Code providers read the rules they have in common from one shared layer, and each keeps only what its endpoint requires."
+acceptance = ["Provider product source lines decrease.", "A rule is shared only where the providers already behave the same."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every request, completion and failure a provider produces stays the same."
+acceptance = ["Request bytes and headers, usage and cost, error classes and retry hints equal those at the approved base for scripted endpoint exchanges.", "The existing provider tests pass."]
+
+[change.contract.autonomy]
+allowed = ["Choose internal structure and helper names", "Keep provider code separate where sharing would add code or change behaviour", "Adjust tests that reach a removed internal function"]
+requires_confirmation = ["A change to the third-party Plugin interface", "A change to a request, usage number, error class or retry rule"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move the rules the providers have in common into one shared module and remove the copies."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Compare scripted endpoint exchanges between the approved base and the changed providers, and run the provider tests."

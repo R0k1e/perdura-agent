@@ -3,7 +3,6 @@
 from dataclasses import dataclass, replace
 
 import pytest
-from helpers.long_context_history import long_context
 from perdura.abi.plugin.endpoint import im_session_endpoint_id
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
@@ -13,18 +12,18 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
-    RunGatewaySessionAdmission,
+    GatewaySessionAdmission,
 )
-from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.execution.directives import RunActivation
-from perdura.primitive.identities import ContextId, InstanceId, RunId
+from perdura.primitive.identities import ContextId, RunId
+
+_CONTEXT = ContextId("research")
+_RUN = RunId("inference")
 
 
 @dataclass
 class ScopedSessions:
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None
     profile: GatewayProfile
     session: GatewaySession
 
@@ -51,20 +50,6 @@ class ScopedSessions:
 
 
 def fixture():
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    run = state.runs[-1]
-    activation = RunActivation(
-        file_policy=CurrentFilePolicy(
-            instance_id=InstanceId("run-gateway-session-admission"),
-            context_id=state.record.context_id,
-            goal_epoch=state.record.permission_goal_epoch,
-            lineage=ContextLineage(nodes=(state.record,)),
-        ),
-        goal_signature=state.record.goal_signature,
-        run=run,
-        attempt=run.attempt,
-        settings=run.configuration.settings,
-    )
     owner = IMProfileOwner.context(ContextId("actual-ancestor-owner"))
     profile = GatewayProfile(
         profile_id=gateway_profile_id(owner, "telegram", "main"),
@@ -78,17 +63,15 @@ def fixture():
         platform="telegram",
         connection_name="main",
     )
-    return activation, ScopedSessions(
-        run.invocation.context_id, run.invocation.run_id, profile, session
-    )
+    return ScopedSessions(_CONTEXT, _RUN, profile, session)
 
 
 def test_attachment_preserves_actual_profile_owner_and_current_context():
-    activation, sessions = fixture()
-    descriptor = RunGatewaySessionAdmission(activation, sessions).session_descriptor(
+    sessions = fixture()
+    descriptor = GatewaySessionAdmission(_CONTEXT, _RUN, sessions).session_descriptor(
         platform="telegram", name="main", chat_id="room"
     )
-    assert descriptor.owner_context_id == activation.run.invocation.context_id
+    assert descriptor.owner_context_id == _CONTEXT
     assert descriptor.profile_owner == sessions.profile.owner
     assert descriptor.profile_id == sessions.profile.profile_id
     assert descriptor.session == "room"
@@ -96,19 +79,23 @@ def test_attachment_preserves_actual_profile_owner_and_current_context():
 
 @pytest.mark.parametrize("identity", ["context", "run"])
 def test_attachment_refuses_foreign_scoped_projection(identity):
-    activation, sessions = fixture()
+    sessions = fixture()
     foreign = (
         replace(sessions, context_id=ContextId("foreign"))
         if identity == "context"
         else replace(sessions, run_id=RunId("foreign"))
     )
     with pytest.raises(PermissionError):
-        RunGatewaySessionAdmission(activation, foreign)
+        GatewaySessionAdmission(
+            _CONTEXT,
+            _RUN,
+            foreign,
+        )
 
 
 @pytest.mark.parametrize("invalid", ["owner", "retired", "session", "profile"])
 def test_attachment_refuses_unadmitted_or_inconsistent_profile_session(invalid):
-    activation, sessions = fixture()
+    sessions = fixture()
     if invalid == "owner":
         sessions.profile = sessions.profile.model_copy(
             update={"owner": IMProfileOwner.context(ContextId("forged-owner"))}
@@ -132,6 +119,22 @@ def test_attachment_refuses_unadmitted_or_inconsistent_profile_session(invalid):
             }
         )
     with pytest.raises(PermissionError):
-        RunGatewaySessionAdmission(activation, sessions).session_descriptor(
-            platform="telegram", name="main", chat_id="room"
+        GatewaySessionAdmission(
+            _CONTEXT,
+            _RUN,
+            sessions,
+        ).session_descriptor(platform="telegram", name="main", chat_id="room")
+
+
+def test_code_attaches_from_the_sessions_of_its_context():
+    sessions = fixture()
+    context = replace(sessions, run_id=None)
+    descriptor = GatewaySessionAdmission(
+        context_id=context.context_id, run_id=None, sessions=context
+    ).session_descriptor(platform="telegram", name="main", chat_id="room")
+    assert descriptor.owner_context_id == _CONTEXT
+    assert descriptor.profile_id == sessions.profile.profile_id
+    with pytest.raises(PermissionError):
+        GatewaySessionAdmission(
+            context_id=context.context_id, run_id=None, sessions=sessions
         )

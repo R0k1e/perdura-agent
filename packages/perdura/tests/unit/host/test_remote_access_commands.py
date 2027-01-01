@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import stat
 import subprocess
 from collections.abc import Awaitable, Callable
@@ -13,7 +14,10 @@ from perdura.infra.transport.remote_access import access
 from perdura.infra.transport.remote_access.access import (
     ensure_remote_access_daemon,
 )
-from perdura.infra.transport.remote_access.command import run_tailscale_command
+from perdura.infra.transport.remote_access.command import (
+    run_limited_command,
+    run_tailscale_command,
+)
 from perdura.infra.transport.remote_access.login import (
     TailscaleAuthenticationObservation,
     TailscaleAuthenticationState,
@@ -78,8 +82,8 @@ async def test_tailscale_command_timeout_preserves_partial_output(
 ) -> None:
     open_process = anyio.open_process
 
-    async def open_ready(argv: list[str], *, stdout: int, stderr: int) -> Process:
-        process = await open_process(argv, stdout=stdout, stderr=stderr)
+    async def open_ready(argv: list[str], **streams: int) -> Process:
+        process = await open_process(argv, **streams)
         assert process.stdout is not None
         assert await process.stdout.receive() == b"ready"
         return process
@@ -97,6 +101,72 @@ async def test_tailscale_command_timeout_preserves_partial_output(
     assert returncode == 124
     assert "https://login.tailscale.com/a/serve" in stderr
     assert "timed out after 0.01s" in stderr
+
+
+@pytest.mark.parametrize("belongs_to_root", [False, True])
+async def test_a_command_that_ignores_the_request_to_stop_does_not_hold_the_caller(
+    monkeypatch: pytest.MonkeyPatch, belongs_to_root: bool
+) -> None:
+    open_process = anyio.open_process
+    opened: list[Process] = []
+
+    def refuse() -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    async def open_deaf(argv: list[str], **streams: int) -> Process:
+        process = await open_process(argv, **streams)
+        opened.append(process)
+        assert process.stdout is not None
+        assert await process.stdout.receive() == b"ready"
+        if belongs_to_root:
+            monkeypatch.setattr(process, "terminate", refuse)
+            monkeypatch.setattr(process, "kill", refuse)
+        return process
+
+    monkeypatch.setattr(anyio, "open_process", open_deaf)
+    returncode, _stdout, stderr = await run_limited_command(
+        ("sh", "-c", "trap '' TERM; printf ready; exec sleep 600"),
+        timeout_seconds=0.01,
+        name="brew services restart tailscale",
+    )
+
+    [process] = opened
+    assert returncode == 124
+    assert "brew services restart tailscale timed out" in stderr
+    if belongs_to_root:
+        assert f"still running, pid {process.pid}" in stderr
+        assert process.returncode is None
+        os.kill(process.pid, signal.SIGKILL)
+        await process.wait()
+    else:
+        assert "still running" not in stderr
+        assert process.returncode == -signal.SIGKILL
+
+
+async def test_a_command_that_asks_for_a_password_gets_time_to_type_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limits: list[float] = []
+
+    async def refuse(
+        argv: tuple[str, ...], *, timeout_seconds: float, name: str
+    ) -> tuple[int, str, str]:
+        limits.append(timeout_seconds)
+        return (1, "", f"{name}: refused; argv={argv!r}")
+
+    monkeypatch.setattr(access, "run_limited_command", refuse)
+    for no_sudo in (True, False):
+        with pytest.raises(ValueError, match="failed to start remote access daemon"):
+            await ensure_remote_access_daemon(
+                no_sudo=no_sudo,
+                command_probe=_installed,
+                systemd_probe=lambda: True,
+                gui_application_probe=lambda: False,
+                status_reader=_reader(_UNREACHABLE),
+            )
+
+    without_password, with_password = limits
+    assert with_password > without_password
 
 
 async def test_an_answering_daemon_is_left_alone() -> None:

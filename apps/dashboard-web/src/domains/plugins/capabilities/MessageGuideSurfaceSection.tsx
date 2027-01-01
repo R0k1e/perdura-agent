@@ -110,7 +110,14 @@ export function MessageGuideSurfaceSection({ detail }: PluginSurfaceSectionProps
           name={<code>{guide.target}</code>}
           value={
             <>
-              <span>{t("plugins.detail.messageGuideTrigger", { target: guide.target })}</span>
+              <span>
+                {t(
+                  guide.runs
+                    ? "plugins.detail.messageGuideTrigger"
+                    : "plugins.detail.messageGuideNeverRuns",
+                  { target: guide.target },
+                )}
+              </span>
               <span>{guide.injection_rule}</span>
               <Text role="supporting" className="plugin-capability-note">
                 {t("plugins.detail.messageGuideContributor", {

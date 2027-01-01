@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from enum import StrEnum, unique
 
-from perdura.abi.execution.file_io import FileIOAction
 from perdura.abi.execution.syscall import (
     OperationAuthorization,
     OperationAuthorizationState,
@@ -19,54 +18,35 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
-    ApprovalResponse,
     ApprovalTermination,
+    PermissionRequest,
 )
-from perdura.kernel.communication.models import InteractionResponseContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.state import ContextState
+from perdura.abi.plugin.permission import PermissionRequirement
+from perdura.kernel.communication.card_queries import approval_answer
+from perdura.kernel.inbox.claims import calling_code
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.run.authorization import authorization_wait_resumable
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_AUTHORIZATION,
+    RECORD_OPERATION,
+    RecordOperation,
     RecordSyscallAuthorization,
 )
 from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
-# These actions return or consume a descriptor that exists only in the caller
-# process. The bytes of a Python write are a later action. Running open after
-# that process is gone creates or truncates a file nobody finishes.
-_CALLER_BOUND_FILE_ACTIONS = frozenset(
-    {
-        FileIOAction.OPEN,
-        FileIOAction.PREPARE,
-        FileIOAction.SNAPSHOT,
-        FileIOAction.READ,
-        FileIOAction.WRITE,
-        FileIOAction.SEEK,
-        FileIOAction.TRUNCATE,
-        FileIOAction.CLOSE,
-    }
-)
 
-
-def caller_bound_handle_operation(operation: OperationRecord) -> bool:
-    """Whether this recorded call is one slice of a live file-handle session."""
-
-    if operation.request.name != "file.python_io":
-        return False
-    arguments = operation.request.arguments
-    if not isinstance(arguments, dict):
-        return False
-    action = arguments.get("action")
-    if not isinstance(action, str):
-        return False
-    try:
-        return FileIOAction(action) in _CALLER_BOUND_FILE_ACTIONS
-    except ValueError:
-        return False
+def requested_requirements(
+    permissions: tuple[PermissionRequest, ...],
+) -> tuple[PermissionRequirement, ...]:
+    return tuple(
+        dict.fromkeys(
+            requirement
+            for permission in permissions
+            for requirement in permission.requirements
+        )
+    )
 
 
 def authorization_note_target(
@@ -103,12 +83,16 @@ def authorization_note_command(
     command_id = derive_syscall_command_id(operation_id, stage)
     return Command(
         command_id=command_id,
-        name=RECORD_SYSCALL_AUTHORIZATION,
-        data=RecordSyscallAuthorization(
+        name=RECORD_OPERATION,
+        data=RecordOperation(
             operation_id=operation_id,
-            authorization=authorization,
-            message_id=derive_message_id(command_id, 0),
             occurred_at=occurred_at,
+            authorization=RecordSyscallAuthorization(
+                operation_id=operation_id,
+                authorization=authorization,
+                message_id=derive_message_id(command_id, 0),
+                occurred_at=occurred_at,
+            ),
         ),
     )
 
@@ -120,6 +104,7 @@ async def note_authorization(
     state: OperationAuthorizationState,
     request_message_ids: tuple[MessageId, ...],
     goal_epoch: int,
+    needs_its_code: bool = False,
     occurred_at: OccurredAt,
 ) -> None:
     """Record the wait or the grant while the effect has not started.
@@ -134,6 +119,7 @@ async def note_authorization(
         state=state,
         request_message_ids=request_message_ids,
         goal_epoch=goal_epoch,
+        needs_its_code=needs_its_code,
     )
     if operation.authorization == authorization:
         return
@@ -156,7 +142,7 @@ class AuthorizationVerdict(StrEnum):
 
 
 def approval_verdict(
-    state: ContextState, operation: OperationRecord
+    rows: RowReader, operation: OperationRecord
 ) -> AuthorizationVerdict:
     """The recorded operator decision, with cancellation distinct from denial."""
 
@@ -167,14 +153,8 @@ def approval_verdict(
         return AuthorizationVerdict.GRANTED
     pending = False
     for message_id in authorization.request_message_ids:
-        response = interaction_response_for(state.communication, message_id)
-        if response is None or not isinstance(
-            response.content, InteractionResponseContent
-        ):
-            pending = True
-            continue
-        body = response.content.response
-        if not isinstance(body, ApprovalResponse):
+        body = approval_answer(rows, message_id)
+        if body is None:
             pending = True
             continue
         if body.decision is ApprovalDecision.DENY:
@@ -188,8 +168,19 @@ def approval_verdict(
     return AuthorizationVerdict.PENDING if pending else AuthorizationVerdict.GRANTED
 
 
-def resume_allowed(state: ContextState, operation: OperationRecord) -> bool:
-    return authorization_wait_resumable(state, operation)
+def resume_allowed(rows: RowReader, operation: NativeOperationRecord) -> bool:
+    """Whether a wait's Context, claim and goal can still continue it.
+
+    The code that made the call may have ended. Lost Python is not resumed;
+    the Operation itself is the durable caller. A paused, cancelled, closed or
+    replaced goal is not.
+    """
+
+    return (
+        operation.authorization is not None
+        and operation.phase is OperationPhase.REQUEST_COMMITTED
+        and calling_code(rows, operation) is not None
+    )
 
 
 __all__ = [

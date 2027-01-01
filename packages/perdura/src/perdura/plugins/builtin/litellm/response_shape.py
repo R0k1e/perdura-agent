@@ -17,16 +17,18 @@ from perdura.abi.plugin.native_calls import (
 from perdura.abi.plugin.provider import (
     ModelAdditionalCall,
     ProviderError,
-    ProviderErrorCategory,
     ProviderErrorCode,
 )
 from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
 from perdura.abi.plugin.upstream_error import (
     UPSTREAM_ERROR_KEY,
     error_body,
+    masked_text,
     upstream_error_text,
 )
+from perdura.plugins.builtin.litellm.endpoint import RequestLeavesConfiguration
 from perdura.plugins.provider_http import retry_after_seconds
+from perdura.plugins.provider_inference import PROVIDER_ERROR_CATEGORY
 
 _SNAPSHOT_CHAR_LIMIT = 8000
 _INSTANT_INFERENCE_QUOTA_MARKER = "insufficient quota available for instant inference"
@@ -266,28 +268,23 @@ def provider_error_from_exception(
     error_name = type(error).__name__
     normalized_name = error_name.casefold()
     unanswered: httpx.ConnectError | None = None
-    if _is_instant_inference_quota_error(error):
-        category = ProviderErrorCategory.CAPACITY
+    if isinstance(error, RequestLeavesConfiguration):
+        code = ProviderErrorCode.INVALID_CONFIGURATION
+    elif _is_instant_inference_quota_error(error):
         code = ProviderErrorCode.UNAVAILABLE
     elif isinstance(error, LiteLLMInvalidResponse):
-        category = ProviderErrorCategory.RESPONSE
         code = ProviderErrorCode.INVALID_RESPONSE
     elif isinstance(error, TimeoutError) or "timeout" in normalized_name:
-        category = ProviderErrorCategory.TRANSPORT
         code = ProviderErrorCode.TIMEOUT
     elif (unanswered := _connection_never_opened(error)) is not None:
-        category = ProviderErrorCategory.TRANSPORT
         code = ProviderErrorCode.TRANSPORT_FAILED
     elif "authentication" in normalized_name or "permission" in normalized_name:
-        category = ProviderErrorCategory.AUTHENTICATION
         code = ProviderErrorCode.AUTHENTICATION_FAILED
     elif "ratelimit" in normalized_name or "rate_limit" in normalized_name:
-        category = ProviderErrorCategory.CAPACITY
         code = ProviderErrorCode.RATE_LIMITED
     elif "contextwindowexceeded" in normalized_name or _is_context_overflow_error(
         error
     ):
-        category = ProviderErrorCategory.RESPONSE
         code = ProviderErrorCode.CONTEXT_OVERFLOW
     elif (
         "badrequest" in normalized_name
@@ -296,13 +293,10 @@ def provider_error_from_exception(
         or "contentpolicyviolation" in normalized_name
         or _is_client_error_rejection(error)
     ):
-        category = ProviderErrorCategory.CONFIGURATION
         code = ProviderErrorCode.INVALID_CONFIGURATION
     elif _answered_server_error(error):
-        category = ProviderErrorCategory.CAPACITY
         code = ProviderErrorCode.UNAVAILABLE
     else:
-        category = ProviderErrorCategory.TRANSPORT
         code = ProviderErrorCode.TRANSPORT_FAILED
 
     context: dict[str, JsonValue] = {
@@ -327,7 +321,7 @@ def provider_error_from_exception(
         # error instead of an HTTP status.
         root = _root_cause(unanswered)
         context["cause_type"] = type(root).__name__
-        context["details"] = str(root) or type(root).__name__
+        context["details"] = masked_text(str(root), credentials) or type(root).__name__
     elif isinstance(status_code, int) and not isinstance(status_code, bool):
         # Only an answer the upstream sent is its own words; a timeout or a
         # transport failure has none.
@@ -340,11 +334,13 @@ def provider_error_from_exception(
             status=status_code,
         ).as_details()
     return ProviderError(
-        category=category,
+        category=PROVIDER_ERROR_CATEGORY[code],
         code=code,
-        summary=str(error) or error_name,
+        summary=masked_text(str(error), credentials) or error_name,
         location=location,
         context=context,
+        provider_called=not isinstance(error, RequestLeavesConfiguration)
+        or error.provider_called,
     )
 
 

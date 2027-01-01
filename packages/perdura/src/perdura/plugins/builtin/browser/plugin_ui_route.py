@@ -15,8 +15,8 @@ from perdura.abi.plugin.ui import (
     parse_plugin_ui_url,
     plugin_ui_url,
 )
+from perdura.plugins.builtin.browser.playwright_api import PlaywrightError as Error
 from perdura.primitive.identities import ContextId, PluginName, PluginVersion, RunId
-from playwright.async_api import Error
 
 if TYPE_CHECKING:
     from playwright.async_api import Page, Route
@@ -26,7 +26,7 @@ PLUGIN_UI_ROUTE_PATTERN = f"http://{PLUGIN_UI_HOST}/**"
 
 class PluginUiSession(Protocol):
     context_id: str
-    authorization_execution_id: str
+    authorization_run_id: RunId | None
 
     @property
     def closed(self) -> bool: ...
@@ -70,7 +70,7 @@ def plugin_ui_route(
                 or "//" in path
             ):
                 raise PluginUiUnavailable("Invalid Plugin UI request")
-            run_id = RunId(session.authorization_execution_id)
+            run_id = session.authorization_run_id
             context_id = ContextId(session.context_id)
             navigation = None
             if entry:
@@ -118,7 +118,7 @@ def plugin_ui_route(
                 if (
                     session.closed
                     or page.is_closed()
-                    or run_id != session.authorization_execution_id
+                    or run_id != session.authorization_run_id
                 ):
                     return False
                 if navigation is not None:

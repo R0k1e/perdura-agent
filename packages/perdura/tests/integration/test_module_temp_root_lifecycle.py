@@ -34,6 +34,3 @@ def test_module_temp_root_is_removed_after_module_teardown(
     assert module_root_probe.joinpath("marker.txt").read_text(encoding="utf-8") == (
         "module scratch"
     )
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

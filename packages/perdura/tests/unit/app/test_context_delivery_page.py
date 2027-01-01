@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
+from helpers.conversation_rows import channel_rows
+from helpers.held_contexts import HeldContext
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -10,11 +14,19 @@ from perdura.abi.plugin.endpoint import (
     im_session_endpoint_id,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_delivery_page import DeliverySource, delivery_page
+from perdura.app.context_delivery_page import (
+    DeliverySource,
+    delivery_excerpts,
+    delivery_page,
+)
 from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
-from perdura.kernel.communication.attention_queries import (
+from perdura.kernel.communication.channel_records import (
+    ChannelReadCursor,
+    EndpointProjection,
+)
+from perdura.kernel.communication.deliveries import (
     DELIVERY_ENTRY_BOUND,
-    delivered_messages_for_reader,
+    delivered_messages,
 )
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
@@ -24,14 +36,8 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    ChannelReadCursor,
-    CommunicationState,
-    EndpointProjection,
-)
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import MESSAGE
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -95,7 +101,7 @@ def _state(
     *,
     read_through: int | None = None,
     person_at: tuple[int, ...] = (),
-) -> ContextState:
+) -> HeldContext:
     """A Context whose Agent posts at `times`; the person posts at the indexes `person_at`."""
 
     identity = ContextId(context_id)
@@ -104,71 +110,72 @@ def _state(
         _message(identity, index, at, from_person=index in person_at)
         for index, at in enumerate(times)
     )
-    cursors = (
-        ()
-        if read_through is None
-        else (
-            ChannelReadCursor(
-                channel_id=channel,
-                reader_endpoint_id=_READER,
-                through_message_id=messages[read_through].message_id,
-                through_index=read_through,
-            ),
-        )
-    )
-    return ContextState(
-        record=ContextRecord(
+    held = HeldContext(
+        ContextRecord(
             context_id=identity,
             parent_context_id=ContextId("personal"),
             layer=AgentRole.WORKSPACE,
             title=context_id,
-            goal="Deliver",
+            instructions="Deliver",
             opened_message_id=MessageId(f"{context_id}-opened"),
-        ),
-        communication=CommunicationState(
-            endpoints=_endpoints(identity),
-            memberships=(
-                ChannelMembership(channel_id=channel, endpoint_id=_READER),
-                ChannelMembership(
-                    channel_id=channel, endpoint_id=context_endpoint_id(identity)
-                ),
-            ),
-            messages=messages,
-            channel_read_cursors=cursors,
-        ),
-    )
-
-
-def _sources(*states: ContextState) -> tuple[DeliverySource, ...]:
-    return tuple(
-        DeliverySource(
-            state=state,
-            deliveries=delivered_messages_for_reader(
-                state.communication,
-                frozenset({_READER}),
-                owner=state.record.context_id,
-            ),
         )
-        for state in states
+    )
+    held.write(
+        lambda tx: tx.put(
+            *_endpoints(identity),
+            *channel_rows(channel, _READER, context_endpoint_id(identity)),
+            *messages,
+        )
+    )
+    if read_through is not None:
+        read = messages[read_through].message_id
+        cursor = ChannelReadCursor(
+            channel_id=channel,
+            reader_endpoint_id=_READER,
+            through_message_id=read,
+            through_index=held.ask(lambda rows: rows.number(MESSAGE, str(read))) or 0,
+        )
+        held.write(lambda tx: tx.put(cursor))
+    return held
+
+
+type _Sources = tuple[tuple[DeliverySource, HeldContext], ...]
+
+
+def _sources(*states: HeldContext) -> _Sources:
+    return tuple(
+        (DeliverySource(held.context_id, held.ask(delivered_messages)), held)
+        for held in states
     )
 
 
 def _page(
-    sources: tuple[DeliverySource, ...],
+    sources: _Sources,
     *,
     since: float | None = None,
     until: float | None = None,
     limit: int = 50,
     cursor: str | None = None,
+    unreadable: bool = False,
 ) -> DashboardDeliveryPage:
-    return delivery_page(
-        sources,
-        unreadable=0,
-        observed_at=OccurredAt(1000),
+    page = delivery_page(
+        tuple(source for source, _ in sources),
         since=since,
         until=until,
         limit=limit,
         cursor=cursor,
+    )
+    rows = {source.context_id: held for source, held in sources}
+    return page.view(
+        {
+            (owner, entry.message_id): text
+            for _, owner, entry in page.entries
+            for text in rows[owner]
+            .ask(partial(delivery_excerpts, identities=(entry.message_id,)))
+            .values()
+        },
+        unreadable=unreadable,
+        observed_at=OccurredAt(1000),
     )
 
 
@@ -180,9 +187,7 @@ def test_the_persons_own_posts_are_not_deliveries_and_the_cursor_decides_unread(
     None
 ):
     state = _state("work", (1, 2, 3, 4), read_through=1, person_at=(2,))
-    delivered = delivered_messages_for_reader(
-        state.communication, frozenset({_READER}), owner=state.record.context_id
-    )
+    delivered = state.ask(delivered_messages)
     assert [str(entry.message_id) for entry in delivered.unread] == ["work-3"]
     assert [str(entry.message_id) for entry in delivered.read] == ["work-0", "work-1"]
     assert not delivered.truncated
@@ -197,22 +202,8 @@ def test_another_agents_message_in_the_conversation_is_not_a_delivery() -> None:
             "channel_id": ChannelId("work-channel"),
         }
     )
-    state = state.model_copy(
-        update={
-            "communication": state.communication.model_copy(
-                update={
-                    "messages": (foreign, *state.communication.messages),
-                    "endpoints": (
-                        *state.communication.endpoints,
-                        *_endpoints(other)[:1],
-                    ),
-                }
-            )
-        }
-    )
-    delivered = delivered_messages_for_reader(
-        state.communication, frozenset({_READER}), owner=state.record.context_id
-    )
+    state.write(lambda tx: tx.put(*_endpoints(other)[:1], foreign))
+    delivered = state.ask(delivered_messages)
     assert [str(entry.message_id) for entry in delivered.unread] == ["work-0", "work-1"]
 
 
@@ -273,19 +264,13 @@ def test_a_context_with_more_than_the_bound_states_the_answer_is_not_complete() 
         "many", tuple(float(index) for index in range(DELIVERY_ENTRY_BOUND + 5))
     )
     sources = _sources(many)
-    assert sources[0].deliveries.truncated
-    assert len(sources[0].deliveries.unread) == DELIVERY_ENTRY_BOUND
+    assert sources[0][0].deliveries.truncated
+    assert len(sources[0][0].deliveries.unread) == DELIVERY_ENTRY_BOUND
     assert _page(sources).incomplete
     # A period that starts after the oldest examined message loses nothing.
     assert not _page(sources, since=float(DELIVERY_ENTRY_BOUND)).incomplete
-    assert delivery_page(
-        sources,
-        unreadable=1,
-        observed_at=OccurredAt(1),
-        since=float(DELIVERY_ENTRY_BOUND),
-        until=None,
-        limit=1,
-        cursor=None,
+    assert _page(
+        sources, since=float(DELIVERY_ENTRY_BOUND), limit=1, unreadable=True
     ).incomplete
 
 

@@ -13,7 +13,7 @@ import re
 
 import pytest
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneHandleObservation,
     AgentDataPlaneHandleOperation,
 )
@@ -69,6 +69,19 @@ def _stated(observation: AgentDataPlaneHandleObservation) -> dict[str, str]:
     return {match["key"]: match["value"] for match in _PAIR.finditer(comment)}
 
 
+def test_elapsed_seconds_alone_do_not_change_a_running_row() -> None:
+    handle = _row(
+        {"operation_id": "op-7"},
+        operation=AgentDataPlaneHandleOperation(elapsed_seconds=2, read=False),
+    )
+    later = handle.model_copy(
+        update={
+            "operation": AgentDataPlaneHandleOperation(elapsed_seconds=40, read=False)
+        }
+    )
+    assert render_handles_section((handle,)) == render_handles_section((later,))
+
+
 def test_a_handle_keeps_its_state_fields_when_the_result_is_read() -> None:
     running = _stated(
         _row(
@@ -91,12 +104,23 @@ def test_a_handle_keeps_its_state_fields_when_the_result_is_read() -> None:
             ),
         )
     )
+    unread = _stated(
+        _row(
+            {"operation_id": "op-7"},
+            details=_PROJECTION,
+            operation=AgentDataPlaneHandleOperation(
+                outcome=OperationOutcome.SUCCEEDED,
+                elapsed_seconds=3,
+                deadline_seconds=30,
+                read=False,
+            ),
+        )
+    )
     assert running.keys() == settled.keys()
-    assert running["elapsed"] == "2s"
-    assert settled["elapsed"] == "3s"
-    assert running["read"] == "false"
-    assert settled["read"] == "true"
+    assert running["status"] == "running"
     assert settled["status"] == OperationOutcome.SUCCEEDED.value
+    assert unread["result"] == "unread"
+    assert "elapsed" not in settled and "read" not in settled
     assert settled["query"] == running["query"]
 
 
@@ -117,5 +141,5 @@ def test_a_finished_work_item_keeps_its_callable_name_and_phase(phase: str) -> N
         {}, handle_type="WorkItemHandle", details={"phase": phase, **detail}
     )
     assert _stated(active)["goal"] == '"Ship the result"'
-    assert _stated(finished) == {"phase": phase, "reference": "present"}
+    assert _stated(finished) == {"phase": phase}
     assert finished.state.details["done_when"] == ["Acceptance passed"]

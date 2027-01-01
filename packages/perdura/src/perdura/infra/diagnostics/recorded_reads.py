@@ -1,13 +1,12 @@
 """Recorded diagnostic reads without execution residency or capability probes."""
 
 import sqlite3
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 from anyio import to_thread
-from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.observability import (
     AttentionGroupView,
     RuntimeStatsView,
@@ -24,42 +23,48 @@ from perdura.app.config.derive import (
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
     ready_context_entry,
-    require_context_store_owner,
+    require_context_metadata_owner,
 )
-from perdura.app.recorded_prompt_reader import recorded_prompt_snapshot
 from perdura.infra.diagnostics.attention import build_attention_view
 from perdura.infra.diagnostics.inference_usage import build_usage_view
 from perdura.infra.diagnostics.message_log_access import (
     SqliteDiagnosticsMessageLogReader,
 )
+from perdura.infra.diagnostics.observability_query import (
+    diagnostic_records_for_executions,
+)
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import context_store_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.trace_store import KernelTraceStore
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.context.change_coverage import (
-    ContextChangeCoverage,
-    ContextChangeCursor,
-    ContextReadSnapshot,
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
+from perdura.infra.telemetry.span_file import SpanFileReader
+from perdura.infra.telemetry.usage_file import (
+    OutsideCalls,
+    read_outside_calls,
+    resolve_usage_file_path,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    inference_public_id,
+)
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import addressed_inference
+from perdura.kernel.execution.usage import ModelPrices
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.message_log import MessageLogError
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 @dataclass(frozen=True)
 class RecordedObservabilityReads:
     instance_root: Path
-    instance: InstanceState
-    trace_store: KernelTraceStore | None
-    diagnostic_store: SQLiteRuntimeDiagnosticStore | None
+    instance: InstanceRows
+    span_reader: SpanFileReader | None
+    diagnostic_store: RuntimeDiagnosticFileReader
     store_usage: StoreUsageReader
     # The running Host run, when one holds the Instance; Host-level
     # diagnostics another Host run recorded are not this one's to handle.
     host_runtime_id: str | None
-    coverage: ContextChangeCoverage = field(default_factory=ContextChangeCoverage)
 
     def context_ids(self) -> tuple[ContextId, ...]:
         return tuple(
@@ -68,30 +73,37 @@ class RecordedObservabilityReads:
             if entry.phase is ContextProvisioningPhase.READY
         )
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
+    def require_available(self, context_id: ContextId) -> None:
+        """Nothing runs these Contexts here, so none is known to have failed."""
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
         entry = ready_context_entry(self.instance.contexts, context_id)
+
+        def asked(rows: ContextRows) -> AnswerT:
+            require_context_metadata_owner(rows.context, entry)
+            return question(rows)
+
         try:
-            state = await to_thread.run_sync(
+            return await to_thread.run_sync(
                 SqliteDiagnosticsMessageLogReader(
                     context_store_path(self.instance_root, context_id)
-                ).read_state
+                ).read,
+                asked,
             )
-            require_context_store_owner(state, entry)
         except (OSError, sqlite3.Error, MessageLogError, ValueError) as error:
             raise ContextRuntimeUnavailableError(context_id) from error
-        return state
 
-    async def read_snapshot(
-        self, context_id: ContextId, after: ContextChangeCursor | None
-    ) -> ContextReadSnapshot:
-        return self.coverage.capture(await self.snapshot(context_id), after)
+    async def inference_origin(
+        self, context_id: ContextId, inference_id: InferenceAddress
+    ) -> ContextInferenceOrigin | None:
+        """Which Inference this address names, if the Context holds it."""
 
-    async def recorded_prompt(
-        self, *, context_id: ContextId, operation: OperationRecord, state: ContextState
-    ) -> AgentPromptSnapshot | None:
-        return await recorded_prompt_snapshot(
-            self, context_id, operation, captured_state=state
+        named = await self.read(
+            context_id, partial(addressed_inference, address=inference_id)
         )
+        return None if named is None else named.origin
 
     def model_identity(self, model_id: str) -> tuple[str, str]:
         model = next(
@@ -112,43 +124,70 @@ class RecordedObservabilityReads:
     async def system_stats(self) -> RuntimeStatsView:
         raise ValueError("Live system diagnostics require a resident Host")
 
+    async def model_prices(self) -> ModelPrices:
+        return ModelPrices(project_configured_model_prices(self.instance.settings))
+
+    async def outside_calls(self) -> tuple[OutsideCalls, ...]:
+        return await to_thread.run_sync(
+            read_outside_calls, resolve_usage_file_path(self.instance_root)
+        )
+
     async def usage(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> UsageView:
-        if context_id is not None and run_id is not None:
-            (await self.snapshot(context_id)).run(run_id)
+        if context_id is not None and inference_id is not None:
+            if await self.inference_origin(context_id, inference_id) is None:
+                raise ValueError(f"Inference is absent: {inference_id}")
         return await build_usage_view(
             self,
             self.model_identity,
-            resolve_price=project_configured_model_prices(self.instance.settings).get,
-            unstable_prefix_limit=20,
+            prices=await self.model_prices(),
+            outside=() if context_id is not None else await self.outside_calls(),
             context_id=context_id,
-            run_id=run_id,
+            inference_id=inference_id,
         )
 
     async def attention(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[AttentionGroupView, ...]:
         return await build_attention_view(
             self,
-            diagnostics=await self.diagnostics(context_id=context_id, run_id=run_id),
+            diagnostics=await self.diagnostics(
+                context_id=context_id, inference_id=inference_id
+            ),
             limit=limit,
             host_runtime_id=self.host_runtime_id,
             context_id=context_id,
-            run_id=run_id,
+            inference_id=inference_id,
         )
 
     async def traces(
-        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+        self,
+        *,
+        context_id: ContextId | None,
+        inference_id: InferenceAddress | None,
+        limit: int,
     ) -> tuple[TraceSummary, ...]:
+        aliases: tuple[InferenceAddress, ...] = ()
+        if context_id is not None and inference_id is not None:
+            origin = await self.inference_origin(context_id, inference_id)
+            if origin is not None:
+                inference_id = inference_public_id(origin)
+                if origin.run_id is not None:
+                    aliases = (InferenceAddress(str(origin.operation_id)),)
         return (
             ()
-            if self.trace_store is None
+            if self.span_reader is None
             else tuple(
-                await self.trace_store.list_recent_traces(
+                await self.span_reader.list_recent_traces(
                     limit,
                     context_id=context_id,
-                    run_id=run_id,
+                    inference_id=inference_id,
+                    inference_aliases=aliases,
                 )
             )
         )
@@ -156,42 +195,45 @@ class RecordedObservabilityReads:
     async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]:
         return (
             ()
-            if self.trace_store is None
-            else tuple(await self.trace_store.get_trace_spans(trace_id))
-        )
-
-    async def run_spans(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[SpanRecord, ...]:
-        return (
-            ()
-            if self.trace_store is None
-            else tuple(
-                await self.trace_store.list_run_spans(
-                    context_id=context_id,
-                    run_id=run_id,
-                )
-            )
+            if self.span_reader is None
+            else tuple(await self.span_reader.get_trace_spans(trace_id))
         )
 
     async def diagnostics(
-        self, *, context_id: ContextId | None, run_id: RunId | None
+        self, *, context_id: ContextId | None, inference_id: InferenceAddress | None
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
-        if self.diagnostic_store is None:
-            return ()
+        if context_id is not None and inference_id is not None:
+            origin = await self.inference_origin(context_id, inference_id)
+            if origin is not None:
+                shown = inference_public_id(origin)
+                return (
+                    await self.inference_diagnostics(
+                        context_id=context_id,
+                        inference_ids=(shown,),
+                        native_inferences=(origin,),
+                    )
+                ).get(shown, ())
         return await to_thread.run_sync(
             partial(
                 self.diagnostic_store.list_records,
                 context_id=context_id,
-                run_id=run_id,
+                inference_id=inference_id,
             )
         )
 
-    async def run_diagnostics(
-        self, *, context_id: ContextId, run_ids: tuple[RunId, ...]
-    ) -> Mapping[RunId, tuple[RuntimeDiagnosticRecord, ...]]:
-        if self.diagnostic_store is None:
-            return {}
+    async def inference_diagnostics(
+        self,
+        *,
+        context_id: ContextId,
+        inference_ids: tuple[InferenceAddress, ...],
+        native_inferences: tuple[ContextInferenceOrigin, ...] = (),
+    ) -> Mapping[InferenceAddress, tuple[RuntimeDiagnosticRecord, ...]]:
         return await to_thread.run_sync(
-            partial(self.diagnostic_store.list_run_records, context_id, run_ids)
+            partial(
+                diagnostic_records_for_executions,
+                self.diagnostic_store,
+                context_id,
+                inference_ids,
+                native_inferences,
+            )
         )

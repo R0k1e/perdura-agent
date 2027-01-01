@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-architecture-cleanup"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the current architecture guidance for the approved v7 Runtime convergence and P7 execution-path retirement. The accepted one-execution-model decision and existing v7 work packages establish the scope."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized advancing the v7 refactor in parallel, retiring Step and Run runtime mechanisms and reconciling current architecture documentation with the implemented native model."
+
+[change.contract]
+version = 1
+approved_base = "4829bd4cce7c29fad65f072cb00c056b362af7c0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Current runtime, event and related architecture guidance describes the one native execution model and the retained historical-read and upgrade boundaries."
+acceptance = ["Remove stale selectable Step/CodeRun runtime descriptions from the affected current pages, retaining the exact historical decode and recovery statements.", "Describe direct native Inference admission, settlement, control and input claims using the implemented facts; preserve the existing decision constraints and supported public vocabulary.", "Reconcile current explicit file and webhook subscription and history search guidance with the implemented native capabilities; no historical decision is rewritten."]
+
+[change.contract.autonomy]
+allowed = ["Edit current architecture and developer guidance where P7 implementation changes the described behavior", "Clarify vocabulary without reopening a decision constraint"]
+requires_confirmation = ["Reopening or dropping a decision constraint", "Changing product behavior or the public API"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Compare current pages against the approved v7 design and implemented native retirement members, reconcile their wording and run the applicable documentation checks."

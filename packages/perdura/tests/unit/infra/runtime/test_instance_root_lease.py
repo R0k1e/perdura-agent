@@ -43,8 +43,10 @@ async def test_an_untouched_root_stays_available_without_reading_its_path(
 ) -> None:
     root = tmp_path / "instance"
     root.mkdir()
+    counted = count_path_calls(monkeypatch, "stat")
     with InstanceRootLease(root) as lease:
-        counted = count_path_calls(monkeypatch, "stat")
+        assert lease.available()
+        counted.reset()
         for _ in range(100):
             lease.require()
         (root / "written-inside.txt").write_text("state\n")

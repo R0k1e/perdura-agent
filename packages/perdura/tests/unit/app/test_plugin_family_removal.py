@@ -3,8 +3,8 @@
 from helpers.plugin_removal import (
     PluginRemovalRuntime,
     binding,
-    context_state,
     dashboard_call,
+    held_context,
     package,
     use_cases,
 )
@@ -59,13 +59,9 @@ async def test_family_removal_lists_every_instance_and_context_blocker() -> None
         packages=(package("acme", "1.0.0"), package("acme", "1.1.0")),
         instance_bindings=(binding("acme", "1.0.0"),),
         contexts=(
-            (
+            held_context(
                 ContextId("root"),
-                context_state(
-                    ContextId("root"),
-                    pins=(context_binding,),
-                    bindings=(context_binding,),
-                ),
+                bindings=(context_binding,),
             ),
         ),
     )
@@ -120,13 +116,9 @@ async def test_family_reason_matches_single_version_live_context_refusal() -> No
     runtime = PluginRemovalRuntime(
         packages=(package("acme", "1.0.0"),),
         contexts=(
-            (
+            held_context(
                 ContextId("root"),
-                context_state(
-                    ContextId("root"),
-                    pins=(retained_binding,),
-                    bindings=(retained_binding,),
-                ),
+                bindings=(retained_binding,),
             ),
         ),
     )

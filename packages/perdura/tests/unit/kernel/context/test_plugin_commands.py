@@ -1,12 +1,19 @@
 """Plugin release and disable retain distinct recursive declaration meanings."""
 
+from pathlib import Path
+
 import pytest
-from helpers.context_definitions import context_commands
-from helpers.declared_waker_fixtures import state_with_active_step
+from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.conversation_rows import code_claim, running_code, state_facts
+from helpers.row_commands import commit, refuse
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -20,14 +27,11 @@ from perdura.abi.plugin.im_profile import IMPluginConfig
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import (
-    context_message_definitions,
-)
+from perdura.kernel.context.first_rows import write_first_rows
 from perdura.kernel.context.models import (
     ContextDeclarations,
-    ContextDefinitionPin,
+    ContextMetadata,
     ContextPluginConfiguration,
     ContextRecord,
 )
@@ -39,19 +43,29 @@ from perdura.kernel.context.plugin_commands import (
     ReleaseContextPluginConfiguration,
     UpgradeContextBuiltinPlugins,
 )
+from perdura.kernel.context.plugin_rows import (
+    CONFIGURE_PLUGIN,
+    DISABLE_PLUGIN,
+    PLUGIN_COMMANDS,
+    RELEASE_PLUGIN,
+    RELEASE_PLUGIN_CONFIGURATION,
+    UPGRADE_BUILTIN_PLUGINS,
+)
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.rows import context_record
 from perdura.kernel.context.security_commands import ContextSecretChanged
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
-from perdura.kernel.operation.records import (
-    NativeOperationState as OperationState,
-)
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    OperationEnd,
+    RecordOperation,
+)
+from perdura.kernel.syscall.operation_rows import OPERATION_COMMANDS
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -61,11 +75,58 @@ from perdura.primitive.identities import (
     PluginContentDigest,
     PluginName,
     PluginVersion,
-    RunId,
     RuntimeComponentId,
     SecretName,
     SecretRevision,
 )
+from pydantic import BaseModel
+
+
+async def _store(path: Path, record: ContextRecord) -> ContextStore:
+    """A new store whose Context declares what this record says."""
+
+    store = await open_context_store(path, context_id=record.context_id)
+    metadata = ContextMetadata.model_validate(
+        record.model_dump(mode="python", exclude={"declarations"})
+    )
+    await store.step(lambda tx: write_first_rows(tx, metadata, record.declarations))
+    return store
+
+
+async def _record(store: ContextStore) -> ContextRecord:
+    return await store.read(context_record)
+
+
+async def _committed(store: ContextStore, name, data: BaseModel) -> None:
+    await commit(store, PLUGIN_COMMANDS, name, data, command_id=f"run-{name}")
+
+
+async def _refused(
+    store: ContextStore, name, data: BaseModel, *, match: str = "."
+) -> None:
+    await refuse(
+        store,
+        PLUGIN_COMMANDS,
+        name,
+        data,
+        error=ContextCommandRefused,
+        match=match,
+    )
+
+
+async def _upgrade_case(
+    path: Path, record: ContextRecord | None = None
+) -> tuple[ContextStore, UpgradeContextBuiltinPlugins]:
+    declared, request = _builtin_upgrade_case()
+    store = await _store(path, record or declared)
+    position = await store.log.read_rows(lambda _rows, at: at)
+    return store, request.model_copy(update={"expected_log_position": int(position)})
+
+
+def _declaring(record: ContextRecord, **declarations: object) -> ContextRecord:
+    return record.model_copy(
+        update={"declarations": record.declarations.model_copy(update=declarations)}
+    )
 
 
 def _builtin_upgrade_case():
@@ -101,20 +162,16 @@ def _builtin_upgrade_case():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Existing context",
-        goal="Preserve this goal",
+        instructions="Preserve this goal",
         opened_message_id=MessageId("opened"),
         declarations=ContextDeclarations(
             plugin_bindings=(old,), plugin_configurations=(config,)
         ),
     )
-    state = ContextState(
-        record=record,
-        definition_pins=(ContextDefinitionPin.from_binding(old),),
-    )
     request = UpgradeContextBuiltinPlugins(
         context_id=record.context_id,
         expected_revision=0,
-        expected_log_position=int(state.log_position),
+        expected_log_position=0,
         upgrades=(
             ContextBuiltinPluginUpgrade(
                 old_binding=old, new_binding=new, configuration=upgraded_config
@@ -128,69 +185,47 @@ def _builtin_upgrade_case():
             component_id=RuntimeComponentId("operator"),
         ),
     )
-    return state, request
+    return record, request
 
 
-def _upgrade_definition():
-    return next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == "context.upgrade_builtin_plugins"
-    )
+async def test_builtin_upgrade_rebinds_configuration_and_preserves_history_atomically(
+    tmp_path: Path,
+):
+    store, request = await _upgrade_case(tmp_path / "domain.db")
+    before = await _record(store)
+    held = await store.everything()
 
+    await _committed(store, UPGRADE_BUILTIN_PLUGINS, request)
 
-def test_builtin_upgrade_rebinds_configuration_and_preserves_history_atomically():
-    state, request = _builtin_upgrade_case()
-    command = _upgrade_definition()
-    assert command.authorizer(request, state)
-    (fact,) = command.decision(request, state)
-    definition = next(
-        item for item in context_message_definitions() if item.name == fact.meta.name
-    )
-    updated = definition.reducer(state, fact)
-    assert isinstance(updated, ContextState)
-    assert updated.record.revision == 1
-    assert updated.record.declarations.plugin_bindings == (
-        request.upgrades[0].new_binding,
-    )
-    assert updated.record.declarations.plugin_configurations == (
+    updated = await _record(store)
+    assert updated.revision == 1
+    assert updated.declarations.plugin_bindings == (request.upgrades[0].new_binding,)
+    assert updated.declarations.plugin_configurations == (
         request.upgrades[0].configuration,
     )
-    assert updated.record.goal == state.record.goal
-    assert (
-        updated.record.declarations.permissions == state.record.declarations.permissions
-    )
-    assert tuple(head for item in updated.work.items for head in item.results) == tuple(
-        item.results for item in state.work.items
-    )
-    assert updated.runs == state.runs
-    assert set(state.definition_pins).issubset(updated.definition_pins)
-    assert (
-        ContextDefinitionPin.from_binding(request.upgrades[0].new_binding)
-        in updated.definition_pins
-    )
+    assert updated.instructions == before.instructions
+    assert updated.declarations.permissions == before.declarations.permissions
+    # Every other row, results and Runs among them, is as it was.
+    changed = {"context", "plugin_binding", "plugin_configuration"}
+    after = await store.everything()
+    assert {kind: rows for kind, rows in after.items() if kind not in changed} == {
+        kind: rows for kind, rows in held.items() if kind not in changed
+    }
+    await store.log.close()
 
 
 @pytest.mark.parametrize("late_invalid", (False, True))
-def test_builtin_upgrade_has_one_atomic_fact_for_multiple_local_bindings(late_invalid):
-    state, request = _builtin_upgrade_case()
-    first = request.upgrades[0]
+async def test_builtin_upgrade_has_one_atomic_fact_for_multiple_local_bindings(
+    tmp_path: Path, late_invalid: bool
+):
+    record, case = _builtin_upgrade_case()
+    first = case.upgrades[0]
     old = first.old_binding.model_copy(update={"name": PluginName("weixin")})
     new = first.new_binding.model_copy(update={"name": old.name})
-    declarations = state.record.declarations.model_copy(
-        update={"plugin_bindings": (*state.record.declarations.plugin_bindings, old)}
+    record = _declaring(
+        record, plugin_bindings=(*record.declarations.plugin_bindings, old)
     )
-    state = state.model_copy(
-        update={
-            "record": state.record.model_copy(update={"declarations": declarations}),
-            "definition_pins": (
-                *state.definition_pins,
-                ContextDefinitionPin.from_binding(old),
-            ),
-        }
-    )
+    store, request = await _upgrade_case(tmp_path / "domain.db", record)
     second = ContextBuiltinPluginUpgrade(old_binding=old, new_binding=new)
     if late_invalid:
         second = second.model_copy(
@@ -201,67 +236,58 @@ def test_builtin_upgrade_has_one_atomic_fact_for_multiple_local_bindings(late_in
             }
         )
     request = request.model_copy(update={"upgrades": (first, second)})
-    before = state.model_dump(mode="json")
     if late_invalid:
-        with pytest.raises(ContextCommandRefused):
-            _upgrade_definition().decision(request, state)
-        assert state.model_dump(mode="json") == before
+        await _refused(store, UPGRADE_BUILTIN_PLUGINS, request)
+        await store.log.close()
         return
-    (fact,) = _upgrade_definition().decision(request, state)
-    definition = next(
-        item for item in context_message_definitions() if item.name == fact.meta.name
+    facts = await commit(
+        store,
+        PLUGIN_COMMANDS,
+        UPGRADE_BUILTIN_PLUGINS,
+        request,
+        command_id="upgrade",
     )
-    updated = definition.reducer(state, fact)
-    assert isinstance(updated, ContextState)
-    assert updated.record.revision == state.record.revision + 1
-    assert updated.record.declarations.plugin_bindings == (
+    assert facts == ("context.builtin_plugins_upgraded",)
+    updated = await _record(store)
+    assert updated.revision == record.revision + 1
+    assert updated.declarations.plugin_bindings == (
         first.new_binding,
         second.new_binding,
     )
-    assert updated.record.declarations.plugin_configurations == (first.configuration,)
-    assert state.model_dump(mode="json") == before
+    assert updated.declarations.plugin_configurations == (first.configuration,)
+    await store.log.close()
 
 
-def test_builtin_upgrade_refuses_adding_configuration_or_repeated_selection():
-    state, request = _builtin_upgrade_case()
-    state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={
-                    "declarations": state.record.declarations.model_copy(
-                        update={"plugin_configurations": ()}
-                    )
-                }
-            )
-        }
+async def test_builtin_upgrade_refuses_adding_configuration_or_repeated_selection(
+    tmp_path: Path,
+):
+    record, _ = _builtin_upgrade_case()
+    store, request = await _upgrade_case(
+        tmp_path / "domain.db", _declaring(record, plugin_configurations=())
     )
-    with pytest.raises(ContextCommandRefused, match="cannot add configuration"):
-        _upgrade_definition().decision(request, state)
+    await _refused(
+        store, UPGRADE_BUILTIN_PLUGINS, request, match="cannot add configuration"
+    )
     request = request.model_copy(
         update={"upgrades": (request.upgrades[0], request.upgrades[0])}
     )
-    with pytest.raises(ContextCommandRefused, match="repeats"):
-        _upgrade_definition().decision(request, state)
+    await _refused(store, UPGRADE_BUILTIN_PLUGINS, request, match="repeats")
+    await store.log.close()
 
 
-def test_builtin_upgrade_configuration_preserves_json_value_types():
-    state, request = _builtin_upgrade_case()
-    previous = state.record.declarations.plugin_configurations[0]
+async def test_builtin_upgrade_configuration_preserves_json_value_types(
+    tmp_path: Path,
+):
+    record, _ = _builtin_upgrade_case()
+    previous = record.declarations.plugin_configurations[0]
     previous = previous.model_copy(
         update={
             "config": previous.config.model_copy(update={"values": {"enabled": True}})
         }
     )
-    state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={
-                    "declarations": state.record.declarations.model_copy(
-                        update={"plugin_configurations": (previous,)}
-                    )
-                }
-            )
-        }
+    store, request = await _upgrade_case(
+        tmp_path / "domain.db",
+        _declaring(record, plugin_configurations=(previous,)),
     )
     upgrade = request.upgrades[0]
     assert upgrade.configuration is not None
@@ -277,14 +303,16 @@ def test_builtin_upgrade_configuration_preserves_json_value_types():
             "upgrades": (upgrade.model_copy(update={"configuration": replacement}),)
         }
     )
-    with pytest.raises(ContextCommandRefused, match="preserve"):
-        _upgrade_definition().decision(request, state)
+    await _refused(store, UPGRADE_BUILTIN_PLUGINS, request, match="preserve")
+    await store.log.close()
 
 
-def test_builtin_upgrade_keeps_a_refused_configuration_for_its_old_content():
-    state, request = _builtin_upgrade_case()
+async def test_builtin_upgrade_keeps_a_refused_configuration_for_its_old_content(
+    tmp_path: Path,
+):
+    store, request = await _upgrade_case(tmp_path / "domain.db")
     upgrade = request.upgrades[0]
-    saved = state.record.declarations.plugin_configurations
+    saved = (await _record(store)).declarations.plugin_configurations
     request = request.model_copy(
         update={
             "upgrades": (
@@ -295,14 +323,12 @@ def test_builtin_upgrade_keeps_a_refused_configuration_for_its_old_content():
         }
     )
 
-    (fact,) = _upgrade_definition().decision(request, state)
-    definition = next(
-        item for item in context_message_definitions() if item.name == fact.meta.name
-    )
-    declarations = definition.reducer(state, fact).record.declarations
+    await _committed(store, UPGRADE_BUILTIN_PLUGINS, request)
+    declarations = (await _record(store)).declarations
 
     assert declarations.plugin_bindings == (upgrade.new_binding,)
     assert declarations.plugin_configurations == saved
+    await store.log.close()
 
 
 @pytest.mark.parametrize(
@@ -320,14 +346,18 @@ def test_builtin_upgrade_keeps_a_refused_configuration_for_its_old_content():
         "same_digest",
     ),
 )
-def test_builtin_upgrade_refuses_changed_preview_or_configuration(fault):
-    state, request = _builtin_upgrade_case()
+async def test_builtin_upgrade_refuses_changed_preview_or_configuration(
+    tmp_path: Path, fault: str
+):
+    store, request = await _upgrade_case(tmp_path / "domain.db")
     upgrade = request.upgrades[0]
     assert upgrade.configuration is not None
     if fault == "revision":
         request = request.model_copy(update={"expected_revision": 1})
     elif fault == "log_position":
-        request = request.model_copy(update={"expected_log_position": 1})
+        request = request.model_copy(
+            update={"expected_log_position": request.expected_log_position + 1}
+        )
     elif fault == "old_binding":
         upgrade = upgrade.model_copy(
             update={
@@ -397,19 +427,19 @@ def test_builtin_upgrade_refuses_changed_preview_or_configuration(fault):
             }
         )
     request = request.model_copy(update={"upgrades": (upgrade,)})
-    with pytest.raises(ContextCommandRefused):
-        _upgrade_definition().decision(request, state)
+    await _refused(store, UPGRADE_BUILTIN_PLUGINS, request)
+    await store.log.close()
 
 
 @pytest.mark.parametrize(
     "input_model,command_name,enabled",
     (
-        (ReleaseContextPlugin, "context.release_plugin", True),
-        (DisableContextPlugin, "context.disable_plugin", False),
+        (ReleaseContextPlugin, RELEASE_PLUGIN, True),
+        (DisableContextPlugin, DISABLE_PLUGIN, False),
     ),
 )
-def test_release_inherits_parent_while_disable_explicitly_masks(
-    input_model, command_name, enabled
+async def test_release_inherits_parent_while_disable_explicitly_masks(
+    tmp_path: Path, input_model, command_name, enabled
 ):
     name = PluginName("browser")
     binding = PluginBinding(
@@ -423,7 +453,7 @@ def test_release_inherits_parent_while_disable_explicitly_masks(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(plugin_bindings=(binding,)),
     )
     child = ContextRecord(
@@ -431,14 +461,11 @@ def test_release_inherits_parent_while_disable_explicitly_masks(
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
         opened_message_id=MessageId("opened"),
         declarations=ContextDeclarations(plugin_bindings=(binding,)),
     )
-    state = ContextState(
-        record=child,
-        definition_pins=(ContextDefinitionPin.from_binding(binding),),
-    )
+    store = await _store(tmp_path / "domain.db", child)
     command = input_model(
         context_id=child.context_id,
         expected_revision=0,
@@ -451,40 +478,26 @@ def test_release_inherits_parent_while_disable_explicitly_masks(
             component_id=RuntimeComponentId("operator"),
         ),
     )
-    definition = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == command_name
-    )
-    assert definition.authorizer(command, state)
-    (fact,) = definition.decision(command, state)
-    reducer = next(
-        item.reducer
-        for item in context_message_definitions()
-        if item.name == fact.meta.name
-    )
-    updated = reducer(state, fact)
-    assert isinstance(updated, ContextState)
-    resolved = resolve_context(ContextLineage(nodes=(root, updated.record)))
+    await _committed(store, command_name, command)
+    updated = await _record(store)
+    resolved = resolve_context(ContextLineage(nodes=(root, updated)))
     assert (resolved.plugins[0].binding is not None) == enabled
-    assert updated.record.revision == 1
-    assert updated.definition_pins == state.definition_pins
+    assert updated.revision == 1
+    await store.log.close()
 
 
-def test_configure_and_release_preserve_canonical_message_identity():
+async def test_configure_and_release_preserve_canonical_message_identity(
+    tmp_path: Path,
+):
     record = ContextRecord(
         context_id=ContextId("config"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Config",
-        goal="",
+        instructions="",
         opened_message_id=MessageId("opened"),
     )
-    state = ContextState(
-        record=record,
-    )
+    store = await _store(tmp_path / "domain.db", record)
     declaration = ContextPluginConfiguration(
         name=PluginName("mail"),
         config=ValidatedPluginConfig(
@@ -504,16 +517,9 @@ def test_configure_and_release_preserve_canonical_message_identity():
             content_authority=MessageAuthority.RUNTIME,
         ),
     )
-    commands = {
-        str(item.name): item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-    }
-    messages = {str(item.name): item for item in context_message_definitions()}
-    (fact,) = commands["context.configure_plugin"].decision(request, state)
-    configured = messages[str(fact.meta.name)].reducer(state, fact)
-    assert configured.record.declarations.plugin_configurations == (declaration,)
+    await _committed(store, CONFIGURE_PLUGIN, request)
+    configured = await _record(store)
+    assert configured.declarations.plugin_configurations == (declaration,)
     released = ReleaseContextPluginConfiguration(
         context_id=record.context_id,
         expected_revision=1,
@@ -522,16 +528,15 @@ def test_configure_and_release_preserve_canonical_message_identity():
         occurred_at=OccurredAt(2),
         source=request.source,
     )
-    (fact,) = commands["context.release_plugin_configuration"].decision(
-        released, configured
-    )
-    reset = messages[str(fact.meta.name)].reducer(configured, fact)
-    assert reset.record.declarations.plugin_configurations == ()
-    assert reset.record.revision == 2
+    await _committed(store, RELEASE_PLUGIN_CONFIGURATION, released)
+    reset = await _record(store)
+    assert reset.declarations.plugin_configurations == ()
+    assert reset.revision == 2
+    await store.log.close()
 
 
 def _secret_configuration(*, changes: tuple[ContextSecretChanged, ...] = ()):
-    owner = ContextId("secret-owner")
+    owner = CONTEXT
     declarations = ContextDeclarations(
         disabled_secrets=(SecretName("api-token"),),
         secret_bindings=(
@@ -545,16 +550,14 @@ def _secret_configuration(*, changes: tuple[ContextSecretChanged, ...] = ()):
             ),
         ),
     )
-    state = ContextState(
-        record=ContextRecord(
-            context_id=owner,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Secrets",
-            goal="",
-            opened_message_id=MessageId("opened"),
-            declarations=declarations,
-        ),
+    record = ContextRecord(
+        context_id=owner,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Secrets",
+        instructions="",
+        opened_message_id=MessageId("opened"),
+        declarations=declarations,
     )
     request = ConfigureContextPlugin(
         context_id=owner,
@@ -593,19 +596,12 @@ def _secret_configuration(*, changes: tuple[ContextSecretChanged, ...] = ()):
             component_id=RuntimeComponentId("operator"),
         ),
     )
-    command = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == "context.configure_plugin"
-    )
-    return state, request, command
+    return record, request
 
 
 def _prepared_secret(name: str) -> ContextSecretChanged:
     return ContextSecretChanged(
-        context_id=ContextId("secret-owner"),
+        context_id=CONTEXT,
         expected_revision=0,
         name=SecretName(name),
         decision=SecretLocalDecision.BIND,
@@ -619,49 +615,31 @@ def _prepared_secret(name: str) -> ContextSecretChanged:
     )
 
 
-def _configure_plugin(state, request):
-    command = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if item.input_model is ConfigureContextPlugin
-    )
-    return command.decision(request, state)
-
-
 def _im_setup_continuation(profile_name: str, lifecycle_name: str):
-    state = state_with_active_step()
+    record = ContextRecord(
+        context_id=CONTEXT,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        instructions="",
+        opened_message_id=MessageId("opened"),
+    )
     binding = PluginBinding(
         name=PluginName("comms.example"),
         version=PluginVersion("1.0.0"),
         content_digest=PluginContentDigest("a" * 64),
         binding_message_id=MessageId("im-bound"),
     )
-    state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={
-                    "opened_message_id": MessageId("opened"),
-                    "declarations": state.record.declarations.model_copy(
-                        update={"plugin_bindings": (binding,)}
-                    ),
-                }
-            ),
-            "definition_pins": (ContextDefinitionPin.from_binding(binding),),
-        }
-    )
-    run_id = state.runs[-1].invocation.run_id
-    step_id = state.steps[-1].step_id
+    record = _declaring(record, plugin_bindings=(binding,))
+    origin = CodeRunOperationOrigin(claim_message_id=code_claim("code").claim_id)
     source_id = OperationId("im-setup-source")
     lifecycle_id = OperationId("im-setup-lifecycle")
     tool_name = "comms.example.setup.begin"
     source = OperationRecord(
         host_handle_source_operation_id=None,
         operation_id=source_id,
-        context_id=state.record.context_id,
-        run_id=run_id,
-        origin=StepOperationOrigin(step_id=step_id),
+        context_id=CONTEXT,
+        run_id=None,
+        origin=origin,
         request=SyscallRequest(
             name=SyscallName("im.setup.begin"),
             result_authority=MessageAuthority.RUNTIME,
@@ -680,9 +658,9 @@ def _im_setup_continuation(profile_name: str, lifecycle_name: str):
     lifecycle = OperationRecord(
         host_handle_source_operation_id=source_id,
         operation_id=lifecycle_id,
-        context_id=state.record.context_id,
-        run_id=run_id,
-        origin=StepOperationOrigin(step_id=step_id),
+        context_id=CONTEXT,
+        run_id=None,
+        origin=origin,
         request=SyscallRequest(
             name=SyscallName("im.setup.lifecycle"),
             result_authority=MessageAuthority.RUNTIME,
@@ -703,12 +681,9 @@ def _im_setup_continuation(profile_name: str, lifecycle_name: str):
         deadline_at=OccurredAt(30),
         phase=OperationPhase.EXECUTING,
     )
-    state = state.model_copy(
-        update={"operations": OperationState(operations=(source, lifecycle))}
-    )
     request = ConfigureContextPlugin(
-        context_id=state.record.context_id,
-        expected_revision=state.record.revision,
+        context_id=CONTEXT,
+        expected_revision=0,
         configuration=ContextPluginConfiguration(
             name=PluginName("comms.example"),
             config=ValidatedPluginConfig(
@@ -729,32 +704,41 @@ def _im_setup_continuation(profile_name: str, lifecycle_name: str):
         lifecycle_operation_id=lifecycle_id,
         lifecycle_session_id="setup-session",
     )
-    return state, request
+    return record, (source, lifecycle), request
+
+
+async def _setup_store(
+    path: Path,
+    record: ContextRecord,
+    operations: tuple[OperationRecord, ...],
+    *,
+    cancel_reason: str | None = None,
+) -> ContextStore:
+    """A store in which the setup calls of running code are open."""
+
+    store = await _store(path, record)
+    submission, claim, run = running_code("code")
+    if cancel_reason is not None:
+        run = run.model_copy(update={"cancel_reason": cancel_reason})
+    await store.step(lambda tx: tx.put(submission, claim, run, *operations))
+    await state_facts(store, *(str(item.request_message_id) for item in operations))
+    return store
 
 
 @pytest.mark.parametrize(
     ("profile_name", "lifecycle_name", "accepted"),
     (("main", "main", True), ("other", "main", False), ("other", "other", False)),
 )
-def test_im_setup_continuation_only_writes_its_admitted_profile(
-    profile_name: str, lifecycle_name: str, accepted: bool
+async def test_im_setup_continuation_only_writes_its_admitted_profile(
+    tmp_path: Path, profile_name: str, lifecycle_name: str, accepted: bool
 ):
-    state, request = _im_setup_continuation(profile_name, lifecycle_name)
+    record, operations, request = _im_setup_continuation(profile_name, lifecycle_name)
+    store = await _setup_store(tmp_path / "domain.db", record, operations)
     if accepted:
-        _configure_plugin(state, request)
+        await _committed(store, CONFIGURE_PLUGIN, request)
     else:
-        with pytest.raises(ContextCommandRefused):
-            _configure_plugin(state, request)
-
-
-def _replace_im_setup_operation(state: ContextState, changed: OperationRecord):
-    operations = tuple(
-        changed if item.operation_id == changed.operation_id else item
-        for item in state.operations.operations
-    )
-    return state.model_copy(
-        update={"operations": OperationState(operations=operations)}
-    )
+        await _refused(store, CONFIGURE_PLUGIN, request)
+    await store.log.close()
 
 
 @pytest.mark.parametrize(
@@ -762,42 +746,28 @@ def _replace_im_setup_operation(state: ContextState, changed: OperationRecord):
     (
         "lifecycle-operation",
         "context",
-        "run",
-        "attempt",
+        "code",
         "source-operation",
         "session",
         "provider-tool",
     ),
 )
-def test_im_setup_continuation_rejects_identity_mismatch(identity_mismatch: str):
-    state, request = _im_setup_continuation("main", "main")
-    lifecycle_id = request.lifecycle_operation_id
-    assert lifecycle_id is not None
-    lifecycle = state.operations.get(lifecycle_id)
-    assert lifecycle is not None
-    source_id = OperationId(lifecycle.request.arguments["source_operation_id"])
-    source = state.operations.get(source_id)
-    assert source is not None
+async def test_im_setup_continuation_rejects_identity_mismatch(
+    tmp_path: Path, identity_mismatch: str
+):
+    record, (source, lifecycle), request = _im_setup_continuation("main", "main")
 
     if identity_mismatch == "lifecycle-operation":
         request = request.model_copy(
             update={"lifecycle_operation_id": OperationId("another-lifecycle")}
         )
     elif identity_mismatch == "context":
-        state = _replace_im_setup_operation(
-            state, lifecycle.model_copy(update={"context_id": ContextId("another")})
-        )
-    elif identity_mismatch == "run":
-        state = _replace_im_setup_operation(
-            state, source.model_copy(update={"run_id": RunId("another-run")})
-        )
-    elif identity_mismatch == "attempt":
-        run = state.runs[-1]
-        state = state.model_copy(
+        lifecycle = lifecycle.model_copy(update={"context_id": ContextId("another")})
+    elif identity_mismatch == "code":
+        source = source.model_copy(
             update={
-                "runs": (
-                    *state.runs[:-1],
-                    run.model_copy(update={"attempt": AttemptOrdinal(2)}),
+                "origin": CodeRunOperationOrigin(
+                    claim_message_id=MessageId("another-claim")
                 )
             }
         )
@@ -805,54 +775,106 @@ def test_im_setup_continuation_rejects_identity_mismatch(identity_mismatch: str)
         arguments = dict(lifecycle.request.arguments)
         arguments["source_operation_id"] = "another-source"
         changed_request = lifecycle.request.model_copy(update={"arguments": arguments})
-        state = _replace_im_setup_operation(
-            state, lifecycle.model_copy(update={"request": changed_request})
-        )
+        lifecycle = lifecycle.model_copy(update={"request": changed_request})
     elif identity_mismatch == "session":
         request = request.model_copy(update={"lifecycle_session_id": "another-session"})
     else:
         changed_request = lifecycle.request.model_copy(
             update={"tool_name": "comms.another.setup.begin"}
         )
-        state = _replace_im_setup_operation(
-            state, lifecycle.model_copy(update={"request": changed_request})
-        )
+        lifecycle = lifecycle.model_copy(update={"request": changed_request})
 
+    store = await _setup_store(tmp_path / "domain.db", record, (source, lifecycle))
+    held = await store.everything()
     with pytest.raises(ContextCommandRefused):
-        _configure_plugin(state, request)
+        await store.run(
+            PLUGIN_COMMANDS, CONFIGURE_PLUGIN, request, command_id="configure"
+        )
+    assert await store.everything() == held
+    await store.log.close()
 
 
-def test_plugin_configuration_and_prepared_credentials_share_one_fact_and_revision():
+async def test_an_account_setup_outlives_its_cancelled_code_until_its_own_cancel(
+    tmp_path: Path,
+):
+    """A setup that gave its Handle goes on; the person stops it by itself."""
+
+    record, operations, request = _im_setup_continuation("main", "main")
+    going_on = await _setup_store(
+        tmp_path / "going-on.db", record, operations, cancel_reason="Stop it"
+    )
+    await _committed(going_on, CONFIGURE_PLUGIN, request)
+    await going_on.log.close()
+
+    stopped = await _setup_store(
+        tmp_path / "stopped.db", record, operations, cancel_reason="Stop it"
+    )
+    setup_id = operations[1].operation_id
+    cancelled_at = OccurredAt(4.5)
+    await stopped.run(
+        OPERATION_COMMANDS,
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=setup_id,
+            occurred_at=cancelled_at,
+            end=OperationEnd(
+                outcome=OperationOutcome.CANCELLED,
+                error=SyscallError(
+                    category=SyscallErrorCategory.POLICY,
+                    code=SyscallErrorCode("setup.cancelled"),
+                    developer=DeveloperDiagnostic(summary="setup cancelled"),
+                    agent_sentence="The person stopped the setup.",
+                    details=None,
+                ),
+            ),
+            end_message_id=MessageId("im-setup-cancelled"),
+        ),
+        command_id="cancel-setup",
+    )
+    await _refused(
+        stopped, CONFIGURE_PLUGIN, request, match="exact executing setup lifecycle"
+    )
+    await stopped.log.close()
+
+
+async def test_plugin_configuration_and_prepared_credentials_share_one_fact_and_revision(
+    tmp_path: Path,
+):
     changes = (_prepared_secret("api-token"), _prepared_secret("second-token"))
-    state, request, command = _secret_configuration(changes=changes)
-    assert command.authorizer(request, state)
-    (fact,) = command.decision(request, state)
-    definition = next(
-        item for item in context_message_definitions() if item.name == fact.meta.name
+    record, request = _secret_configuration(changes=changes)
+    store = await _store(tmp_path / "domain.db", record)
+    committed = await store.run(
+        PLUGIN_COMMANDS, CONFIGURE_PLUGIN, request, command_id="configure"
     )
-    persisted_payload = type(fact.data).model_validate_json(fact.data.model_dump_json())
-    restored_fact = fact.model_copy(update={"data": persisted_payload})
-    updated = definition.reducer(state, restored_fact)
-    assert isinstance(updated, ContextState)
-    assert updated.record.revision == 1
-    assert updated.record.declarations.plugin_configurations == (request.configuration,)
-    assert updated.record.declarations.secret_bindings == (
-        *state.record.declarations.secret_bindings,
-        *(change.binding for change in changes),
+    assert committed.transaction is not None
+    (fact,) = committed.transaction.facts
+    updated = await _record(store)
+    assert updated.revision == 1
+    assert updated.declarations.plugin_configurations == (request.configuration,)
+    assert sorted(updated.declarations.secret_bindings, key=str) == sorted(
+        (
+            *record.declarations.secret_bindings,
+            *(change.binding for change in changes),
+        ),
+        key=str,
     )
-    assert updated.record.declarations.disabled_secrets == ()
+    assert updated.declarations.disabled_secrets == ()
     assert fact.meta.id == request.message_id
     assert fact.meta.source == request.source
-    assert ContextState.model_validate_json(updated.model_dump_json()) == updated
-    assert state.record.revision == 0
-    assert state.record.declarations.plugin_configurations == ()
+    # The committed fact reads back from its wire form.
+    assert type(fact.data).model_validate_json(fact.data.model_dump_json()) == (
+        fact.data
+    )
+    await store.log.close()
 
 
 @pytest.mark.parametrize(
     "failure",
     ("duplicate", "foreign-owner", "stale-secret-revision", "non-bind", "unreferenced"),
 )
-def test_invalid_prepared_secret_refuses_the_whole_plugin_configuration(failure: str):
+async def test_invalid_prepared_secret_refuses_the_whole_plugin_configuration(
+    tmp_path: Path, failure: str
+):
     prepared = _prepared_secret("api-token")
     if failure == "duplicate":
         changes = (prepared, prepared)
@@ -874,12 +896,10 @@ def test_invalid_prepared_secret_refuses_the_whole_plugin_configuration(failure:
         )
     else:
         changes = (_prepared_secret("unused-token"),)
-    state, request, command = _secret_configuration(changes=changes)
-    with pytest.raises(ValueError, match="prepared secret"):
-        command.decision(request, state)
-    assert state.record.declarations.plugin_configurations == ()
-    assert state.record.declarations.secret_bindings[0].name == "retained"
-    assert state.record.revision == 0
+    record, request = _secret_configuration(changes=changes)
+    store = await _store(tmp_path / "domain.db", record)
+    await _refused(store, CONFIGURE_PLUGIN, request, match="prepared secret")
+    await store.log.close()
 
 
 @pytest.mark.parametrize(
@@ -899,7 +919,7 @@ def test_invalid_prepared_secret_refuses_the_whole_plugin_configuration(failure:
 def test_prepared_secret_requires_the_existing_exact_named_binding_contract(binding):
     with pytest.raises(ValueError, match="exact named opaque revision"):
         ContextSecretChanged(
-            context_id=ContextId("secret-owner"),
+            context_id=CONTEXT,
             expected_revision=0,
             name=SecretName("api-token"),
             decision=SecretLocalDecision.BIND,
@@ -907,26 +927,23 @@ def test_prepared_secret_requires_the_existing_exact_named_binding_contract(bind
         )
 
 
-def test_existing_and_inherited_references_need_no_new_prepared_binding():
-    state, request, command = _secret_configuration()
-    (fact,) = command.decision(request, state)
-    definition = next(
-        item for item in context_message_definitions() if item.name == fact.meta.name
-    )
-    updated = definition.reducer(state, fact)
-    assert (
-        updated.record.declarations.secret_bindings
-        == state.record.declarations.secret_bindings
-    )
-    assert updated.record.revision == 1
+async def test_existing_and_inherited_references_need_no_new_prepared_binding(
+    tmp_path: Path,
+):
+    record, request = _secret_configuration()
+    store = await _store(tmp_path / "domain.db", record)
+    await _committed(store, CONFIGURE_PLUGIN, request)
+    updated = await _record(store)
+    assert updated.declarations.secret_bindings == record.declarations.secret_bindings
+    assert updated.revision == 1
+    await store.log.close()
 
 
-def test_stale_plugin_revision_cannot_commit_prepared_credentials():
-    state, request, command = _secret_configuration(
-        changes=(_prepared_secret("api-token"),)
-    )
+async def test_stale_plugin_revision_cannot_commit_prepared_credentials(
+    tmp_path: Path,
+):
+    record, request = _secret_configuration(changes=(_prepared_secret("api-token"),))
+    store = await _store(tmp_path / "domain.db", record)
     stale = request.model_copy(update={"expected_revision": 1})
-    with pytest.raises(ValueError, match="revision is stale"):
-        command.decision(stale, state)
-    assert state.record.declarations.disabled_secrets == (SecretName("api-token"),)
-    assert state.record.revision == 0
+    await _refused(store, CONFIGURE_PLUGIN, stale, match="revision is stale")
+    await store.log.close()

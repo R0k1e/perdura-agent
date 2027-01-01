@@ -1,10 +1,10 @@
-"""Bounded CEL wait conditions and the WorkItem declaration-site enum.
+"""Bounded CEL message conditions and the WorkItem declaration-site enum.
 
 ``done_when`` is a natural-language Claim (see ``perdura.abi.execution.work_claim``),
 not a Python check script or a Python expression predicate; no live declaration or
-evaluation path runs one. This module keeps the CEL machinery
-``WorkItemHandle.wait``'s ``condition`` parameter uses, and ``DoneWhenDeclaration``,
-which names which operation declares or revises a Claim.
+evaluation path runs one. This module keeps the CEL machinery an Event
+subscription's ``condition`` uses, and ``DoneWhenDeclaration``, which names
+which operation declares or revises a Claim.
 """
 
 from __future__ import annotations
@@ -34,27 +34,6 @@ _SINGLE_BINDING_MACROS = frozenset(
         "filter",
         "map",
     }
-)
-
-_MESSAGE_BINDING = "message"
-_MESSAGE_MEMBERS = ("meta", "gist")
-_TRANSPARENT_RULES = frozenset(
-    {
-        "expr",
-        "conditionalor",
-        "conditionaland",
-        "relation",
-        "addition",
-        "multiplication",
-        "unary",
-        "member",
-        "primary",
-    }
-)
-
-MESSAGE_CONDITION_CONTRACT = (
-    "a CEL Boolean expression that reads the mailbox item's meta and gist "
-    "through message"
 )
 
 
@@ -117,36 +96,6 @@ class CelCondition(BaseModel):
         return expression
 
 
-class MessageConditionValidationError(ValueError):
-    """The declaration is not a canonical-Message-dependent CEL expression."""
-
-    def __init__(
-        self,
-        *,
-        expression: str,
-        rejection: ConditionRejection,
-        detail: str,
-    ) -> None:
-        self.expression = expression
-        self.rejection = rejection
-        self.detail = detail
-        super().__init__(
-            "WorkItemHandle.wait rejected this condition declaration: "
-            f"{detail}; reason={rejection.value} expression={expression!r} "
-            f"expected={MESSAGE_CONDITION_CONTRACT}"
-        )
-
-
-def normalize_done_when(value: CelCondition | str | None) -> str:
-    """Render one optional CEL condition as its public expression text."""
-
-    if value is None:
-        return ""
-    if isinstance(value, CelCondition):
-        return value.expression
-    return value.strip()
-
-
 def referenced_names(condition: CelCondition | str) -> tuple[str, ...]:
     """Return referenced top-level CEL bindings in source order."""
 
@@ -157,40 +106,6 @@ def referenced_names(condition: CelCondition | str) -> tuple[str, ...]:
     if isinstance(parsed, Failure):
         return ()
     return parsed.unwrap().referenced_names
-
-
-def validate_message_condition(value: str | None) -> CelCondition | None:
-    """Construct one CEL condition that explicitly reads ``message``."""
-
-    expression = normalize_done_when(value)
-    if not expression:
-        return None
-    try:
-        condition = CelCondition(expression=expression)
-    except ValueError as error:
-        failure = _condition_failure(expression)
-        raise MessageConditionValidationError(
-            expression=expression,
-            rejection=failure.reason,
-            detail=failure.detail,
-        ) from error
-    if "message" not in referenced_names(condition):
-        raise MessageConditionValidationError(
-            expression=expression,
-            rejection=ConditionRejection.CONSTANT_EXPRESSION,
-            detail="it does not read the message binding",
-        )
-    unknown_member = _unknown_message_member(expression)
-    if unknown_member is not None:
-        raise MessageConditionValidationError(
-            expression=expression,
-            rejection=ConditionRejection.BINDING_INVALID,
-            detail=(
-                f"message has {_MESSAGE_MEMBERS[0]} and {_MESSAGE_MEMBERS[1]}; "
-                f"this expression reads message member {unknown_member!r}"
-            ),
-        )
-    return condition
 
 
 def evaluate_condition(
@@ -426,112 +341,14 @@ def _macro_binding(expression: Expression) -> str | None:
     return str(identifiers[0].children[0])
 
 
-def _unknown_message_member(expression: str) -> str | None:
-    """Return the first direct member of ``message`` that is not ``meta``/``gist``.
-
-    Only the member read straight off ``message`` is judged: what lies under
-    ``gist`` depends on which Message arrives, so a deeper path is never
-    checked. A member that is not statically a string is not judged either.
-    """
-
-    parsed = _compile_condition(expression)
-    if isinstance(parsed, Failure):
-        return None
-    for member in _direct_message_members(parsed.unwrap().expression, frozenset()):
-        if member not in _MESSAGE_MEMBERS:
-            return member
-    return None
-
-
-def _direct_message_members(
-    expression: Expression,
-    bound_names: frozenset[str],
-) -> tuple[str, ...]:
-    """Return source-ordered members read directly off the free ``message``."""
-    from celpy import Expression
-
-    members: list[str] = []
-    children = tuple(
-        child for child in expression.children if isinstance(child, Expression)
-    )
-    if expression.data == "member_dot" and len(expression.children) == 2:
-        receiver, name = expression.children
-        if isinstance(receiver, Expression) and _is_message(receiver, bound_names):
-            members.append(str(name))
-    elif expression.data == "member_index" and len(children) == 2:
-        receiver, index = children
-        if _is_message(receiver, bound_names):
-            member = _static_string(index, bound_names)
-            if member is not None:
-                members.append(member)
-    elif (
-        expression.data == "relation"
-        and len(children) == 2
-        and children[0].data == "relation_in"
-        and children[0].children
-        and isinstance(children[0].children[0], Expression)
-        and _is_message(children[1], bound_names)
-    ):
-        member = _static_string(children[0].children[0], bound_names)
-        if member is not None:
-            members.append(member)
-    for child, scope in _scoped_children(expression, bound_names):
-        members.extend(_direct_message_members(child, scope))
-    return tuple(members)
-
-
-def _is_message(expression: Expression, bound_names: frozenset[str]) -> bool:
-    """Whether ``expression`` is exactly the free ``message`` identifier."""
-    from celpy import Expression
-
-    node = expression
-    while node.data in _TRANSPARENT_RULES and len(node.children) == 1:
-        child = node.children[0]
-        if not isinstance(child, Expression):
-            return False
-        node = child
-    return (
-        node.data == "ident"
-        and len(node.children) == 1
-        and str(node.children[0]) == _MESSAGE_BINDING
-        and _MESSAGE_BINDING not in bound_names
-    )
-
-
-def _static_string(expression: Expression, bound_names: frozenset[str]) -> str | None:
-    """Return the string ``expression`` always evaluates to, or None if unknown."""
-
-    if _free_identifiers(expression, bound_names):
-        return None
-    try:
-        value = _cel_environment().program(expression).evaluate({})
-    except Exception:
-        return None
-    return value if isinstance(value, str) else None
-
-
-def _condition_failure(expression: str) -> CelConditionFailure:
-    parsed = _compile_condition(expression)
-    if isinstance(parsed, Failure):
-        return parsed.failure()
-    return CelConditionFailure(
-        reason=ConditionRejection.INVALID_SYNTAX,
-        detail="condition model rejected a compiled expression",
-    )
-
-
 __all__ = [
     "MAX_CONDITION_AST_DEPTH",
     "MAX_CONDITION_AST_NODES",
     "MAX_CONDITION_UTF8_BYTES",
-    "MESSAGE_CONDITION_CONTRACT",
     "CelCondition",
     "CelConditionFailure",
     "ConditionRejection",
     "DoneWhenDeclaration",
-    "MessageConditionValidationError",
     "evaluate_condition",
-    "normalize_done_when",
     "referenced_names",
-    "validate_message_condition",
 ]

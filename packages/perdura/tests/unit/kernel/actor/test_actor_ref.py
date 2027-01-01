@@ -115,8 +115,10 @@ async def test_expired_queued_work_never_reaches_the_handler() -> None:
     async with anyio.create_task_group() as group:
         group.start_soon(_ask_length, mailbox.ref, "live")
         request = await mailbox.receive()
-        assert request.input == "live"
-        await request.reply(4)
+        try:
+            assert request.input == "live"
+        finally:
+            await request.reply(4)
 
     await mailbox.close()
 
@@ -197,6 +199,36 @@ async def test_actor_terminal_state_fails_executing_and_buffered_asks_once(
 
     assert len(failures) == 2
     assert all(isinstance(error, expected_type) for error in failures)
+
+
+@pytest.mark.anyio
+async def test_an_ended_mailbox_answers_every_ask_wherever_it_stands() -> None:
+    mailbox = ActorMailbox[str, int](actor_name="test", capacity=1)
+    answers: dict[str, str] = {}
+
+    async def ask(value: str) -> None:
+        with pytest.raises(ActorClosedError) as answer:
+            await mailbox.ref.ask(value, deadline=_deadline(after=600))
+        answers[value] = str(answer.value)
+
+    async with anyio.create_task_group() as callers:
+        for value in ("started", "queued", "waiting for room"):
+            callers.start_soon(ask, value)
+            await anyio.wait_all_tasks_blocked()
+            if value == "started":
+                await mailbox.receive()
+        # As the serving task does when it is cancelled: nothing is awaited.
+        mailbox.end()
+        callers.start_soon(ask, "late")
+
+    unknown = "test has closed; whether this ask took effect is not known here"
+    refused = "test is closed and rejects new asks"
+    assert answers == {
+        "started": unknown,
+        "queued": unknown,
+        "waiting for room": refused,
+        "late": refused,
+    }
 
 
 @pytest.mark.anyio

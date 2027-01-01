@@ -16,7 +16,7 @@ from pathlib import Path
 import anyio
 import pydantic
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -24,8 +24,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from perdura.abi.execution.process_boundary import SandboxMode
-
-pytestmark = pytest.mark.contract_family("runtime.namespace")
 
 _INSTALL_THE_AGENT_PACKAGE = execute_python_turn(
     "Install a package of my own into my environment.",
@@ -35,14 +33,12 @@ with zipfile.ZipFile("agent_probe-1.0-py3-none-any.whl", "w") as wheel:
     wheel.writestr("agent_probe-1.0.dist-info/METADATA", "Metadata-Version: 2.1\\nName: agent-probe\\nVersion: 1.0\\n")
     wheel.writestr("agent_probe-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\\nGenerator: probe\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n")
     wheel.writestr("agent_probe-1.0.dist-info/RECORD", "")
-installing = await me.packages.install("agent_probe-1.0-py3-none-any.whl")
-await suspend()""",
+installed = await me.packages.install("agent_probe-1.0-py3-none-any.whl")""",
 )
 
 _OBSERVE_THE_CHILDREN = execute_python_turn(
     "Import it, start Python children and try to remove a runtime package.",
-    """installed = await installing.get()
-import os
+    """import os
 import shutil
 import subprocess
 import sys
@@ -58,9 +54,9 @@ Path("child_script.py").write_text(
     "import os, agent_probe\\nprint(os.environ.get('PYTHONPATH', 'unset'), agent_probe.VERSION)\\n"
 )
 session = await shell.new_session()
-scripted = await (await session.spawn([sys.executable, "child_script.py"])).get()
+scripted = await (session.spawn([sys.executable, "child_script.py"]))
 
-removal = await (await session.spawn(["rm", "-rf", str(runtime_package)])).get()
+removal = await (session.spawn(["rm", "-rf", str(runtime_package)]))
 refusals = {}
 for name, attempt in (
     ("rmtree", lambda: shutil.rmtree(runtime_package)),
@@ -96,7 +92,7 @@ async def test_children_of_a_full_access_agent_run_without_the_runtime_and_canno
         responses=(
             _INSTALL_THE_AGENT_PACKAGE,
             _OBSERVE_THE_CHILDREN,
-            execute_python_turn("Return what I saw.", "return report"),
+            execute_python_turn("Return what I saw.", return_expression("report")),
         ),
         sandbox=SandboxMode.FULL_ACCESS,
     ) as (client, inference):
@@ -104,7 +100,8 @@ async def test_children_of_a_full_access_agent_run_without_the_runtime_and_canno
             run = await execute_agent_program(
                 client, "install my package", sandbox=SandboxMode.FULL_ACCESS
             )
-        assert inference.request_count == 3
+        # Three programs, and the answer after the last one.
+        assert inference.request_count == 4
 
     report = json_object(run.output, context="children of a full-access run")
     # (a) The Agent's own install imports in the sandbox.

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "example-tool",
+  "version": "0.1.0",
+  "description": "Standard tool example with a secret read via ctx.secrets and a runtime driver.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "config": {}
+    }
+  }
+}

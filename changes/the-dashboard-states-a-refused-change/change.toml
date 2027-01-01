@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "the-dashboard-states-a-refused-change"
+
+[change.source]
+kind = "human_direction"
+summary = "Dashboard follow-up of the architecture consolidation plan approved 2026-12-23/24: a refused change of an Agent's permissions shows nothing, and an Agent that Perdura closed by itself reads as archived."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "The Dashboard states every change that failed and why, and tells an Agent that Perdura closed from one that a person archived. The server's rules stay as they are."
+
+[change.contract]
+version = 1
+approved_base = "d770929ab2ec39a54977fadcbec40696e9efffde" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A change that a person makes in the Dashboard and that fails is shown, and the control shows the stored value."
+acceptance = ["A refused sandbox, approval, network or always-allow change shows its failure and the stored value.", "A later change is sent after a failed one instead of repeating the earlier failure."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A change refused because an Agent is closed or closing says so."
+acceptance = ["The statement names the closed or closing Agent instead of a missing permission.", "It says that a message reopens the Agent only when the server would accept that message."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An Agent that Perdura closed reads as closed and reopenable, not as archived."
+acceptance = ["Its status says that a message reopens it.", "Rename and Edit instructions are offered, and the message box stays usable while it closes.", "An archived workspace keeps its status and stays read-only."]
+
+[change.contract.autonomy]
+allowed = ["Change Dashboard code, its text in both languages, its tests and the Dashboard document"]
+requires_confirmation = ["A change to the server's rules or contracts", "A change to the layout"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Show failed immediate settings changes through the existing recovery note and clear the save queue for the next change."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002", "REQ-003"]
+action = "Read the refusal's reason and lifecycle and the reopening fact in one place, and use them for failures, statuses, menus and the message box."

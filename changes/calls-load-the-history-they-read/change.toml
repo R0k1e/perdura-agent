@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "calls-load-the-history-they-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: an idle Context keeps its whole loaded history for as long as its code runs, which measures 55 MB for 400 rounds."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized having each call load the history it reads instead of keeping that history while code runs, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "79c00f1eec6af47fdfdc68a9a0718d4e98abcc32" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An idle Context drops its loaded history after the idle time also while its code or a call runs, and code goes on as before."
+acceptance = ["Code that waited past the idle time makes its next call.", "A call that ran past the idle time returns its result to its code, or records it when the code has ended.", "The history is dropped while the code waits; the tests fail when it is kept, when a call does not load it and when a held Operation is not answered."]
+
+[change.contract.autonomy]
+allowed = ["Choose where a call loads the history", "Extend shared test doubles"]
+requires_confirmation = ["A storage format change", "A change of Agent-visible behaviour beyond the stated outcome"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Load the history at the start of each recorded call, answer a held Operation by id from current state, and drop the hold."

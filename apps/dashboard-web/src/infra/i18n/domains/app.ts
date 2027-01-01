@@ -79,6 +79,9 @@ export const app = {
       "macOS is running this copy from a temporary read-only location because it still carries the download quarantine attribute. Move Perdura Dashboard to /Applications, then allow opening.",
     translocatedReopen: "Perdura Dashboard will reopen from Applications.",
     allowOpeningButton: "Allow opening",
+    notInApplications: "Perdura Dashboard is not in Applications yet. Move it there, then allow opening.",
+    allowOpeningFailed:
+      "The download warning could not be cleared. Try again, or open Perdura Dashboard from Applications yourself.",
     versionMismatchTitle: "Another Perdura version is already running.",
     versionMismatchBody:
       "Quit the other Perdura Runtime before opening this app. This window will not start a second Runtime.",

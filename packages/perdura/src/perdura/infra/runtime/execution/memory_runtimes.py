@@ -9,7 +9,7 @@ from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import Protocol
 
-from anyio import Lock, fail_after
+from anyio import Lock, WouldBlock, fail_after
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
@@ -29,9 +29,14 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
-from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
-from perdura.app.context_memory_access import ContextMemoryAccess
-from perdura.app.plugin_host.product_assembly import ProductAssemblyKind
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderRequestStopped,
+    provider_stop_marked,
+)
+from perdura.app.context_memory_access import (
+    ContextMemoryAccess,
+    NativeMemoryCaller,
+)
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
@@ -39,12 +44,10 @@ from perdura.app.plugin_host.runtime_config_binding import (
 from perdura.app.secret_operations import SecretOperationPort
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.runtime.stop_budget import unwind_seconds
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
+from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.memory.message_recall import MemoryRecallPolicy
 from perdura.kernel.operation.stop_clock import SharedStopClock
-from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import ContextId, PluginName, PrincipalId, RunId
+from perdura.primitive.identities import ContextId, PluginName, PrincipalId
 
 RECALL_POLICY_CONFIG_NAMES: Mapping[str, str] = {
     "recall_score_threshold": "score_threshold",
@@ -61,13 +64,23 @@ class MemoryPluginRuntime(Protocol):
 
 class MemoryRuntimeMaterializer(Protocol):
     async def ensure(self, configuration: ResolvedContext) -> None: ...
-    def runtime_for(self, configuration: ResolvedContext) -> MemoryPluginRuntime: ...
+    def runtime_for(self, configuration: BuiltContext) -> MemoryPluginRuntime: ...
+
+
+class MemoryRuntimeResolver(Protocol):
+    """Exact Context memory providers and current access for this call."""
+
+    @property
+    def owners(self) -> tuple[ContextId, ...]: ...
+    async def authorize(self, owner: ContextId, access: FileAccess) -> None: ...
+    def __call__(self, owner: ContextId) -> MemoryRuntime | None: ...
 
 
 @dataclass(frozen=True)
 class BoundMemory:
     runtimes: Mapping[ContextId, MemoryRuntime]
     recall_policy: MemoryRecallPolicy
+    incomplete: bool
 
 
 @dataclass
@@ -128,8 +141,16 @@ class SerializedMemoryRuntime:
             self._initialization.initialized = True
 
     async def shutdown(self) -> None:
-        async with self._lock:
+        # A stop with no time left still starts this. A free lock is taken with
+        # no cancellation point, so a release that needs no wait finishes.
+        try:
+            self._lock.acquire_nowait()
+        except WouldBlock:
+            await self._lock.acquire()
+        try:
             await self._runtime.shutdown()
+        finally:
+            self._lock.release()
 
     async def upsert(self, record: MemoryRecord) -> str:
         async with self._lock:
@@ -186,7 +207,6 @@ class _HeldMemory:
     runtime: MemoryRuntime | None
     policy: MemoryRecallPolicy
     resource: MemoryFilesystemResource | None = None
-    initialization_failed: bool = False
     closed: bool = False
 
 
@@ -194,7 +214,7 @@ class _HeldMemory:
 class AuthorizedMemoryRuntime:
     runtime: MemoryRuntime
     owner: ContextId
-    run: RunRecord
+    run: NativeMemoryCaller
     access: ContextMemoryAccess
     resource: MemoryFilesystemResource
 
@@ -335,6 +355,10 @@ class _OperatorMemoryAuthority:
                 "Operator memory observation cannot mutate its filesystem"
             )
 
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        del directory
+        return True
+
 
 @dataclass(frozen=True)
 class OperatorMemoryRuntime:
@@ -380,6 +404,7 @@ class OperatorMemoryRuntime:
         filesystem = self.resource.filesystem(authority)
         try:
             yield self.runtime.with_filesystem(filesystem)
+            self.resource.require_current()
         finally:
             authority.active = False
             filesystem.close()
@@ -414,7 +439,11 @@ class OperatorMemoryRuntime:
 
 class RunMemoryResolver:
     def __init__(
-        self, memory: BoundMemory | None, *, run: RunRecord, access: ContextMemoryAccess
+        self,
+        memory: BoundMemory | None,
+        *,
+        run: NativeMemoryCaller,
+        access: ContextMemoryAccess,
     ) -> None:
         self._memory = memory
         self._run = run
@@ -453,7 +482,6 @@ class MemoryRuntimes:
         self._secret_backend = secret_backend
         self._directories = directories
         self._held: dict[str, _HeldMemory] = {}
-        self._runs: dict[tuple[ContextId, RunId], BoundMemory | None] = {}
         # Workspaces on one existing folder share its store; writes serialize
         # per store root rather than per owner.
         self._root_locks: dict[Path, Lock] = {}
@@ -495,20 +523,17 @@ class MemoryRuntimes:
                         else:
                             cleanup_failures.append(error)
             self._held.clear()
-            self._runs.clear()
             self._root_locks.clear()
             if cleanup_failures:
                 raise ExceptionGroup("Memory resource cleanup failed", cleanup_failures)
 
     def _provider(
-        self, configuration: ResolvedContext
+        self, configuration: BuiltContext
     ) -> tuple[MemoryRuntime, MemoryRecallPolicy] | None:
         registry = self._materializer.runtime_for(configuration).registry
         if len(registry.memory_providers) > 1:
             raise ValueError("Context memory requires one effective memory provider")
-        runtime = registry.resolve_product_runtime(
-            kind=ProductAssemblyKind.MEMORY, selected_name=""
-        )
+        runtime = next(iter(registry.memory_providers.values()), None)
         if runtime is None:
             return None
         values = project_context_runtime_config(
@@ -531,14 +556,15 @@ class MemoryRuntimes:
 
         if not self._active:
             if provider_stop_marked():
-                raise StepInterruptedByHostStop("Host stop ended the memory lifetime")
+                raise ProviderRequestStopped("Host stop ended the memory lifetime")
             raise ValueError("Memory binding requires an open Host lifetime")
-        await self._materializer.ensure(configuration)
         key = configuration.model_dump_json()
         async with self._binding_lock:
             if key in self._held:
                 return self._held[key]
-            configured = self._provider(configuration)
+            # Closure can release the view while this waits for the lock.
+            await self._materializer.ensure(configuration)
+            configured = self._provider(BuiltContext(configuration))
             owner = configuration.lineage[-1].context_id
             if configured is None:
                 held = _HeldMemory(owner, None, MemoryRecallPolicy())
@@ -569,12 +595,6 @@ class MemoryRuntimes:
         if held.resource is None or held.closed:
             raise RuntimeError("Memory provider resource is unavailable")
         return OperatorMemoryRuntime(held.runtime, held.resource, principal)
-
-    def is_bound(self, configuration: ResolvedContext) -> bool:
-        held = self._held.get(configuration.model_dump_json())
-        if held is not None and held.initialization_failed:
-            raise RuntimeError("Context memory provider initialization failed")
-        return held is not None and not held.closed
 
     async def _shutdown(self, runtime: MemoryRuntime) -> None:
         with fail_after(
@@ -607,12 +627,17 @@ class MemoryRuntimes:
                     del self._held[key]
             if failures:
                 raise ExceptionGroup("Context memory release failed", failures)
-            for key in tuple(self._runs):
-                if key[0] == context_id:
-                    del self._runs[key]
 
-    async def binding(self, run: RunRecord) -> BoundMemory | None:
-        owner = run.invocation.context_id
+    async def native_binding(self, caller: NativeMemoryCaller) -> BoundMemory | None:
+        """Bind an Inference or call without creating a Run memory identity."""
+        return await self._binding(caller)
+
+    async def native_resolver(self, caller: NativeMemoryCaller) -> RunMemoryResolver:
+        return RunMemoryResolver(
+            await self.native_binding(caller), run=caller, access=self._access
+        )
+
+    async def _binding(self, run: NativeMemoryCaller) -> BoundMemory | None:
         memory_owner = (
             run.configuration.workspace_id or run.configuration.lineage[0].context_id
         )
@@ -627,7 +652,8 @@ class MemoryRuntimes:
             runtimes[memory_owner] = AuthorizedMemoryRuntime(
                 own.runtime, memory_owner, run, self._access, own.resource
             )
-        for target in await self._access.targets(run):
+        targets = await self._access.targets(run)
+        for target in targets.owners:
             if target == memory_owner:
                 continue
             configuration = await self._access.authorize(
@@ -644,45 +670,8 @@ class MemoryRuntimes:
                 runtimes[target] = AuthorizedMemoryRuntime(
                     held.runtime, target, run, self._access, held.resource
                 )
-        memory = (
-            BoundMemory(MappingProxyType(runtimes), own.policy) if runtimes else None
-        )
-        self._runs[(owner, run.invocation.run_id)] = memory
-        return memory
-
-    def bound(self, *, context_id: ContextId, run_id: RunId) -> BoundMemory | None:
-        key = (context_id, run_id)
-        if key not in self._runs:
-            raise RuntimeError("Run memory must be bound before execution")
-        return self._runs[key]
-
-    def resolver(self, run: RunRecord) -> RunMemoryResolver:
-        return RunMemoryResolver(
-            self.bound(
-                context_id=run.invocation.context_id, run_id=run.invocation.run_id
-            ),
-            run=run,
-            access=self._access,
-        )
-
-    async def memory_root(self, run: RunRecord) -> str | None:
-        await self._materializer.ensure(run.configuration)
-        if self._provider(run.configuration) is None:
+        if not runtimes:
             return None
-        return self._directories.memory_relative(
-            run.configuration.workspace_id or run.configuration.lineage[0].context_id
+        return BoundMemory(
+            MappingProxyType(runtimes), own.policy, incomplete=targets.incomplete
         )
-
-    def shown_root_index_grants(self, run: RunRecord) -> tuple[tuple[str, str], ...]:
-        memory = self.bound(
-            context_id=run.invocation.context_id, run_id=run.invocation.run_id
-        )
-        if memory is None:
-            return ()
-        grants: list[tuple[str, str]] = []
-        for runtime in memory.runtimes.values():
-            if isinstance(runtime, MemoryFileEvidence):
-                grant = runtime.shown_root_index_grant()
-                if grant is not None:
-                    grants.append(grant)
-        return tuple(grants)

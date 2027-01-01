@@ -27,6 +27,7 @@ function detailWithProviders(
     handles: [],
     hooks: [],
     mcp_servers: [],
+  warnings: [],
     message_definitions: [],
     message_guides: [],
     name: "example",

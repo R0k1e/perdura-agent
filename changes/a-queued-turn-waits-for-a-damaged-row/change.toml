@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-queued-turn-waits-for-a-damaged-row"
+
+[change.source]
+kind = "human_direction"
+summary = "A Host that starts while the configuration of an admitted turn does not read closes the owner of that Context. Its state cannot be read and it refuses everything for as long as the Host runs, also when the row reads again."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 under the running consolidation. The repository owner has not confirmed this wording."
+
+[change.contract]
+approved_base = "40d1f38916f26f806a747566dab4e3a9555b0180" # pragma: allowlist secret
+version = 1
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An owner opens although a row that only a turn, a package check or the update of Builtin pins needs is damaged."
+acceptance = ["The state of the Context reads, and what does not need the row works.", "No body of a resource is deleted while a row that may name it does not read."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An admitted turn whose configuration does not read waits, one diagnostic names the row, and the turn goes on after the row reads again."
+acceptance = ["The turn is neither failed nor asked of the model meanwhile, and is answered once in the same Host."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and wording"]
+requires_confirmation = ["Any new stored form"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Let the readers at opening pass over what does not read, and let the turn wait where a turn not yet admitted waits."

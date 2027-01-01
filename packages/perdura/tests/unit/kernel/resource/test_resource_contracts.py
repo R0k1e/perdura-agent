@@ -1,18 +1,14 @@
 import pytest
+from helpers.instance_rows import InstanceDesk
 from perdura.abi.plugin.resource import (
     MediaType,
     ResourceDigest,
 )
-from perdura.kernel.resource.commands import (
-    RegisterResource,
-    decide_register_resource,
-)
-from perdura.kernel.resource.messages import reduce_resource_message
+from perdura.kernel.resource.commands import RegisterResource
+from perdura.kernel.resource.messages import INSTANCE_RESOURCE_REGISTERED
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
-    ResourceScope,
-    ResourceState,
     ResourceStoreLocator,
 )
 from perdura.primitive.identities import MessageId, OccurredAt, ResourceId
@@ -30,36 +26,23 @@ def _record(resource_id: str = "resource") -> ResourceRecord:
     )
 
 
-@pytest.mark.parametrize("scope", (ResourceScope.INSTANCE, ResourceScope.CONTEXT))
-def test_registration_rebuilds_scope_local_record_and_rejects_duplicates(
-    scope: ResourceScope,
-) -> None:
-    state = ResourceState(scope=scope)
+def test_registration_keeps_one_instance_record_and_rejects_duplicates() -> None:
     command = RegisterResource(
         record=_record(),
         message_id=MessageId("registered"),
         occurred_at=OccurredAt(1.0),
     )
-    message = decide_register_resource(
-        command,
-        state,
-        integrity_verified=True,
-    )[0]
-    registered = reduce_resource_message(state, message)
+    desk = InstanceDesk()
+    (fact,) = desk.run(command)
 
-    assert registered.require(ResourceId("resource")) == _record()
+    assert fact.meta.name == INSTANCE_RESOURCE_REGISTERED
+    assert desk.rows.resources.require(ResourceId("resource")) == _record()
     with pytest.raises(ValueError, match="already registered"):
-        decide_register_resource(
-            command.model_copy(update={"message_id": MessageId("duplicate")}),
-            registered,
-            integrity_verified=True,
-        )
+        desk.run(command.model_copy(update={"message_id": MessageId("duplicate")}))
+    unverified = InstanceDesk(verify_resource=lambda _record: False)
     with pytest.raises(ValueError, match="integrity"):
-        decide_register_resource(
-            command,
-            state,
-            integrity_verified=False,
-        )
+        unverified.run(command)
+    assert unverified.rows.resources.records == ()
 
 
 def test_locator_is_relative_confined_and_canonical_for_digest() -> None:

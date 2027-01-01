@@ -9,6 +9,8 @@ once per record) and calls of one named filesystem method.
 
 from __future__ import annotations
 
+import gc
+import os
 import sys
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -40,6 +42,10 @@ def counting_executed_lines() -> Iterator[ExecutedLineCount]:
     on one line, so a scan over every retained record costs at least one
     count per record whether or not it calls a function. That is what makes
     this a measure of work rather than of calls.
+
+    Automatic garbage collection is held off while counting. A collection runs
+    the Python finalizers of whatever cycles earlier tests left behind, in the
+    middle of the counted operation and as part of its count.
     """
 
     count = ExecutedLineCount()
@@ -57,6 +63,8 @@ def counting_executed_lines() -> Iterator[ExecutedLineCount]:
 
     monitoring.use_tool_id(_COUNTING_TOOL_ID, "perdura-work-counter")
     token = _ACTIVE_COUNT.set(count)
+    collects_automatically = gc.isenabled()
+    gc.disable()
     try:
         monitoring.register_callback(_COUNTING_TOOL_ID, monitoring.events.LINE, _line)
         monitoring.register_callback(_COUNTING_TOOL_ID, monitoring.events.JUMP, _jump)
@@ -76,6 +84,8 @@ def counting_executed_lines() -> Iterator[ExecutedLineCount]:
     finally:
         monitoring.free_tool_id(_COUNTING_TOOL_ID)
         _ACTIVE_COUNT.reset(token)
+        if collects_automatically:
+            gc.enable()
 
 
 def executed_lines(operation: Callable[[], object]) -> int:
@@ -94,9 +104,16 @@ async def async_executed_lines(operation: Callable[[], Awaitable[object]]) -> in
     return count.lines
 
 
+# The counts that the running code belongs to. A task and a worker thread of
+# anyio take them along from whoever starts them.
+_CALL_COUNTS: ContextVar[tuple[PathCallCounts, ...]] = ContextVar(
+    "counted_calls", default=()
+)
+
+
 @dataclass
 class PathCallCounts:
-    """Calls of each counted `pathlib.Path` method since the last reset."""
+    """Calls of each counted function or `pathlib.Path` method since the last reset."""
 
     counts: dict[str, int] = field(default_factory=dict)
 
@@ -107,11 +124,30 @@ class PathCallCounts:
     def total(self) -> int:
         return sum(self.counts.values())
 
+    def add(self, name: str) -> None:
+        """Count one call, if the code that makes it belongs to this count."""
+
+        if any(count is self for count in _CALL_COUNTS.get()):
+            self.counts[name] += 1
+
+
+def _new_call_counts(names: tuple[str, ...]) -> PathCallCounts:
+    recorded = PathCallCounts(counts=dict.fromkeys(names, 0))
+    _CALL_COUNTS.set((*_CALL_COUNTS.get(), recorded))
+    return recorded
+
 
 def count_path_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCounts:
-    """Count calls of the named `Path` methods for the rest of the test."""
+    """Count calls of the named `Path` methods for the rest of the test.
 
-    recorded = PathCallCounts(counts=dict.fromkeys(names, 0))
+    Only calls of the caller and of what it starts from now on count. The
+    process holds other readers: a Host that integration tests share exports
+    its spans every few seconds. Work that already runs is not counted either,
+    so ask for the count before the work starts, and `reset` it where the
+    judged part begins.
+    """
+
+    recorded = _new_call_counts(names)
     for name in names:
         original = getattr(Path, name)
 
@@ -122,10 +158,30 @@ def count_path_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCo
             _name: str = name,
             **kwargs: object,
         ) -> object:
-            recorded.counts[_name] += 1
+            recorded.add(_name)
             return _original(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, name, _counting)
+    return recorded
+
+
+def count_os_calls(monkeypatch: pytest.MonkeyPatch, *names: str) -> PathCallCounts:
+    """Count calls of the named `os` functions, as `count_path_calls` does."""
+
+    recorded = _new_call_counts(names)
+    for name in names:
+        original = getattr(os, name)
+
+        def _counting(
+            *args: object,
+            _original: Callable[..., object] = original,
+            _name: str = name,
+            **kwargs: object,
+        ) -> object:
+            recorded.add(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(os, name, _counting)
     return recorded
 
 
@@ -133,6 +189,7 @@ __all__ = [
     "ExecutedLineCount",
     "PathCallCounts",
     "async_executed_lines",
+    "count_os_calls",
     "count_path_calls",
     "counting_executed_lines",
     "executed_lines",

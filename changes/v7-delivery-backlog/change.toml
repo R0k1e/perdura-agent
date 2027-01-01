@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-delivery-backlog"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member covers the storage measures of phase P5 that can proceed beside P1."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "b916ad63eb906c983d2da1b8bbbbabc825800a39" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Deliveries of settled executions are released or compacted, including the existing backlog, so reading one Context's current state stays under 0.5 s on the production copy."
+acceptance = ["Migration releases the existing backlog and is rehearsed on a copy.", "Settling an execution leaves no pending delivery behind."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Prompts are stored as revisions with segment references instead of full copies."
+acceptance = ["New Inferences store no full prompt copy; existing copies are migrated or released; the rendered prompt is unchanged."]
+
+[change.contract.autonomy]
+allowed = ["Change storage layout and migrations within these two measures"]
+requires_confirmation = ["Running measurements against the owner's live Instance"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

@@ -11,8 +11,15 @@ from typing import Protocol, runtime_checkable
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.gateway import IMIngressMechanism
 from perdura.abi.plugin.ownership import OwnerScopeKind, PluginInstanceKey
-from perdura.primitive.identities import CapabilityToken, ContextId, MessageId, RunId
+from perdura.primitive.identities import (
+    CapabilityToken,
+    ContextId,
+    InferenceAddress,
+    MessageId,
+    RunId,
+)
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -114,13 +121,15 @@ class PluginPortContext(BaseModel):
     instance_key: PluginInstanceKey
     port_name: str
     context_id: ContextId | None
-    run_id: RunId | None
+    inference_id: InferenceAddress | None = Field(
+        validation_alias=AliasChoices("inference_id", "run_id")
+    )
     request: JsonObject
     data_dir: Path | None = None
 
     @model_validator(mode="after")
     def _validate_target(self) -> PluginPortContext:
-        _validate_port_target(self.instance_key, self.context_id, self.run_id)
+        _validate_port_target(self.instance_key, self.context_id, self.inference_id)
         return self
 
     @field_validator("port_name")
@@ -130,6 +139,11 @@ class PluginPortContext(BaseModel):
         if not normalized:
             raise ValueError("Plugin Port request scope fields must be non-empty")
         return normalized
+
+    @property
+    def run_id(self) -> RunId | None:
+        """v0.1.4 compatibility view; Runs are retired so current hosts pass None unless scoped."""
+        return None if self.inference_id is None else RunId(str(self.inference_id))
 
 
 @runtime_checkable
@@ -178,11 +192,13 @@ class PluginPortBinding(BaseModel):
     instance_key: PluginInstanceKey
     activation_message_id: MessageId
     context_id: ContextId | None
-    run_id: RunId | None
+    inference_id: InferenceAddress | None = Field(
+        validation_alias=AliasChoices("inference_id", "run_id")
+    )
 
     @model_validator(mode="after")
     def _validate_target(self) -> PluginPortBinding:
-        _validate_port_target(self.instance_key, self.context_id, self.run_id)
+        _validate_port_target(self.instance_key, self.context_id, self.inference_id)
         return self
 
     @field_validator("binding_id")
@@ -193,6 +209,11 @@ class PluginPortBinding(BaseModel):
             raise ValueError("PluginPortBinding text fields must be non-empty")
         return normalized
 
+    @property
+    def run_id(self) -> RunId | None:
+        """v0.1.4 compatibility view; Runs are retired so current hosts pass None unless scoped."""
+        return None if self.inference_id is None else RunId(str(self.inference_id))
+
     @classmethod
     def create(
         cls,
@@ -200,14 +221,22 @@ class PluginPortBinding(BaseModel):
         instance_key: PluginInstanceKey,
         activation_message_id: MessageId,
         context_id: ContextId | None,
-        run_id: RunId | None,
+        inference_id: InferenceAddress | None = None,
+        run_id: RunId | None = None,
     ) -> PluginPortBinding:
+        if inference_id is not None and run_id is not None:
+            raise ValueError("Pass either inference_id or run_id, not both")
+        target_id = (
+            inference_id
+            if inference_id is not None
+            else (None if run_id is None else InferenceAddress(str(run_id)))
+        )
         material = ":".join(
             (
                 instance_key.registry_key,
                 str(activation_message_id),
                 "" if context_id is None else str(context_id),
-                "" if run_id is None else str(run_id),
+                "" if target_id is None else str(target_id),
             )
         )
         binding_id = CapabilityToken(
@@ -218,15 +247,17 @@ class PluginPortBinding(BaseModel):
             instance_key=instance_key,
             activation_message_id=activation_message_id,
             context_id=context_id,
-            run_id=run_id,
+            inference_id=target_id,
         )
 
 
 def _validate_port_target(
-    instance_key: PluginInstanceKey, context_id: ContextId | None, run_id: RunId | None
+    instance_key: PluginInstanceKey,
+    context_id: ContextId | None,
+    inference_id: InferenceAddress | None,
 ) -> None:
-    if run_id is not None and context_id is None:
-        raise ValueError("Plugin Run target requires its Context")
+    if inference_id is not None and context_id is None:
+        raise ValueError("Plugin Inference target requires its Context")
     if instance_key.owner_kind is OwnerScopeKind.CONTEXT and context_id is None:
         raise ValueError("Context Plugin requires an exact Context target")
     if instance_key.owner_kind not in (OwnerScopeKind.INSTANCE, OwnerScopeKind.CONTEXT):

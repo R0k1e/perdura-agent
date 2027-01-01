@@ -6,6 +6,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.conversation_runs import converse, permitted_personal_context
+from helpers.host_context_observation import PARK_PROGRAM
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
@@ -14,11 +15,11 @@ from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _MAIN = ScriptedFeishuTransport.app_id
 _OTHER = "other-application"
-_REPLY = execute_python_turn("Take the message.", "return")
+_REPLY = execute_python_turn("Take the message.", PARK_PROGRAM)
 
 
 def _account(name: str, application: str, credential: str) -> dict[str, object]:

@@ -38,7 +38,7 @@ class InertObserver {
 }
 
 function messageEvent(ordinal: number): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: `Message ${ordinal}`,
     channel: "channel-1",
@@ -56,7 +56,7 @@ function messageEvent(ordinal: number): ChannelChatEventViewModel {
     senderName: "Agent",
     sentAt: 1_000 + ordinal,
     sentAtLabel: "Now",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     tagLabel: null,
     workItemIds: [],
@@ -89,20 +89,18 @@ describe("ChannelChatSurface rendering", () => {
     const onSelectReplyAnchor = vi.fn();
     await act(async () => {
       root.render(
-        <ChannelChatSurface interactionContext={interactionContext}
+        <ChannelChatSurface rows={{ interactionContext }}
           composer={{
             canAttach: false,
             disabled: false,
             draftScope: "conversation-1",
             error: null,
             onSend: vi.fn(),
-            placeholder: "Type a message",
             sending: false,
             target: { connectionId: "connection-1", contextId: "job-1", channelId: "channel-1" },
           }}
           emptyState={<p>Empty thread.</p>}
           events={events}
-          heading={null}
           historyExhausted={false}
           loading={false}
           onSelectReplyAnchor={onSelectReplyAnchor}

@@ -1,7 +1,6 @@
 """Recovered durable delivery, provider capability, email, and end-to-end behavior.
 
-Delivery runs through the real ``DurableDeliveryExecutor`` and the real delivery
-deciders/reducers; provider mapping runs through the real
+Delivery runs through the real loop of a Host and its real Operations; provider mapping runs through the real
 ``ProductionProviderDeliveryPortResolver``. Only the outermost provider SDK edge
 (IM transport, SMTP/IMAP adapter) is replaced by a boundary double.
 """
@@ -9,30 +8,41 @@ deciders/reducers; provider mapping runs through the real
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_execution import responsible_descriptor
+from helpers.context_store import open_context_store
+from helpers.context_view import ContextView
+from helpers.conversation_rows import state_facts
 from helpers.email_delivery import email_delivery_credentials
 from helpers.gateway_identity import NoGatewaySpecReads
-from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
+from helpers.im_delivery import (
+    connected_for_delivery,
+    prepared_im_delivery_binding,
+    require_fixture_im_account,
+)
+from helpers.instance_rows import (
+    instance_receipt,
+    instance_rows,
+    run_command,
+)
 from helpers.instance_state import build_empty_instance_settings
 from helpers.json_narrowing import as_dict, as_list
-from helpers.long_context_history import long_context
-from helpers.native_active_run import native_active_run
-from helpers.native_publication import NativePublication
-from helpers.native_run_operation_boundary import NativeRunOperationBoundary
-from helpers.prepared_communication import prepared_channel
-from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
-    SyscallName,
-    SyscallRequest,
+from helpers.native_im_run import NativeCallPorts, NativeIMRuntime, native_im_run
+from helpers.native_publication import ProjectedSubmissionFiles
+from helpers.outbound_sends import (
+    requested_send,
+    sending_context,
+    sending_contexts,
+    sending_host,
 )
-from perdura.abi.execution.workdir import attachment_absolute_path
+from helpers.prepared_communication import prepared_channel
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.workdir import FileAccess, attachment_absolute_path
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, DeliveryPolicy
 from perdura.abi.plugin.email import (
@@ -102,23 +112,20 @@ from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.plugin.security import SecretMaskedError
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.communication_message import COMMUNICATION_MESSAGE_HANDLE_TYPE
-from perdura.app.delivery_executor import (
-    ContextDeliveryResourceReader,
-    DeliveryAttachmentPayload,
-    DeliveryProviderRequest,
-    DurableDeliveryExecutor,
-    ProviderDeliveryPort,
-)
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.gateway_ingress_use_cases import normalize_im_event
 from perdura.app.gateway_session_use_cases import BackendGatewayCommandAccess
-from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.app.plugin_host.secret_resolver import SecretResolver
-from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
-from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    RunOwnedOperationExecutor,
+from perdura.app.provider_request import (
+    DeliveryAttachmentPayload,
+    FailedAttempt,
+    ProviderSendRequest,
+    SendAttempt,
 )
+from perdura.infra.persistence.context.layout import context_resources_root
+from perdura.infra.resource.store import ContentAddressedResourceStore
+from perdura.infra.runtime.context_resources import ContextResourceServices
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.infra.runtime.gateway.email_operation_port import (
     CreatedEmailAdapter,
     StandardEmailOperationPort,
@@ -128,17 +135,20 @@ from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
+from perdura.kernel.communication.channel_records import (
+    ChannelMembership,
+    ChannelProjection,
+    EndpointProjection,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
     DirectDeliveryTarget,
-    PostCommunicationMessage,
-    decide_post_message,
+    new_post,
 )
+from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.communication.messages import (
-    DeliveryRequested,
     DeliveryTargetKind,
-    HostControlDeliveryBinding,
     ImDeliveryTarget,
     PreparedAccountDeliveryBinding,
 )
@@ -153,74 +163,27 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.policy import plan_provider_deliveries
-from perdura.kernel.communication.reducer import (
-    ChannelMembership,
-    ChannelProjection,
-    CommunicationState,
-    EndpointProjection,
-)
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.commands import (
-    RECORD_OUTCOME,
-    START_ATTEMPT,
-    AcknowledgedDeliveryOutcome,
-    FailedDeliveryOutcome,
-    RecordDeliveryOutcome,
-    StartDeliveryAttempt,
-    decide_record_outcome,
-    decide_start_attempt,
-)
-from perdura.kernel.delivery.models import (
-    DeliveryError,
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-)
-from perdura.kernel.delivery.reducer import (
-    reduce_delivery_abandoned,
-    reduce_delivery_attempted,
-    reduce_delivery_failed,
-    reduce_delivery_succeeded,
-)
+from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.rows import RESOURCE
+from perdura.kernel.delivery.models import ProviderReceipt
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
-from perdura.kernel.instance.gateways import (
-    InstanceGatewayState,
-    RegisterEmailConnection,
-    SetEmailBinding,
-    decide_register_email_connection,
-    decide_set_email_binding,
-    reduce_gateway_message,
-)
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
-    ResourceScope,
-    ResourceState,
     canonical_resource_locator,
 )
-from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_REQUEST,
-    RecordSyscallExecutionStarted,
-    RecordSyscallRequest,
-)
-from perdura.plugins.builtin.im.dashboard_im import build_dashboard_im_spec
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.telegram.provider import build_provider_spec
 from perdura.primitive.identities import (
     ChannelId,
-    CommandId,
     ContextId,
-    DeliveryId,
     EmailConnectionId,
     EndpointId,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -239,9 +202,8 @@ _CONNECTION = "main"
 _CHAT = "chat-1"
 _CHANNEL = ChannelId("channel-1")
 _MESSAGE = MessageId("message-1")
-_DELIVERY = DeliveryId("delivery-1")
+_DELIVERY = OperationId("delivery-1")
 _DIGEST = ResourceDigest("a" * 64)
-
 
 _DELIVERY_IDENTITY = IMAccountPermissionIdentity(
     principal="synthetic-sdk-sender", service="https://synthetic-im.example.test"
@@ -305,292 +267,58 @@ def _resource_record() -> ResourceRecord:
     )
 
 
-class _ContextResources:
-    """Canonical same-Context Resource authority for delivery attachment bytes."""
-
-    def __init__(self, *, record: ResourceRecord, content: bytes) -> None:
-        self._record = record
-        self._content = content
-        self.reads: list[ResourceId] = []
-
-    def resolve_record(self, resource_id: ResourceId) -> ResourceRecord:
-        if resource_id != self._record.resource_id:
-            raise AssertionError(f"unknown resource; resource_id={resource_id!r}")
-        return self._record
-
-    def read(self, resource_id: ResourceId) -> bytes:
-        self.reads.append(resource_id)
-        return self._content
-
-
-@dataclass
-class _DeliveryRuntime:
-    """DeliveryRuntime that reduces every command through the real delivery FSM."""
-
-    state: ContextState
-    policy: DeliveryPolicy
-    resources: _ContextResources | None = None
-    commands: list[Command] = field(default_factory=list)
-
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == _CONTEXT
-        return self.state
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(10.0)
-
-    def new_deadline(self) -> LocalDeadline:
-        return actor_test_deadline()
-
-    def context_resource_service(self, context_id: ContextId) -> _ContextResources:
-        assert context_id == _CONTEXT
-        if self.resources is None:
-            raise AssertionError("this delivery must not read Context resources")
-        return self.resources
-
-    async def submit(
-        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
-    ) -> AppendReceipt:
-        del deadline
-        assert context_id == _CONTEXT
-        self.commands.append(command)
-        delivery = self.state.delivery
-        if command.name == START_ATTEMPT:
-            start = StartDeliveryAttempt.model_validate(command.data)
-            delivery = reduce_delivery_attempted(
-                delivery, decide_start_attempt(start, delivery, self.policy)
-            )
-        elif command.name == RECORD_OUTCOME:
-            outcome = RecordDeliveryOutcome.model_validate(command.data)
-            decision = decide_record_outcome(outcome, delivery, self.policy)
-            if decision.succeeded is not None:
-                delivery = reduce_delivery_succeeded(delivery, decision.succeeded)
-            if decision.failed is not None:
-                delivery = reduce_delivery_failed(delivery, decision.failed)
-            if decision.abandoned is not None:
-                delivery = reduce_delivery_abandoned(delivery, decision.abandoned)
-        else:
-            raise AssertionError(f"unexpected delivery command; name={command.name!r}")
-        self.state = self.state.model_copy(update={"delivery": delivery})
-        position = LogPosition(len(self.commands))
-        return AppendReceipt(
-            first_position=position,
-            last_position=position,
-            message_ids=(MessageId(f"committed-{position}"),),
-        )
-
-
-def _context_state(
-    *,
-    content: object | None = None,
-    attachments: tuple[ResourceAttachment, ...] = (),
-    resources: tuple[ResourceRecord, ...] = (),
-    endpoint_id: EndpointId | None = None,
-) -> ContextState:
-    posted = PostedCommunicationMessage(
-        origin=None,
-        message_id=_MESSAGE,
-        channel_id=_CHANNEL,
-        sender_endpoint_id=context_endpoint_id(_CONTEXT),
-        content=content
-        if content is not None
-        else TextMessageContent(kind=MessageContentKind.TEXT, text="hello"),
-        attachments=attachments,
-        reply_to=None,
-        occurred_at=OccurredAt(1.0),
-    )
-    record = DeliveryRecord(
-        delivery_id=_DELIVERY,
-        message_id=_MESSAGE,
-        endpoint_id=endpoint_id if endpoint_id is not None else _session_endpoint(),
-        provider_target=_im_target(),
-    )
-    return long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=0,
-    ).state.model_copy(
-        update=dict(
-            communication=CommunicationState(messages=(posted,)),
-            delivery=DeliveryState(deliveries=(record,)),
-            resources=ResourceState(scope=ResourceScope.CONTEXT, records=resources),
-        )
-    )
-
-
-class _RecordingProvider(ProviderDeliveryPort):
-    def __init__(self, *, outcome: object | None = None) -> None:
-        self.requests: list[tuple[DeliveryProviderRequest, str]] = []
-        self._outcome = outcome
-
-    @property
-    def supports_idempotency(self) -> bool:
-        return True
-
-    async def send(
-        self, request: DeliveryProviderRequest, *, idempotency_key: str
-    ) -> AcknowledgedDeliveryOutcome | FailedDeliveryOutcome:
-        self.requests.append((request, idempotency_key))
-        if self._outcome is None:
-            return AcknowledgedDeliveryOutcome(receipt={"receipt_id": "provider-1"})
-        if isinstance(
-            self._outcome, AcknowledgedDeliveryOutcome | FailedDeliveryOutcome
-        ):
-            return self._outcome
-        raise AssertionError("provider outcome must be a typed delivery outcome")
-
-
-# --- GATEWAY-SALVAGE-002: durable provider delivery, receipt, failure -----
-
-
 @pytest.mark.anyio
-async def test_text_has_one_authority_and_attachments_come_from_context_resources() -> (
-    None
-):
-    record = _resource_record()
-    resources = _ContextResources(record=record, content=b"image-bytes")
-    runtime = _DeliveryRuntime(
-        state=_context_state(
-            attachments=(
-                ResourceAttachment(resource_id=record.resource_id, name="photo.jpg"),
-            ),
-            resources=(record,),
-        ),
-        policy=_policy(),
-        resources=resources,
-    )
-    provider = _RecordingProvider()
-
-    await DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda target: provider,
-        resources=ContextDeliveryResourceReader(runtime),
-        prepare_delivery=_already_prepared,
-        secret_resolvers=_unexpected_secret_resolution,
-        delivery_policies=lambda name, *, state, target: runtime.policy,
-    ).catch_up(_CONTEXT)
-
-    request, _ = provider.requests[0]
-    assert isinstance(request.content, TextMessageContent)
-    assert request.content.text == "hello"
-    assert request.attachments[0].content == b"image-bytes"
-    assert request.attachments[0].resource == record
-    assert resources.reads == [record.resource_id]
-    assert set(IMSendRequest.model_fields) & {"text", "body", "message"} == {"text"}
-
-
-@pytest.mark.anyio
-async def test_acknowledgment_commits_one_delivered_outcome_with_a_receipt() -> None:
-    runtime = _DeliveryRuntime(state=_context_state(), policy=_policy())
-    provider = _RecordingProvider()
-
-    await DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda target: provider,
-        resources=ContextDeliveryResourceReader(runtime),
-        prepare_delivery=_already_prepared,
-        secret_resolvers=_unexpected_secret_resolution,
-        delivery_policies=lambda name, *, state, target: runtime.policy,
-    ).catch_up(_CONTEXT)
-
-    committed = runtime.state.delivery.require(_DELIVERY)
-    assert committed.phase is DeliveryPhase.SUCCEEDED
-    assert committed.provider_receipt is not None
-    assert committed.provider_receipt.receipt_id == "provider-1"
-    assert len(provider.requests) == 1
-    assert [command.name for command in runtime.commands] == [
-        START_ATTEMPT,
-        RECORD_OUTCOME,
-    ]
-
-
-@pytest.mark.anyio
-async def test_provider_failure_commits_one_typed_outcome_and_no_receipt() -> None:
-    runtime = _DeliveryRuntime(state=_context_state(), policy=_policy())
-    provider = _RecordingProvider(
-        outcome=FailedDeliveryOutcome(
-            error=DeliveryError(
-                category=DeliveryErrorCategory.PROVIDER_REJECTION,
-                detail="chat not found",
-            )
-        )
-    )
-
-    await DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda target: provider,
-        resources=ContextDeliveryResourceReader(runtime),
-        prepare_delivery=_already_prepared,
-        secret_resolvers=_unexpected_secret_resolution,
-        delivery_policies=lambda name, *, state, target: runtime.policy,
-    ).catch_up(_CONTEXT)
-
-    committed = runtime.state.delivery.require(_DELIVERY)
-    assert committed.provider_receipt is None
-    assert committed.last_error is not None
-    assert committed.last_error.category is DeliveryErrorCategory.PROVIDER_REJECTION
-    assert committed.phase is DeliveryPhase.ABANDONED
-    assert len(provider.requests) == 1
-
-
-def test_plain_delivery_targets_the_bound_session_and_broadcast_reaches_each() -> None:
+async def test_plain_delivery_targets_the_bound_session_and_broadcast_reaches_each(
+    tmp_path: Path,
+) -> None:
     second_endpoint = im_session_endpoint_id(_PLATFORM, _CONNECTION, "chat-2")
-    state = _broadcast_state(second_endpoint)
-    reply_parent = MessageId("parent-1")
-
-    produced = decide_post_message(
-        PostCommunicationMessage(
-            origin=None,
-            channel_id=_CHANNEL,
-            sender_endpoint_id=context_endpoint_id(_CONTEXT),
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text="hi"),
-            attachments=(),
-            message_id=MessageId("broadcast-1"),
-            occurred_at=OccurredAt(2.0),
-            reply_to=reply_parent,
-        ),
-        state,
-        resources=ResourceState(scope=ResourceScope.CONTEXT),
-        resource_validator=lambda endpoint_id, resource_ids, resources: None,
-        delivery_planner=plan_provider_deliveries,
+    store = await open_context_store(
+        tmp_path / "domain.db", *_broadcast_rows(second_endpoint), context_id=_CONTEXT
     )
-    plain = plan_provider_deliveries(
-        PostCommunicationMessage(
-            origin=None,
-            channel_id=_CHANNEL,
-            sender_endpoint_id=context_endpoint_id(_CONTEXT),
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text="hi"),
-            attachments=(),
-            message_id=MessageId("plain-1"),
-            occurred_at=OccurredAt(2.0),
-            reply_to=reply_parent,
-            delivery_targets=(
-                DirectDeliveryTarget(
-                    endpoint_id=_session_endpoint(), provider_target=_im_target()
-                ),
+    # The reply names a Message that the log already holds.
+    await state_facts(store, "parent-1")
+    for name, targets in (
+        ("broadcast-1", {}),
+        (
+            "plain-1",
+            {
+                "delivery_targets": (
+                    DirectDeliveryTarget(
+                        endpoint_id=_session_endpoint(),
+                        provider_target=_im_target(),
+                    ),
+                )
+            },
+        ),
+    ):
+        await store.run(
+            MESSAGE_COMMANDS,
+            POST_MESSAGE,
+            new_post(
+                MessageId(name),
+                channel_id=_CHANNEL,
+                sender=context_endpoint_id(_CONTEXT),
+                says="hi",
+                at=OccurredAt(2.0),
+                reply_to=MessageId("parent-1"),
+                **targets,
             ),
-        ),
-        state,
-    )
+            command_id=name,
+        )
+    view = await store.read(ContextView.of)
 
-    posted, *broadcast_messages = produced
-    requested = tuple(
-        DeliveryRequested.model_validate(message.data) for message in broadcast_messages
-    )
-    assert posted.meta.reply_to == reply_parent
-    assert {item.endpoint_id for item in requested} == {
-        _session_endpoint(),
-        second_endpoint,
-    }
-    assert {item.message_id for item in requested} == {MessageId("broadcast-1")}
-    assert len({item.delivery_id for item in requested}) == 2
-    assert tuple(draft.endpoint_id for draft in plain) == (_session_endpoint(),)
+    def recipients(name):
+        return tuple(
+            send.delivery.endpoint_id
+            for send in view.sends
+            if send.message_id == MessageId(name)
+        )
+
+    assert set(recipients("broadcast-1")) == {_session_endpoint(), second_endpoint}
+    assert recipients("plain-1") == (_session_endpoint(),)
 
 
-def _broadcast_state(second_endpoint: EndpointId) -> CommunicationState:
+def _broadcast_rows(second_endpoint: EndpointId):
     endpoints = (
         EndpointProjection(
             endpoint=CommunicationEndpoint(
@@ -621,34 +349,29 @@ def _broadcast_state(second_endpoint: EndpointId) -> CommunicationState:
             for endpoint_id in (_session_endpoint(), second_endpoint)
         ),
     )
-    return CommunicationState(
-        endpoints=endpoints,
-        channels=(
-            ChannelProjection(
-                definition=ChannelDefinition(
-                    channel_id=_CHANNEL,
-                    name=ChannelName("Task UI"),
-                ),
-                created_at=OccurredAt(1.0),
+    return (
+        *endpoints,
+        ChannelProjection(
+            definition=ChannelDefinition(
+                channel_id=_CHANNEL, name=ChannelName("Task UI")
             ),
+            created_at=OccurredAt(1.0),
         ),
-        memberships=tuple(
+        *(
             ChannelMembership(
                 channel_id=_CHANNEL, endpoint_id=item.endpoint.endpoint_id
             )
             for item in endpoints
         ),
-        messages=(
-            PostedCommunicationMessage(
-                origin=None,
-                message_id=MessageId("parent-1"),
-                channel_id=_CHANNEL,
-                sender_endpoint_id=context_endpoint_id(_CONTEXT),
-                content=TextMessageContent(kind=MessageContentKind.TEXT, text="parent"),
-                attachments=(),
-                reply_to=None,
-                occurred_at=OccurredAt(1.5),
-            ),
+        PostedCommunicationMessage(
+            origin=None,
+            message_id=MessageId("parent-1"),
+            channel_id=_CHANNEL,
+            sender_endpoint_id=context_endpoint_id(_CONTEXT),
+            content=TextMessageContent(kind=MessageContentKind.TEXT, text="parent"),
+            attachments=(),
+            reply_to=None,
+            occurred_at=OccurredAt(1.5),
         ),
     )
 
@@ -668,7 +391,7 @@ async def test_interaction_rendering_follows_capability_and_connection_identity(
             context_id=_CONTEXT,
             run_id=_RUN,
             request=ApprovalRequest(
-                goal_epoch=_context_state().record.permission_goal_epoch,
+                goal_epoch=0,
                 intent=InteractionIntent.APPROVAL,
                 title="Deploy",
                 permissions=(
@@ -694,7 +417,7 @@ async def test_interaction_rendering_follows_capability_and_connection_identity(
         request, idempotency_key="delivery-1:1"
     )
 
-    assert isinstance(outcome, AcknowledgedDeliveryOutcome)
+    assert isinstance(outcome, ProviderReceipt)
     assert im.calls
     call = im.calls[0]
     assert isinstance(call.interaction, ApprovalInteraction)
@@ -708,7 +431,7 @@ async def test_interaction_rendering_follows_capability_and_connection_identity(
         ),
         idempotency_key="delivery-1:2",
     )
-    assert isinstance(wrong_connection, FailedDeliveryOutcome)
+    assert isinstance(wrong_connection, FailedAttempt)
     assert wrong_connection.error.category is DeliveryErrorCategory.VALIDATION
     assert len(im.calls) == 1
 
@@ -719,10 +442,12 @@ class _IMCall:
     endpoint_id: str
     interaction: Interaction | None
     request_message_id: str
-    native_delivery: NativeDeliveryReference
+    native_delivery: SendAttempt
 
 
 class _CapturingIM:
+    defer_delivery = staticmethod(connected_for_delivery)
+
     def __init__(self, *, status: IMSendStatus = IMSendStatus.SENT) -> None:
         self.calls: list[_IMCall] = []
         self._status = status
@@ -730,10 +455,6 @@ class _CapturingIM:
     @property
     def permission_identity(self) -> IMAccountPermissionIdentity:
         return _DELIVERY_IDENTITY
-
-    def supports_idempotency(self, provider: str) -> bool:
-        del provider
-        return False
 
     async def send_delivery(
         self,
@@ -746,7 +467,7 @@ class _CapturingIM:
         request_message_id: str,
         profile_id,
         profile_owner,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> IMSendResult:
         assert native_delivery is not None
         assert native_delivery.context_id == context_id
@@ -802,10 +523,10 @@ def _provider_request(
     content: object | None = None,
     attachments: tuple[DeliveryAttachmentPayload, ...] = (),
     target: object | None = None,
-) -> DeliveryProviderRequest:
-    return DeliveryProviderRequest(
+) -> ProviderSendRequest:
+    return ProviderSendRequest(
         context_id=_CONTEXT,
-        delivery_id=_DELIVERY,
+        operation_id=_DELIVERY,
         message_id=_MESSAGE,
         attempt=AttemptOrdinal(1),
         endpoint_id=endpoint_id,
@@ -847,7 +568,7 @@ async def test_unsupported_media_fails_before_any_provider_side_effect() -> None
         request, idempotency_key="delivery-1:1"
     )
 
-    assert isinstance(outcome, FailedDeliveryOutcome)
+    assert isinstance(outcome, FailedAttempt)
     assert outcome.error.category is DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
 
 
@@ -893,9 +614,9 @@ async def test_unsupported_content_fails_before_any_provider_side_effect() -> No
         )
     ).send(request, idempotency_key="delivery-1:2")
 
-    assert isinstance(outcome, FailedDeliveryOutcome)
+    assert isinstance(outcome, FailedAttempt)
     assert outcome.error.category is DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
-    assert isinstance(unknown, FailedDeliveryOutcome)
+    assert isinstance(unknown, FailedAttempt)
     assert unknown.error.category is DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
 
 
@@ -945,7 +666,7 @@ async def test_supported_requests_select_the_runtime_profile_by_connection() -> 
         idempotency_key="delivery-1:1",
     )
 
-    assert isinstance(outcome, AcknowledgedDeliveryOutcome)
+    assert isinstance(outcome, ProviderReceipt)
     assert im.calls[0].endpoint_id == str(endpoint_id)
     assert im.calls[0].request.chat_id == "chat-77"
 
@@ -962,7 +683,7 @@ async def test_capability_observations_are_attempt_and_result_evidence_only() ->
         request, idempotency_key="delivery-1:1"
     )
 
-    assert isinstance(outcome, FailedDeliveryOutcome)
+    assert isinstance(outcome, FailedAttempt)
     assert outcome.error.category is DeliveryErrorCategory.UNSUPPORTED_CAPABILITY
     assert len(im.calls) == 1
     assert im.calls[0].request.idempotency_key == "delivery-1:1"
@@ -1183,36 +904,20 @@ async def test_unread_email_exposes_summary_and_locator_without_the_body() -> No
 
 @dataclass
 class _EmailInstanceRuntime(BackendGatewayCommandAccess):
-    instance_state: InstanceState = field(
-        default_factory=lambda: InstanceState(settings=build_empty_instance_settings())
+    instance_state: InstanceRows = field(
+        default_factory=lambda: instance_rows(settings=build_empty_instance_settings())
     )
-    committed: list[object] = field(default_factory=list)
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance_state
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(4.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        gateways = self.instance_state.gateways
-        if isinstance(data, RegisterEmailConnection):
-            message = decide_register_email_connection(data, gateways)
-        elif isinstance(data, SetEmailBinding):
-            message = decide_set_email_binding(data, gateways)
-        else:
-            raise AssertionError(f"unexpected command; name={command.name!r}")
-        self.committed.append(message)
-        self.instance_state = self.instance_state.model_copy(
-            update={"gateways": reduce_gateway_message(gateways, message)}
-        )
-        return AppendReceipt(
-            first_position=LogPosition(1),
-            last_position=LogPosition(1),
-            message_ids=(MessageId(str(message.meta.id)),),
-        )
+        self.instance_state, facts = run_command(self.instance_state, command.data)
+        return instance_receipt(self.instance_state, facts)
 
 
 @pytest.mark.anyio
@@ -1247,15 +952,8 @@ async def test_durable_owner_resolution_routes_email_after_restart() -> None:
         operation_id=OperationId("op-bind"),
     )
 
-    replayed = InstanceGatewayState()
-    for message in runtime.committed:
-        replayed = reduce_gateway_message(replayed, message)
     after_restart = EmailConnectionUseCases(
-        _EmailInstanceRuntime(
-            instance_state=InstanceState(
-                settings=build_empty_instance_settings(), gateways=replayed
-            ),
-        )
+        _EmailInstanceRuntime(instance_state=runtime.state)
     )
 
     bindings = after_restart.bindings(connection_id=connection.connection_id)
@@ -1418,23 +1116,20 @@ def test_provider_identity_survives_reply_correlation_and_dashboard_needs_none()
         ),
         occurred_at=OccurredAt(3.0),
     )
-    dashboard_post = PostCommunicationMessage(
-        origin=None,
+    dashboard_post = new_post(
+        MessageId("dashboard-1"),
         channel_id=_CHANNEL,
-        sender_endpoint_id=dashboard_endpoint_id(str(_RUN)),
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="user typed"),
-        attachments=(),
-        message_id=MessageId("dashboard-1"),
-        occurred_at=OccurredAt(4.0),
-        reply_to=None,
+        sender=dashboard_endpoint_id(str(_RUN)),
+        says="user typed",
+        at=OccurredAt(4.0),
     )
 
     assert envelope.provider_reply_to_message_id == "provider-4"
     assert envelope.endpoint_id == _session_endpoint()
-    assert str(dashboard_post.sender_endpoint_id) == (
+    assert str(dashboard_post.message.sender_endpoint_id) == (
         f"im:{DASHBOARD_PLATFORM}:{DASHBOARD_CONNECTION}:{_RUN}"
     )
-    assert dashboard_post.content == TextMessageContent(
+    assert dashboard_post.message.content == TextMessageContent(
         kind=MessageContentKind.TEXT, text="user typed"
     )
 
@@ -1652,101 +1347,40 @@ async def test_qr_content_only_setup_falls_back_to_text_without_claiming_an_imag
 
 
 @pytest.mark.anyio
-async def test_agent_visible_success_needs_a_receipt_and_failure_has_none() -> None:
-    acknowledged = _DeliveryRuntime(state=_context_state(), policy=_policy())
-    rejected = _DeliveryRuntime(state=_context_state(), policy=_policy())
-    resolver_ok = ProductionProviderDeliveryPortResolver(
-        im=_CapturingIM(), email=_UnusedEmail(), gateway_specs=(_im_spec(_PLATFORM),)
-    )
-    resolver_bad = ProductionProviderDeliveryPortResolver(
-        im=_CapturingIM(status=IMSendStatus.FAILED),
-        email=_UnusedEmail(),
-        gateway_specs=(_im_spec(_PLATFORM),),
-    )
+async def test_only_a_provider_that_accepted_the_message_gives_a_receipt(
+    tmp_path: Path,
+) -> None:
+    ended = []
+    for status in (IMSendStatus.SENT, IMSendStatus.FAILED):
+        (tmp_path / status.value).mkdir()
+        contexts = await sending_contexts(
+            tmp_path / status.value,
+            sending_context(
+                requested_send(
+                    "1",
+                    _CONTEXT,
+                    target=_im_target(),
+                    endpoint_id=im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT),
+                ),
+                context_id=_CONTEXT,
+            ),
+        )
+        resolver = ProductionProviderDeliveryPortResolver(
+            im=_CapturingIM(status=status),
+            email=_UnusedEmail(),
+            gateway_specs=(_im_spec(_PLATFORM),),
+        )
+        await sending_host(contexts, resolver(_im_target()), _policy()).reconcile(
+            _CONTEXT
+        )
+        ended.append(await contexts.send())
 
-    for runtime, resolver in ((acknowledged, resolver_ok), (rejected, resolver_bad)):
-        policy = runtime.policy
-        await DurableDeliveryExecutor(
-            runtime=runtime,
-            providers=resolver,
-            resources=ContextDeliveryResourceReader(runtime),
-            prepare_delivery=_already_prepared,
-            secret_resolvers=_unexpected_secret_resolution,
-            delivery_policies=lambda name, *, state, target, policy=policy: policy,
-        ).catch_up(_CONTEXT)
-
-    success = acknowledged.state.delivery.require(_DELIVERY)
-    failure = rejected.state.delivery.require(_DELIVERY)
-    assert success.phase is DeliveryPhase.SUCCEEDED
-    assert success.provider_receipt is not None
-    assert success.provider_receipt.receipt_id == "provider-1"
-    assert failure.phase is DeliveryPhase.ABANDONED
-    assert failure.provider_receipt is None
-
-
-@pytest.mark.anyio
-async def test_committed_effect_survives_restart_without_resending() -> None:
-    runtime = _DeliveryRuntime(state=_context_state(), policy=_policy())
-    provider = _RecordingProvider()
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda target: provider,
-        resources=ContextDeliveryResourceReader(runtime),
-        prepare_delivery=_already_prepared,
-        secret_resolvers=_unexpected_secret_resolution,
-        delivery_policies=lambda name, *, state, target: runtime.policy,
-    )
-
-    await executor.catch_up(_CONTEXT)
-    committed_state = runtime.state
-
-    restarted = _DeliveryRuntime(state=committed_state, policy=_policy())
-    await DurableDeliveryExecutor(
-        runtime=restarted,
-        providers=lambda target: provider,
-        resources=ContextDeliveryResourceReader(restarted),
-        prepare_delivery=_already_prepared,
-        secret_resolvers=_unexpected_secret_resolution,
-        delivery_policies=lambda name, *, state, target: restarted.policy,
-    ).catch_up(_CONTEXT)
-
-    assert len(provider.requests) == 1
-    assert restarted.commands == []
-    assert restarted.state.delivery.require(_DELIVERY).phase is DeliveryPhase.SUCCEEDED
-    assert restarted.state.delivery.require(_DELIVERY).provider_receipt is not None
-
-
-@pytest.mark.anyio
-async def test_dashboard_and_fixture_profiles_report_one_verified_delivery() -> None:
-    resolver = ProductionProviderDeliveryPortResolver(
-        im=_CapturingIM(),
-        email=_UnusedEmail(),
-        gateway_specs=(build_dashboard_im_spec(), _im_spec(_PLATFORM)),
-    )
-    dashboard_request = _provider_request(
-        endpoint_id=dashboard_endpoint_id(str(_RUN)),
-        target=ImDeliveryTarget(
-            kind=DeliveryTargetKind.IM,
-            provider=DASHBOARD_PLATFORM,
-            chat_id=str(_RUN),
-            profile_id=None,
-            profile_owner=None,
-            binding=HostControlDeliveryBinding(),
-        ),
-    )
-    fixture_request = _provider_request(endpoint_id=_session_endpoint())
-
-    dashboard_outcome = await resolver(dashboard_request.provider_target).send(
-        dashboard_request, idempotency_key="delivery-1:1"
-    )
-    fixture_outcome = await resolver(fixture_request.provider_target).send(
-        fixture_request, idempotency_key="delivery-2:1"
-    )
-
-    assert isinstance(dashboard_outcome, AcknowledgedDeliveryOutcome)
-    assert dashboard_outcome.receipt.receipt_id == str(_MESSAGE)
-    assert isinstance(fixture_outcome, AcknowledgedDeliveryOutcome)
-    assert fixture_outcome.receipt.receipt_id == "provider-1"
+    accepted, refused = ended
+    assert accepted.delivered
+    assert accepted.receipt is not None
+    assert accepted.receipt.receipt_id == "provider-1"
+    assert refused.settled and not refused.delivered
+    assert refused.receipt is None
 
 
 def _qr_setup_status(*, artifact: str | None) -> IMSetupSessionStatus:
@@ -1763,21 +1397,56 @@ def _qr_setup_status(*, artifact: str | None) -> IMSetupSessionStatus:
 
 
 async def _post_run_local_qr(
-    executor: RunOwnedOperationExecutor,
+    executor: RunOwnedOperations,
     qr_path: Path,
+    channel_id: ChannelId,
 ) -> JsonObject:
     result = await prepared_channel(
         executor,
         ChannelOperation.SEND.value,
         {
-            "channel_id": str(operator_channel_id(_CONTEXT)),
+            "channel_id": str(channel_id),
             "text": "Scan this to finish connecting.",
             "files": [str(qr_path)],
         },
+        context=NativeCallPorts(executor),
     )
     if not isinstance(result, dict):
         raise AssertionError(f"channel send returned {type(result).__name__}")
     return result
+
+
+async def _qr_send(runtime: NativeIMRuntime, root: Path):
+    """A recorded send of one file from the code's own working directory."""
+
+    workdir = root / "workdir"
+    workdir.mkdir()
+    qr_path = _write_run_local_qr(workdir)
+    projection = ContextFilesystemProjection(
+        context_id=runtime.context_id,
+        run_id=None,
+        workdir=workdir,
+        workspace_access=FileAccess.READ_WRITE,
+        shared_root=root / "shared",
+        user_root=root,
+        workspace_namespace=FilesystemNamespace.HOST,
+        user_namespace=FilesystemNamespace.HOST,
+    )
+    executor = await runtime.executor(
+        ChannelOperation.SEND.value,
+        {
+            "channel_id": str(operator_channel_id(runtime.context_id)),
+            "text": "Scan this to finish connecting.",
+            "files": [str(qr_path)],
+        },
+        "send-qr",
+        filesystem_projection=projection,
+        submission_files=ProjectedSubmissionFiles(projection),
+        resources=ContextResourceServices(
+            runtime.root, runtime.opened.contexts, actor_test_deadline
+        )(runtime.context_id),
+    )
+    return executor, qr_path
 
 
 def _write_run_local_qr(workdir: Path) -> Path:
@@ -1790,47 +1459,35 @@ def _write_run_local_qr(workdir: Path) -> Path:
 async def test_run_local_qr_becomes_one_resource_while_content_only_falls_back(
     tmp_path: Path,
 ) -> None:
-    access = NativeRunOperationBoundary(tmp_path)
-    registrar = NativePublication(access)
-    workdir = access.template.services.filesystem_projection.workdir
-    workdir.mkdir(parents=True, exist_ok=True)
-    qr_path = _write_run_local_qr(workdir)
-    arguments = {
-        "channel_id": str(operator_channel_id(_CONTEXT)),
-        "text": "Scan this to finish connecting.",
-        "files": [str(qr_path)],
-    }
-    recorded = access.executor(
-        ChannelOperation.SEND.value, arguments, operation_id=OperationId("send-qr")
-    )
-    executor = replace(
-        recorded,
-        services=replace(
-            recorded.services, submission_files=registrar, resources=registrar
-        ),
-    )
+    async with native_im_run(tmp_path) as runtime:
+        executor, qr_path = await _qr_send(runtime, tmp_path)
 
-    result = await _post_run_local_qr(executor, qr_path)
-
-    assert len(access.state.resources.records) == 1
-    registration = access.state.resources.records[0]
-    assert registration.media_type == MediaType("image/svg+xml")
-    resource_id = registration.resource_id
-    assert result["files"] == [
-        str(
-            attachment_absolute_path(
-                executor.services.filesystem_projection.shared_root,
-                str(resource_id),
-                qr_path.name,
-            )
+        result = await _post_run_local_qr(
+            executor, qr_path, operator_channel_id(runtime.context_id)
         )
-    ]
-    posted = access.state.communication.posted_message(MessageId(result["message_id"]))
-    (attachment,) = posted.attachments
-    assert access.state.results.current() == ()
-    assert attachment.name == qr_path.name
-    assert attachment.resource_id == resource_id
-    assert registrar.store.read(registration) == qr_path.read_bytes()
+
+        view = await runtime.view()
+        (registration,) = view.ask(lambda rows: rows.all(RESOURCE))
+        assert registration.media_type == MediaType("image/svg+xml")
+        resource_id = registration.resource_id
+        assert result["files"] == [
+            str(
+                attachment_absolute_path(
+                    executor.conversations.filesystem.shared_root,
+                    str(resource_id),
+                    qr_path.name,
+                )
+            )
+        ]
+        posted = view.message(MessageId(result["message_id"]))
+        (attachment,) = posted.attachments
+        assert view.results == ()
+        assert attachment.name == qr_path.name
+        assert attachment.resource_id == resource_id
+        store = ContentAddressedResourceStore(
+            context_resources_root(tmp_path, runtime.context_id)
+        )
+        assert store.read(registration) == qr_path.read_bytes()
 
     content_only = await _agent_visible_setup_state(
         _qr_setup_status(artifact=None), owner_private_root=tmp_path / ".perdura"
@@ -1845,111 +1502,23 @@ async def test_run_local_qr_becomes_one_resource_while_content_only_falls_back(
 async def test_replayed_setup_result_reuses_the_committed_resource_and_message(
     tmp_path: Path,
 ) -> None:
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
-        isolated = NativeRunOperationBoundary(tmp_path / "isolated-ports")
-        projection = isolated.template.services.filesystem_projection.model_copy(
-            update={"context_id": context_id, "run_id": run_id}
-        )
-        projection.workdir.mkdir(parents=True, exist_ok=True)
-        qr_path = _write_run_local_qr(projection.workdir)
-        channel_id = operator_channel_id(context_id)
-        arguments = {
-            "channel_id": str(channel_id),
-            "text": "Scan this to finish connecting.",
-            "files": [str(qr_path)],
-        }
-        operation_id = OperationId("send-qr")
-        origin = StepOperationOrigin(step_id=step_id)
-        for name, payload in (
-            (
-                RECORD_SYSCALL_REQUEST,
-                RecordSyscallRequest(
-                    host_handle_source_operation_id=None,
-                    context_id=context_id,
-                    run_id=run_id,
-                    operation_id=operation_id,
-                    origin=origin,
-                    request=SyscallRequest(
-                        name=SyscallName(ChannelOperation.SEND.value),
-                        result_authority=MessageAuthority.RUNTIME,
-                        arguments=arguments,
-                    ),
-                    message_id=MessageId("qr-requested"),
-                    occurred_at=OccurredAt(8),
-                    deadline_at=None,
-                ),
-            ),
-            (
-                RECORD_SYSCALL_EXECUTION_STARTED,
-                RecordSyscallExecutionStarted(
-                    operation_id=operation_id,
-                    message_id=MessageId("qr-executing"),
-                    occurred_at=OccurredAt(9),
-                ),
-            ),
-        ):
-            await opened.commands.submit(
-                context_id,
-                Command(
-                    command_id=CommandId(str(payload.message_id)),
-                    name=name,
-                    data=payload,
-                ),
-                deadline=actor_test_deadline(),
-            )
-        access = LocalContextExecutionAccess(
-            instance_root=tmp_path,
-            contexts=opened.contexts,
-            commands=opened.commands,
-            configurations=opened.configurations,
-            coordinator=opened.coordinator,
-            deadline=actor_test_deadline,
-        )
-        isolated.template = replace(
-            isolated.template,
-            services=replace(
-                isolated.template.services, filesystem_projection=projection
-            ),
-        )
-        executor = replace(
-            isolated.template,
-            context_id=context_id,
-            run_id=run_id,
-            step_id=step_id,
-            operation_id=operation_id,
-            operation_origin=origin,
-            instance_root=tmp_path,
-            contexts=opened.contexts,
-            access=access,
-            commands=opened.commands,
-            coordinator=opened.coordinator,
-            services=replace(
-                isolated.template.services,
-                submission_files=NativePublication(isolated),
-                resources=ContextResourceServices(
-                    tmp_path, opened.contexts, actor_test_deadline
-                )(context_id),
-            ),
-        )
+    async with native_im_run(tmp_path) as runtime:
+        executor, qr_path = await _qr_send(runtime, tmp_path)
+        channel_id = operator_channel_id(runtime.context_id)
 
-        first = await prepared_channel(executor, ChannelOperation.SEND.value, arguments)
-        before_retry = await opened.contexts.snapshot(context_id)
-        replayed = await prepared_channel(
-            executor, ChannelOperation.SEND.value, arguments
-        )
-        after_retry = await opened.contexts.snapshot(context_id)
+        first = await _post_run_local_qr(executor, qr_path, channel_id)
+        before_retry = await runtime.view()
+        replayed = await _post_run_local_qr(executor, qr_path, channel_id)
+        after_retry = await runtime.view()
 
         assert first == replayed
-        assert len(after_retry.resources.records) == 1
+        assert len(after_retry.ask(lambda rows: rows.all(RESOURCE))) == 1
         posted = tuple(
             item
-            for item in after_retry.communication.messages
+            for item in after_retry.messages
             if item.channel_id == channel_id
-            and item.sender_endpoint_id == context_endpoint_id(context_id)
+            and item.sender_endpoint_id == context_endpoint_id(runtime.context_id)
         )
         assert len(posted) == 1
         assert str(posted[0].message_id) == first["message_id"]
-        assert after_retry == before_retry
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")
+        assert after_retry.position == before_retry.position

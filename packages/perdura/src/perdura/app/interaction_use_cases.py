@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
-from typing import TYPE_CHECKING, Protocol
+from contextlib import AbstractAsyncContextManager
+from typing import NamedTuple, Protocol
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, allow_covers
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
 from perdura.abi.plugin.channel import (
     InteractionDeliveryErrorView,
-    InteractionRequestLifecycleState,
     InteractionRequestLifecycleView,
-    SentMessageDelivery,
-    SentMessageDeliveryState,
 )
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
@@ -34,7 +30,13 @@ from perdura.abi.plugin.permission import (
     PermissionDisclosure,
     PermissionRuleLifetime,
 )
+from perdura.app.allow_once_answers import allowed_once_with_the_answer
+from perdura.app.always_allow_settings import (
+    AlwaysAllowSettings,
+    saved_before_the_answer,
+)
 from perdura.app.application_boundary import (
+    BoundaryCallContext,
     BoundaryError,
     MutationCallContext,
     authorize_operator_call,
@@ -48,11 +50,13 @@ from perdura.app.authorization_review import (
     reviewed_permission_command,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.app.reclaimed_workspace_reopening import (
     OperatorWorkspaceSenders,
     deliver_to_workspace,
     reaching,
 )
+from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.messaging.interactions import InteractionResponseReceipt
 from perdura.contracts.public.interaction.responses import (
@@ -61,42 +65,50 @@ from perdura.contracts.public.interaction.responses import (
     InteractionReply,
     SecretInteractionReply,
 )
+from perdura.kernel.communication.card_queries import (
+    approval_refusal,
+    code_waits_on_card,
+)
+from perdura.kernel.communication.channel_rows import channel_members
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     InteractionSecretBinding,
     ResolveInteraction,
-    approval_answer_is_current,
 )
-from perdura.kernel.communication.messages import ImDeliveryTarget
+from perdura.kernel.communication.interaction_rows import require_answer_is_current
+from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
+    PostedCommunicationMessage,
 )
-from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.communication.read_cursor_commands import (
     ADVANCE_READ_CURSOR,
     AdvanceChannelReadCursor,
 )
-from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.authorization import is_domain_authorization
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     escalation_item,
-    record_answer_grants,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord, DeliveryState
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import MESSAGE
+from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_ingress_command_id,
     derive_intent_digest,
     derive_message_id,
-    derive_secret_binding_id,
 )
-from perdura.primitive.derived_index import DerivedIndex
+from perdura.kernel.messaging.message_log import (
+    AppendReceipt,
+    CommandCommitReceipt,
+    PositionedMessage,
+)
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -104,163 +116,10 @@ from perdura.primitive.identities import (
     ContextId,
     EndpointId,
     MessageId,
+    OccurredAt,
     RunId,
-    SecretName,
 )
 from returns.result import Result
-
-if TYPE_CHECKING:
-    from perdura.app.channel_use_cases import ContextCommunicationRuntime
-
-
-def _deliveries_by_message(
-    delivery: DeliveryState,
-) -> Mapping[MessageId, tuple[DeliveryRecord, ...]]:
-    """Every delivery record, grouped by its Message, once per state value."""
-
-    def build() -> Mapping[MessageId, tuple[DeliveryRecord, ...]]:
-        grouped: dict[MessageId, list[DeliveryRecord]] = {}
-        for record in delivery.deliveries:
-            grouped.setdefault(record.message_id, []).append(record)
-        return {key: tuple(records) for key, records in grouped.items()}
-
-    return _DELIVERIES_BY_MESSAGE.of(delivery, build)
-
-
-_DELIVERIES_BY_MESSAGE: DerivedIndex[
-    DeliveryState, Mapping[MessageId, tuple[DeliveryRecord, ...]]
-] = DerivedIndex()
-
-
-def sent_message_delivery(
-    delivery: DeliveryState,
-    message_id: MessageId,
-) -> SentMessageDelivery:
-    """Project the provider deliveries of one posted Message from Context state.
-
-    The one reading of "was this Message delivered": a send receipt and an IM
-    activation both state it from here. An unsettled delivery outranks an
-    abandoned one, because the Message's outcome is not known until every
-    delivery of it has settled.
-    """
-
-    records = _deliveries_by_message(delivery).get(message_id, ())
-    if not records:
-        return SentMessageDelivery(
-            message_id=message_id, state=SentMessageDeliveryState.NOT_ROUTED
-        )
-    if any(
-        record.phase not in (DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED)
-        for record in records
-    ):
-        return SentMessageDelivery(
-            message_id=message_id, state=SentMessageDeliveryState.PENDING
-        )
-    abandoned = tuple(
-        record for record in records if record.phase is DeliveryPhase.ABANDONED
-    )
-    if not abandoned:
-        return SentMessageDelivery(
-            message_id=message_id, state=SentMessageDeliveryState.DELIVERED
-        )
-    error = abandoned[0].last_error
-    if error is None:
-        raise ValueError(
-            "sent_message_delivery: an abandoned delivery carries no error; "
-            f"message_id={message_id!r} delivery_id={abandoned[0].delivery_id!r}"
-        )
-    return SentMessageDelivery(
-        message_id=message_id,
-        state=SentMessageDeliveryState.FAILED,
-        error_category=error.category.value,
-        error_detail=error.detail,
-        possibly_delivered=error.possibly_delivered,
-    )
-
-
-def _host_policy_refusal(
-    communication: CommunicationState, request_message_id: MessageId
-) -> bool:
-    """An approval the Host already refused is not waiting on an operator."""
-
-    posted = message_by_id(communication, request_message_id)
-    if posted is None or not isinstance(posted.content, InteractionRequestContent):
-        return False
-    request = posted.content.request
-    return isinstance(request, ApprovalRequest) and not request.waits_for_decision
-
-
-def interaction_request_lifecycle(
-    *,
-    communication: CommunicationState,
-    delivery: DeliveryState,
-    request_message_id: MessageId,
-    owning_run_phase: RunPhase | None,
-    owned_by_subscription: bool = False,
-    applies: bool = True,
-) -> InteractionRequestLifecycleView:
-    """Project the request's durable delivery and answer evidence.
-
-    A card a subscription raised has no owning Run and stays answerable.
-    ``applies`` is false for a waiting approval no positive answer can
-    allow any more; such a request reads as unanswerable.
-    """
-    records = tuple(
-        record
-        for record in _deliveries_by_message(delivery).get(request_message_id, ())
-        if not (
-            isinstance(record.provider_target, ImDeliveryTarget)
-            and record.provider_target.provider == "dashboard"
-        )
-    )
-    if len(records) > 1:
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.INVALID
-        )
-    response = interaction_response_for(communication, request_message_id)
-    if response is not None:
-        # Answered before the Run ended is still answered; that reply happened.
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.ANSWERED
-        )
-    if (owning_run_phase is None and not owned_by_subscription) or not applies:
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.UNANSWERABLE
-        )
-    if _host_policy_refusal(communication, request_message_id):
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.POLICY_REFUSED
-        )
-    if not records:
-        return InteractionRequestLifecycleView(
-            state=InteractionRequestLifecycleState.AWAITING_RESPONSE
-        )
-    record = records[0]
-    provider_message_id = (
-        record.provider_receipt.receipt_id
-        if record.provider_receipt is not None
-        else ""
-    )
-    error = (
-        InteractionDeliveryErrorView(
-            category=record.last_error.category.value,
-            detail=record.last_error.detail,
-        )
-        if record.last_error is not None
-        else None
-    )
-    if record.phase is DeliveryPhase.SUCCEEDED:
-        lifecycle_state = InteractionRequestLifecycleState.AWAITING_RESPONSE
-    elif record.phase is DeliveryPhase.ABANDONED:
-        lifecycle_state = InteractionRequestLifecycleState.DELIVERY_FAILED
-    else:
-        lifecycle_state = InteractionRequestLifecycleState.DELIVERY_PENDING
-    return InteractionRequestLifecycleView(
-        state=lifecycle_state,
-        delivery_id=str(record.delivery_id),
-        provider_message_id=provider_message_id,
-        error=error,
-    )
 
 
 def agent_interaction_request_lifecycle(
@@ -278,11 +137,14 @@ def agent_interaction_request_lifecycle(
         return lifecycle
     if disclosure.model_id is None:
         raise ValueError("Model approval disclosure has no actual selected identity")
+    unconfirmed = lifecycle.error.possibly_delivered
+    fared = "may or may not have been delivered" if unconfirmed else "delivery failed"
     return lifecycle.model_copy(
         update={
             "error": InteractionDeliveryErrorView(
                 category=lifecycle.error.category,
-                detail=f"Model approval delivery failed for {disclosure.model_id}.",
+                detail=f"Model approval {fared} for {disclosure.model_id}.",
+                possibly_delivered=unconfirmed,
             ),
         }
     )
@@ -316,34 +178,69 @@ class SecretInteractionApplicationService(Protocol):
     ) -> Result[InteractionResponseReceipt, BoundaryError]: ...
 
 
-def _request(
-    state: ContextState, channel_id: ChannelId, message_id: MessageId
-) -> InteractionRequestContent:
-    message = message_by_id(state.communication, message_id)
+class InteractionRuntime(OperatorRowReads, Protocol):
+    """What answering a card needs of the Contexts it reaches."""
+
+    def hold(self) -> AbstractAsyncContextManager[None]: ...
+    async def require_context_access_held(self, context_id: ContextId) -> None: ...
+    async def submit(
+        self, call_context: MutationCallContext, context_id: ContextId, command: Command
+    ) -> AppendReceipt: ...
+    def command_time(self) -> OccurredAt: ...
+    async def get_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PositionedMessage | None: ...
+    async def read_command_receipt(
+        self,
+        call_context: BoundaryCallContext,
+        context_id: ContextId,
+        command_id: CommandId,
+    ) -> CommandCommitReceipt | None: ...
+
+
+class _Card(NamedTuple):
+    """One card as its reader meets it, with the Context it asks for."""
+
+    context: ContextNow
+    content: InteractionRequestContent
+    reader: EndpointId
+    answer: PostedCommunicationMessage | None
+
+
+def _card(rows: ContextRows, channel_id: ChannelId, message_id: MessageId) -> _Card:
+    context = context_now(rows)
+    context_id = context.record.context_id
+    message = rows.get(MESSAGE, str(message_id))
     if message is None or message.channel_id != channel_id:
         raise LookupError("Interaction request does not exist in this Channel")
-    if not isinstance(message.content, InteractionRequestContent):
-        raise ValueError("Interaction response target is not a request")
     content = message.content
-    if content.context_id != state.record.context_id:
+    if not isinstance(content, InteractionRequestContent):
+        raise ValueError("Interaction response target is not a request")
+    if content.context_id != context_id:
         raise LookupError("Interaction request does not exist in this Context")
-    return content
-
-
-def _reader(state: ContextState, channel_id: ChannelId) -> EndpointId:
-    members = tuple(
-        projection.endpoint.endpoint_id
-        for projection in state.communication.endpoints
-        if isinstance(projection.endpoint.descriptor, ImEndpointDescriptor)
-        and projection.endpoint.descriptor.platform == "dashboard"
-        and projection.endpoint.descriptor.owner_context_id == state.record.context_id
-        and state.communication.is_member(channel_id, projection.endpoint.endpoint_id)
+    readers = tuple(
+        member.endpoint_id
+        for member in channel_members(rows, channel_id)
+        if isinstance(member.descriptor, ImEndpointDescriptor)
+        and member.descriptor.platform == "dashboard"
+        and member.descriptor.owner_context_id == context_id
     )
-    if len(members) != 1:
+    if len(readers) != 1:
         raise ContextAccessDenied(
             "Interaction requires registered operator Channel membership"
         )
-    return members[0]
+    return _Card(context, content, readers[0], response_to(rows, message_id))
+
+
+class _PreparedAnswer(NamedTuple):
+    """An answer to commit, and what the card allowed when it was decided."""
+
+    content: InteractionRequestContent
+    command: ResolveInteraction
+    # Why a positive answer would be refused now, for the rules of ancestors.
+    source_refusal: str | None
+    asked_by_code: bool
+    already_answered: bool
 
 
 def _result(
@@ -385,7 +282,7 @@ def _result(
 
 
 async def _read_through_request(
-    runtime: ContextCommunicationRuntime,
+    runtime: InteractionRuntime,
     call_context: MutationCallContext,
     context_id: ContextId,
     channel_id: ChannelId,
@@ -416,17 +313,16 @@ async def _read_through_request(
 class InteractionUseCases:
     def __init__(
         self,
-        runtime: ContextCommunicationRuntime,
+        runtime: InteractionRuntime,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
+        always_allow: AlwaysAllowSettings,
         reopen_reclaimed: OperatorWorkspaceSenders | None = None,
-        remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
-        | None = None,
     ) -> None:
         self._runtime = runtime
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._reopen_reclaimed = reopen_reclaimed
-        self._remember_always = remember_always
+        self._always_allow = always_allow
 
     async def respond(
         self,
@@ -435,43 +331,83 @@ class InteractionUseCases:
         *,
         call_context: MutationCallContext,
     ) -> Result[InteractionResponseReceipt, BoundaryError]:
-        async def answer(
-            _restored: ContextState | None,
-        ) -> InteractionResponseReceipt:
-            state = await self._runtime.snapshot(call_context.call, context_id)
-            await self._runtime.require_context_access_held(context_id)
-            content = _request(state, reply.channel_id, reply.reply_to_message_id)
-            sender = _reader(state, reply.channel_id)
-            command_id = derive_ingress_command_id(
-                call_context.idempotency_key, RESOLVE_INTERACTION
-            )
-            response_message_id = derive_message_id(command_id, 0)
+        command_id = derive_ingress_command_id(
+            call_context.idempotency_key, RESOLVE_INTERACTION
+        )
+        response_message_id = derive_message_id(command_id, 0)
+
+        def prepared(rows: ContextRows, occurred_at: OccurredAt) -> _PreparedAnswer:
+            card = _card(rows, reply.channel_id, reply.reply_to_message_id)
+            request = card.content.request
             command = ResolveInteraction(
                 context_id=context_id,
-                run_id=content.run_id,
+                run_id=card.content.run_id,
                 channel_id=reply.channel_id,
-                sender_endpoint_id=sender,
+                sender_endpoint_id=card.reader,
                 request_message_id=reply.reply_to_message_id,
                 response_message_id=response_message_id,
                 response=reply.response,
                 policy_message_ids=tuple(
                     derive_message_id(command_id, index + 1)
                     for index in range(
-                        len(content.request.permissions)
-                        if isinstance(content.request, ApprovalRequest)
+                        len(request.permissions)
+                        if isinstance(request, ApprovalRequest)
                         else 0
                     )
                 ),
                 secret_bindings=(),
-                occurred_at=self._runtime.command_time(),
+                occurred_at=occurred_at,
             )
+            if isinstance(request, ApprovalRequest) and isinstance(
+                reply.response, ApprovalResponse
+            ):
+                require_answer_is_current(rows, command)
+            return _PreparedAnswer(
+                content=card.content,
+                command=command,
+                source_refusal=approval_refusal(
+                    rows, rows.context, card.content, reply.reply_to_message_id
+                ),
+                asked_by_code=code_waits_on_card(rows, reply.reply_to_message_id),
+                already_answered=response_to(rows, reply.reply_to_message_id)
+                is not None,
+            )
+
+        async def answer() -> InteractionResponseReceipt:
+            await self._runtime.require_context_access_held(context_id)
+            occurred_at = self._runtime.command_time()
+            (
+                content,
+                command,
+                source_refusal,
+                asked_by_code,
+                already_answered,
+            ) = await self._runtime.read(
+                call_context.call,
+                context_id,
+                lambda rows: prepared(rows, occurred_at),
+            )
+            sender = command.sender_endpoint_id
             planned: tuple[tuple[ContextId, Command], ...] = ()
-            sandbox_entries: tuple[AlwaysAllowEntry, ...] = ()
+            once_entries: tuple[AlwaysAllowEntry, ...] = ()
+            always_entries: tuple[AlwaysAllowEntry, ...] = ()
             if isinstance(content.request, ApprovalRequest) and isinstance(
                 reply.response, ApprovalResponse
             ):
-                approval_answer_is_current(command, state)
                 sandbox_entries = content.request.sandbox_entries_for(reply.response)
+                if (
+                    reply.response.decision is ApprovalDecision.ALWAYS
+                    and not already_answered
+                ):
+                    # Repeating a recorded answer brings back no entry removed since.
+                    always_entries = sandbox_entries
+                if (
+                    reply.response.decision is ApprovalDecision.APPROVE
+                    and not asked_by_code
+                    and content.subscription_id is None
+                ):
+                    # A call of code reads its own card's answer from the rows.
+                    once_entries = sandbox_entries
 
                 async def applied_digest(
                     writer_id: ContextId, command_id: CommandId
@@ -488,51 +424,54 @@ class InteractionUseCases:
                     )
 
                 planned = await plan_ancestor_reviews(
-                    requesting=state,
+                    requesting_id=context_id,
+                    source_refusal=source_refusal,
                     request=content.request,
                     response=reply.response,
                     sender_endpoint_id=sender,
                     request_message_id=reply.reply_to_message_id,
                     response_message_id=response_message_id,
                     occurred_at=command.occurred_at,
-                    snapshot=lambda writer_id: self._runtime.snapshot(
-                        call_context.call, writer_id
+                    now=lambda writer_id: self._runtime.read(
+                        call_context.call, writer_id, context_now
                     ),
-                    run_id=content.run_id,
+                    subscription_id=content.subscription_id,
                     applied_digest=applied_digest,
                 )
-            await self._runtime.submit(
-                call_context,
-                context_id,
-                Command(
-                    command_id=command_id,
-                    name=RESOLVE_INTERACTION,
-                    data=command,
-                ),
-            )
-            if (
-                sandbox_entries
-                and isinstance(content.request, ApprovalRequest)
-                and isinstance(reply.response, ApprovalResponse)
-            ):
-                record_answer_grants(
-                    self._goal_grants,
-                    str(context_id),
-                    content.request.goal_epoch,
-                    message_id=str(reply.reply_to_message_id),
-                    once=reply.response.decision is ApprovalDecision.APPROVE,
-                    entries=sandbox_entries,
-                    subscription=None
-                    if content.subscription_id is None
-                    else str(content.subscription_id),
+
+            async def recorded() -> bool:
+                receipt = await self._runtime.read_command_receipt(
+                    call_context.call, context_id, command_id
                 )
-            if (
-                self._remember_always is not None
-                and isinstance(reply.response, ApprovalResponse)
-                and reply.response.decision is ApprovalDecision.ALWAYS
-                and sandbox_entries
+                return receipt is not None
+
+            async with (
+                saved_before_the_answer(
+                    self._always_allow,
+                    always_entries,
+                    seed=str(response_message_id),
+                    recorded=recorded,
+                ),
+                allowed_once_with_the_answer(
+                    self._approval_grants,
+                    context_id,
+                    content.request.goal_epoch
+                    if isinstance(content.request, ApprovalRequest)
+                    else 0,
+                    request_message_id=reply.reply_to_message_id,
+                    entries=once_entries,
+                    recorded=recorded,
+                ),
             ):
-                await self._remember_always(sandbox_entries, str(response_message_id))
+                await self._runtime.submit(
+                    call_context,
+                    context_id,
+                    Command(
+                        command_id=command_id,
+                        name=RESOLVE_INTERACTION,
+                        data=command,
+                    ),
+                )
             for writer_id, ancestor in planned:
                 await self._runtime.submit(call_context, writer_id, ancestor)
             await _read_through_request(
@@ -561,7 +500,7 @@ class InteractionUseCases:
                 if self._reopen_reclaimed is None
                 else self._reopen_reclaimed.sender(call_context),
                 lambda: reaching(None, context_id),
-                lambda _admitted, restored: answer(restored),
+                lambda _admitted, _restored: answer(),
             )
 
         return await boundary_result(execute)
@@ -579,15 +518,17 @@ class InteractionUseCases:
 
         async def execute() -> AuthorizationReviewReceipt:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call_context.call, context_id)
                 await self._runtime.require_context_access_held(context_id)
-                content = _request(state, review.channel_id, review.request_message_id)
+                now, content, sender, answer = await self._runtime.read(
+                    call_context.call,
+                    context_id,
+                    lambda rows: _card(
+                        rows, review.channel_id, review.request_message_id
+                    ),
+                )
                 request = content.request
                 if not isinstance(request, ApprovalRequest):
                     raise ValueError("Permission review requires an approval card")
-                answer = interaction_response_for(
-                    state.communication, review.request_message_id
-                )
                 if answer is None and request.waits_for_decision:
                     raise ContextCommandRefused(
                         "Answer the pending approval to change this rule and continue"
@@ -601,14 +542,12 @@ class InteractionUseCases:
                     raise ContextCommandRefused(
                         "Permission review follows a recorded denial"
                     )
-                sender = _reader(state, review.channel_id)
                 source = EndpointMessageSource(
                     kind=MessageSourceKind.ENDPOINT, endpoint_id=sender
                 )
                 if review.grant is not None:
                     return await self._reconsider_grant(
-                        context_id,
-                        state,
+                        now,
                         request,
                         review,
                         source=source,
@@ -625,9 +564,11 @@ class InteractionUseCases:
                     )
                 writer_id = change.writer_context_id
                 writer = (
-                    state
+                    now
                     if writer_id == context_id
-                    else await self._runtime.snapshot(call_context.call, writer_id)
+                    else await self._runtime.read(
+                        call_context.call, writer_id, context_now
+                    )
                 )
                 command_id = derive_ingress_command_id(
                     call_context.idempotency_key,
@@ -645,7 +586,9 @@ class InteractionUseCases:
                 )
                 if command is not None:
                     await self._runtime.submit(call_context, writer_id, command)
-                    writer = await self._runtime.snapshot(call_context.call, writer_id)
+                    writer = await self._runtime.read(
+                        call_context.call, writer_id, context_now
+                    )
                 return AuthorizationReviewReceipt(
                     writer_context_id=writer_id,
                     rule_id=change.rule_id,
@@ -656,8 +599,7 @@ class InteractionUseCases:
 
     async def _reconsider_grant(
         self,
-        context_id: ContextId,
-        state: ContextState,
+        now: ContextNow,
         request: ApprovalRequest,
         review: AuthorizationBlockReview,
         *,
@@ -666,6 +608,7 @@ class InteractionUseCases:
     ) -> AuthorizationReviewReceipt:
         """Record a future grant for one exact object. The stopped work stays stopped."""
 
+        context_id = now.record.context_id
         grant = review.grant
         if grant is None:
             raise ContextCommandRefused(
@@ -696,7 +639,7 @@ class InteractionUseCases:
             )
         if (
             grant.lifetime is PermissionRuleLifetime.TASK
-            and state.record.permission_goal_epoch != request.goal_epoch
+            and now.record.permission_goal_epoch != request.goal_epoch
         ):
             raise ContextCommandRefused("Approval belongs to an expired task goal")
         if not is_domain_authorization(shown):
@@ -711,13 +654,30 @@ class InteractionUseCases:
                 )
             entry = matches[0]
             if grant.lifetime is PermissionRuleLifetime.CONTINUING:
-                if self._remember_always is None:
-                    raise ContextCommandRefused(
-                        "Continuing sandbox approval is unavailable"
-                    )
-                await self._remember_always((entry,), str(review.request_message_id))
+                await self._always_allow.save(
+                    (entry,), seed=str(review.request_message_id)
+                )
             else:
-                self._goal_grants.grant(str(context_id), request.goal_epoch, (entry,))
+                command_id = derive_ingress_command_id(
+                    call_context.idempotency_key, GRANT_WORKSPACE
+                )
+                await self._runtime.submit(
+                    call_context,
+                    context_id,
+                    Command(
+                        command_id=command_id,
+                        name=GRANT_WORKSPACE,
+                        data=GrantWorkspace(
+                            context_id=context_id,
+                            goal_epoch=request.goal_epoch,
+                            entries=(entry,),
+                            request_message_id=review.request_message_id,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=self._runtime.command_time(),
+                            source=source,
+                        ),
+                    ),
+                )
             return AuthorizationReviewReceipt(
                 writer_context_id=context_id,
                 rule_id=derive_intent_digest(
@@ -727,14 +687,14 @@ class InteractionUseCases:
                     entry.target,
                     grant.lifetime.value,
                 ),
-                revision=state.record.revision,
+                revision=now.record.revision,
             )
         command_id = derive_ingress_command_id(
             call_context.idempotency_key,
             CommandName(f"context.change_permissions:{context_id}"),
         )
         command = reconsidered_grant_command(
-            writer=state,
+            writer=now,
             grant=grant,
             command_id=command_id,
             message_id=derive_message_id(command_id, 0),
@@ -744,18 +704,16 @@ class InteractionUseCases:
         )
         if command is not None:
             await self._runtime.submit(call_context, context_id, command)
-            state = await self._runtime.snapshot(call_context.call, context_id)
+            now = await self._runtime.read(call_context.call, context_id, context_now)
         return AuthorizationReviewReceipt(
             writer_context_id=context_id,
             rule_id=reconsidered_grant_id(review.request_message_id, grant),
-            revision=state.record.revision,
+            revision=now.record.revision,
         )
 
 
 class SecretInteractionUseCases:
-    def __init__(
-        self, runtime: ContextCommunicationRuntime, settings: SettingsUseCases
-    ) -> None:
+    def __init__(self, runtime: InteractionRuntime, settings: SettingsUseCases) -> None:
         self._runtime = runtime
         self._settings = settings
 
@@ -766,135 +724,106 @@ class SecretInteractionUseCases:
         *,
         call_context: MutationCallContext,
     ) -> Result[InteractionResponseReceipt, BoundaryError]:
-        async def execute() -> InteractionResponseReceipt:
-            async with self._runtime.hold():
-                state = await self._runtime.snapshot(call_context.call, context_id)
-                await self._runtime.require_context_access_held(context_id)
-                content = _request(state, reply.channel_id, reply.reply_to_message_id)
-                request = content.request
-                if not isinstance(request, CollectSecretRequest):
-                    raise ValueError("Secret response requires a secret request")
-                sender = _reader(state, reply.channel_id)
-                command_id = derive_ingress_command_id(
-                    call_context.idempotency_key, RESOLVE_INTERACTION
-                )
-                response_message_id = derive_message_id(command_id, 0)
-                existing = interaction_response_for(
-                    state.communication, reply.reply_to_message_id
-                )
-                if existing is not None and existing.message_id != response_message_id:
-                    raise ContextCommandRefused(
-                        "Secret interaction is already answered"
-                    )
-                run_id = content.run_id
-                if run_id is None:
-                    raise ValueError("Secret response requires a Run's request")
-                state.run(run_id)
-                if (
-                    existing is None
-                    and state.record.lifecycle is not ContextLifecycle.OPEN
-                ):
-                    raise ContextCommandRefused("Interaction Context is not open")
-                fields = {field.key: field for field in request.fields}
-                answers = {answer.field_key: answer for answer in reply.answers}
-                if answers.keys() - fields.keys() or (
-                    not reply.rejected
-                    and any(
-                        field.required and field.key not in answers
-                        for field in request.fields
-                    )
-                ):
-                    raise ValueError("Secret answers do not match the requested fields")
-                ordered_fields = tuple(
-                    (field.key, answers[field.key].value.get_secret_value())
+        async def attempt(values: SecretValues) -> InteractionResponseReceipt:
+            await self._runtime.require_context_access_held(context_id)
+            now, content, sender, existing = await self._runtime.read(
+                call_context.call,
+                context_id,
+                lambda rows: _card(rows, reply.channel_id, reply.reply_to_message_id),
+            )
+            request = content.request
+            if not isinstance(request, CollectSecretRequest):
+                raise ValueError("Secret response requires a secret request")
+            command_id = derive_ingress_command_id(
+                call_context.idempotency_key, RESOLVE_INTERACTION
+            )
+            response_message_id = derive_message_id(command_id, 0)
+            if existing is not None and existing.message_id != response_message_id:
+                raise ContextCommandRefused("Secret interaction is already answered")
+            if existing is None and now.record.lifecycle is not ContextLifecycle.OPEN:
+                raise ContextCommandRefused("Interaction Context is not open")
+            fields = {field.key: field for field in request.fields}
+            answers = {answer.field_key: answer for answer in reply.answers}
+            if answers.keys() - fields.keys() or (
+                not reply.rejected
+                and any(
+                    field.required and field.key not in answers
                     for field in request.fields
-                    if field.key in answers
                 )
-                prepared = (
-                    ()
-                    if not ordered_fields
-                    else await self._settings.prepare_context_secret_batch(
-                        context_id=context_id,
-                        command_id=command_id,
-                        fields=ordered_fields,
-                        binding_identities=tuple(
-                            (
-                                SecretName(name),
-                                next(
-                                    (
-                                        item.binding_identity
-                                        for item in state.record.declarations.secret_bindings
-                                        if item.name == name
-                                    ),
-                                    derive_secret_binding_id(
-                                        command_id, SecretName(name)
-                                    ),
-                                ),
-                            )
-                            for name, _value in ordered_fields
-                        ),
+            ):
+                raise ValueError("Secret answers do not match the requested fields")
+            ordered_fields = tuple(
+                (field.key, answers[field.key].value.get_secret_value())
+                for field in request.fields
+                if field.key in answers
+            )
+            prepared = values.bind_context(now.record, command_id, *ordered_fields)
+            response = CollectSecretResponse(
+                intent=InteractionIntent.COLLECT_SECRET,
+                answers=tuple(
+                    SecretReferenceAnswer(
+                        field_key=item.name,
+                        secret_name=item.name,
+                        secret_revision=str(item.revision),
                     )
-                )
-                response = CollectSecretResponse(
-                    intent=InteractionIntent.COLLECT_SECRET,
-                    answers=tuple(
-                        SecretReferenceAnswer(
-                            field_key=item.name,
-                            secret_name=item.name,
-                            secret_revision=str(item.revision),
-                        )
-                        for item in prepared
-                    ),
-                    scope=reply.scope,
-                    rejected=reply.rejected,
-                    comment=reply.comment,
-                )
-                response_message_id = derive_message_id(command_id, 0)
-                await self._runtime.submit(
-                    call_context,
-                    context_id,
-                    Command(
-                        command_id=command_id,
-                        name=RESOLVE_INTERACTION,
-                        data=ResolveInteraction(
-                            context_id=context_id,
-                            run_id=run_id,
-                            channel_id=reply.channel_id,
-                            sender_endpoint_id=sender,
-                            request_message_id=reply.reply_to_message_id,
-                            response_message_id=response_message_id,
-                            response=response,
-                            policy_message_ids=tuple(
-                                derive_message_id(command_id, index + 1)
-                                for index in range(len(prepared))
-                            ),
-                            secret_bindings=tuple(
-                                InteractionSecretBinding(
-                                    name=item.name,
-                                    revision=item.revision,
-                                    binding_identity=item.binding_identity,
-                                )
-                                for item in prepared
-                            ),
-                            occurred_at=self._runtime.command_time(),
+                    for item in prepared
+                ),
+                scope=reply.scope,
+                rejected=reply.rejected,
+                comment=reply.comment,
+            )
+            response_message_id = derive_message_id(command_id, 0)
+            await self._runtime.submit(
+                call_context,
+                context_id,
+                Command(
+                    command_id=command_id,
+                    name=RESOLVE_INTERACTION,
+                    data=ResolveInteraction(
+                        context_id=context_id,
+                        run_id=content.run_id,
+                        channel_id=reply.channel_id,
+                        sender_endpoint_id=sender,
+                        request_message_id=reply.reply_to_message_id,
+                        response_message_id=response_message_id,
+                        response=response,
+                        policy_message_ids=tuple(
+                            derive_message_id(command_id, index + 1)
+                            for index in range(len(prepared))
                         ),
+                        secret_bindings=tuple(
+                            InteractionSecretBinding(
+                                name=item.name,
+                                revision=item.revision,
+                                binding_identity=item.binding_identity,
+                            )
+                            for item in prepared
+                        ),
+                        occurred_at=self._runtime.command_time(),
                     ),
+                ),
+            )
+            await _read_through_request(
+                self._runtime,
+                call_context,
+                context_id,
+                reply.channel_id,
+                sender,
+                reply.reply_to_message_id,
+                response_message_id,
+            )
+            if prepared:
+                settled = await self._runtime.read(
+                    call_context.call, context_id, context_now
                 )
-                await _read_through_request(
-                    self._runtime,
-                    call_context,
-                    context_id,
-                    reply.channel_id,
-                    sender,
-                    reply.reply_to_message_id,
-                    response_message_id,
-                )
-                await self._settings.finalize_secret_batch(prepared)
-                return _result(
-                    context_id=context_id,
-                    run_id=run_id,
-                    message_id=response_message_id,
-                    response=response,
-                )
+                values.committed_context(settled.record)
+            return _result(
+                context_id=context_id,
+                run_id=content.run_id,
+                message_id=response_message_id,
+                response=response,
+            )
 
-        return await boundary_result(execute)
+        return await boundary_result(
+            lambda: self._settings.write_context_secrets(self._runtime.hold, attempt)
+        )

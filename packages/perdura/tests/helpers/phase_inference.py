@@ -4,8 +4,8 @@ An Agent is recognised by a marker its requests carry, such as its role text
 or a token in its goal. Its phases are markers the test sends it, such as the
 text of a message; a request is answered with the turn of the phase whose
 marker occurs last in it, once. Any further request in the same phase, such as
-a wake after an approval card, is answered with a bare return, so a wake the
-test does not order spends no scripted turn.
+a wake after an approval card, is answered with a closing reply, which ends
+the inference, so a wake the test does not order spends no scripted turn.
 """
 
 from __future__ import annotations
@@ -23,11 +23,10 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
-    execute_python_turn,
     write_scripted_models,
 )
 
-DONE = execute_python_turn("Done.", "return")
+DONE: ScriptedTurn = "Done."
 
 
 class PhaseInferenceServer(QueuedInferenceServer):

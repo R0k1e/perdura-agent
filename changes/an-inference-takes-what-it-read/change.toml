@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "an-inference-takes-what-it-read"
+
+[change.source]
+kind = "human_direction"
+summary = "A delegation costs one model request too many. The Inference of an Agent's opening has the task in its prompt and does it, and then the same task message wakes the Agent again."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the core closure this change belongs to, and one wake for one thing is a rule of it. On 2026-12-27 the coordinating Agent, not the owner, asked for this repair."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Inference takes every input its prompt shows, so an Agent is woken once for one thing."
+acceptance = ["On a real Host a new Agent that is given a task answers it with the requests of one Inference.", "The same holds for a message to a new Workspace and for a helper of a Workspace."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An input that arrives after the prompt was built still wakes the Agent."
+acceptance = ["A message sent while the first request is open is answered by a second Inference.", "What an awaiting call or a subscription takes stays theirs.", "What an Inference took and did not answer goes to the next one."]
+
+[change.contract.autonomy]
+allowed = ["Choose where an Inference takes its inputs", "Follow the new count of requests in tests"]
+requires_confirmation = ["Letting an input wait that wakes the Agent now"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Count every request of a new Agent on a real Host, then take the inputs where the prompt is read, and state the rule in the pages that own it."

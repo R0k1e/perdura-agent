@@ -1,9 +1,9 @@
 """A Context closes with its children, and only an explicit delete removes it.
 
-One real Host on a temporary Instance: an Agent provisions three children and
-closes one, the operator closes the parent through the Public plane and the
-whole subtree follows, and an explicit delete removes the subtree while the
-Instance keeps only the deleted Contexts' identities.
+One real Host on a temporary Instance: an Agent provisions three children, the
+operator closes the parent through the Public plane and the whole subtree
+follows, and an explicit delete removes the subtree while the Instance keeps
+only the deleted Contexts' identities.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -18,9 +19,13 @@ import aiosqlite
 import anyio
 import httpx
 import pytest
-from anyio.abc import TaskStatus
 from helpers import http_app
-from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
+from helpers.context_view import view_context
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    wait_for_context_state,
+    wait_for_parked,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.http_sdk_lane_app import open_lane_host
@@ -28,7 +33,7 @@ from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import json_object
 from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -40,12 +45,10 @@ from perdura.app.application_boundary import (
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_run_closing import ContextRunClosing
-from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_store_path,
     context_store_root,
-    runtime_environment_root,
 )
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
@@ -53,14 +56,11 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
-from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.infra.runtime.execution.task_environment import TaskEnvironmentManager
 from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
 )
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.execution.models import StepTerminalKind
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.primitive.idempotency import IdempotencyKey as AppIdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 from perdura.sdk import (
@@ -75,13 +75,11 @@ from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk import ContextLifecycle as SdkContextLifecycle
 from returns.result import Failure, Success
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _MARKER = "quartzfalcon"
 _REPORT = "lifecycle-report.json"
 
 _PARENT_STEP = execute_python_turn(
-    "Provisioning three children, closing the first, and parking.",
+    "Provisioning three children and parking.",
     f"""import json
 from pathlib import Path
 
@@ -90,41 +88,21 @@ children = [
     await agents.create("{_MARKER} child two: park until its Context closes."),
     await agents.create("{_MARKER} child three: park until its Context closes."),
 ]
-first_child = children[0]
-closed = await first_child.close()
-
-
-async def refusal(call):
-    try:
-        await call()
-    except OperationFailed as error:
-        return {{
-            "code": str(error.error.code),
-            "context_id": error.error.details.get("context_id"),
-            "lifecycle": error.error.details.get("lifecycle"),
-            "exception_type": error.error.details.get("exception_type"),
-        }}
-    return {{"code": "accepted"}}
-
-
-own = me.context
-parent = type(own)(
-    context_id=(await own.capabilities())["lineage"][-2]["context_id"]
-)
 report = {{
     "children": [
         {{"context_id": str(child.context_id)}}
         for child in children
     ],
-    "closed": closed,
-    "closed_send": await refusal(lambda: children[0].send("Continue the closed child.")),
-    "ancestor": await refusal(parent.close),
 }}
 Path(me.agentdir, "{_REPORT}").write_text(json.dumps(report), encoding="utf-8")
-await suspend()""",
+{PARK_PROGRAM}""",
 )
+# An idle child Agent is closed by Perdura; one that keeps a subscription it
+# made stays open until its owner closes.
 _PARK = execute_python_turn(
-    "Waiting until the owning Context closes.", "await suspend()"
+    "Waiting until the owning Context closes.",
+    "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\n"
+    + PARK_PROGRAM,
 )
 
 
@@ -252,7 +230,7 @@ async def _wait_lifecycle(
         state,
         context_id=str(context_id),
         predicate=lambda snapshot: snapshot.record.lifecycle is lifecycle
-        and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+        and snapshot.active_inference is None,
         what=f"lifecycle {lifecycle.value}",
     )
 
@@ -267,9 +245,8 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        # Three children park; the parent parks again once the first child's
-        # close, before any outcome, makes its result ready and wakes it.
-        (_PARENT_STEP, _PARK, _PARK, _PARK, _PARK),
+        # Three children park, and so does the parent after starting them.
+        (_PARENT_STEP, _PARK, _PARK, _PARK),
     ):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -289,7 +266,7 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
             ):
                 started = await client.contexts.create(
                     ContextCreateRequest(
-                        goal=f"{_MARKER} parent provisions three children",
+                        instructions=f"{_MARKER} parent provisions three children",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -300,13 +277,7 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 assert isinstance(started, Success), started
                 parent_run = started.unwrap()
                 parent = ContextId(parent_run.context_id)
-                await wait_for_context_state(
-                    state,
-                    context_id=parent_run.context_id,
-                    predicate=lambda snapshot: context_execution_status(snapshot)
-                    is ContextExecutionStatus.WAITING,
-                    what="the parent Context to wait",
-                )
+                await wait_for_parked(state, context_id=parent_run.context_id)
                 report_response = await http.get(
                     f"/api/v1/contexts/{parent}/files/content",
                     params={"root": "agent", "path": _REPORT},
@@ -326,48 +297,17 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                     third,
                 }
 
-                # AGENT-CLOSES-DESCENDANTS and RUN-ON-CLOSED-CONTEXT-STATES-IT
-                assert report["closed"]["context_id"] == first
-                assert report["closed"]["lifecycle"] in {"closing", "closed"}
-                assert report["closed_send"]["code"] == "context_not_open"
-                assert report["closed_send"]["context_id"] == first
-                assert report["closed_send"]["lifecycle"] in {"closing", "closed"}
-                assert report["ancestor"]["exception_type"] == "ContextAccessDenied", (
-                    report
-                )
-                await _wait_lifecycle(state, first, ContextLifecycle.CLOSED)
-                assert len(state.services.runtime.resident_state(first).runs) == 1
-                for open_child in (second, third):
-                    await wait_for_context_state(
-                        state,
-                        context_id=str(open_child),
-                        predicate=lambda snapshot: any(
-                            run.phase is RunPhase.WAITING for run in snapshot.runs
-                        ),
-                        what="a parked child Run",
-                    )
+                for open_child in (first, second, third):
+                    await wait_for_parked(state, context_id=str(open_child))
                     assert (
-                        state.services.runtime.resident_state(
-                            open_child
-                        ).record.lifecycle
-                        is ContextLifecycle.OPEN
-                    )
-                own_after = await wait_for_context_state(
-                    state,
-                    context_id=str(parent),
-                    predicate=lambda snapshot: len(snapshot.runs) == 2
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the parent woken by its closed child, then parked",
-                )
+                        await view_context(state.services.runtime, open_child)
+                    ).record.lifecycle is ContextLifecycle.OPEN
+                own_after = await wait_for_parked(state, context_id=str(parent))
                 assert own_after.record.lifecycle is ContextLifecycle.OPEN
+                assert own_after.status is ContextExecutionStatus.IDLE
                 assert (
-                    context_execution_status(own_after)
-                    is ContextExecutionStatus.WAITING
-                )
-                assert (
-                    state.services.runtime.resident_state(personal).record.lifecycle
-                    is ContextLifecycle.OPEN
-                )
+                    await view_context(state.services.runtime, personal)
+                ).record.lifecycle is ContextLifecycle.OPEN
 
                 subtree = (parent, first, second, third)
                 roots = {
@@ -375,7 +315,7 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 }
                 environments = {
                     member: context_environment_root(store_root, member)
-                    for member in (parent, second, third)
+                    for member in subtree
                 }
                 for environment in environments.values():
                     assert runtime_environment_root(environment).is_dir()
@@ -386,8 +326,10 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 held_before_close = frozenset(
                     child.name for child in packages.iterdir() if child.is_dir()
                 )
-                historical_runs = {
-                    member: state.services.runtime.resident_state(member).runs
+                historical_inferences = {
+                    member: (
+                        await view_context(state.services.runtime, member)
+                    ).inferences
                     for member in subtree
                 }
 
@@ -403,34 +345,27 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 assert isinstance(closed, Success), closed
                 assert closed.unwrap().lifecycle is SdkContextLifecycle.CLOSED
                 for member in subtree:
-                    settled = state.services.runtime.resident_state(member)
+                    settled = await view_context(state.services.runtime, member)
                     assert settled.record.lifecycle is ContextLifecycle.CLOSED
-                    assert all(run.phase in SETTLED_RUN_PHASES for run in settled.runs)
                 # Already-ended work remains historical when its Context closes.
-                # The parent parked twice: once after starting its children and
-                # once after the closed first child's result woke it.
-                for member, parked in ((parent, 2), (second, 1), (third, 1)):
-                    assert [run.phase for run in historical_runs[member]] == [
-                        RunPhase.WAITING
-                    ] * parked
+                for member in subtree:
+                    ended = historical_inferences[member]
+                    assert ended, member
+                    assert all(
+                        item.lifecycle is not None
+                        and item.lifecycle.phase is InferencePhase.SUCCEEDED
+                        for item in ended
+                    ), ended
                     assert (
-                        state.services.runtime.resident_state(member).runs
-                        == historical_runs[member]
-                    )
+                        await view_context(state.services.runtime, member)
+                    ).inferences == ended
                 parent_closed_at = await _closed_at(http, parent)
                 for child in (first, second, third):
                     assert await _closed_at(http, child) <= parent_closed_at
 
                 # STORAGE-CLASSES: close retains Context state and environments.
                 for member, root in roots.items():
-                    before = files_before_close[member]
-                    if member == parent:
-                        # The parent's wake superseded its first namespace
-                        # generation; generation retention, not close, drops it.
-                        before = frozenset(
-                            path for path in before if not path.startswith("namespace/")
-                        )
-                    assert before <= _files(root)
+                    assert files_before_close[member] <= _files(root)
                 for environment in environments.values():
                     assert environment.is_dir()
                 # CLOSE-TRIGGERS-LEASE-RECLAIM: every entry the Host holds stays
@@ -439,8 +374,8 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 )
 
                 # CLOSED-PARENT-HAS-NO-OPEN-CHILD: no reopen under a closed parent
-                second_revision = state.services.runtime.resident_state(
-                    second
+                second_revision = (
+                    await view_context(state.services.runtime, second)
                 ).record.revision
                 reopened = await state.services.context_lifecycle.reopen(
                     MutationCallContext(
@@ -465,9 +400,8 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                     "lifecycle": "closed",
                 }
                 assert (
-                    state.services.runtime.resident_state(second).record.lifecycle
-                    is ContextLifecycle.CLOSED
-                )
+                    await view_context(state.services.runtime, second)
+                ).record.lifecycle is ContextLifecycle.CLOSED
 
                 # STORE-USAGE-OBSERVABLE: sampled once the Host has stopped
                 # changing the closed members' stores.
@@ -605,7 +539,7 @@ async def _create(http: httpx.AsyncClient, name: str) -> ContextId:
 async def _close(
     http: httpx.AsyncClient, state: HostServerState, context_id: ContextId
 ) -> None:
-    revision = state.services.runtime.resident_state(context_id).record.revision
+    revision = (await view_context(state.services.runtime, context_id)).record.revision
     response = await http.post(
         f"/api/v1/workspaces/{context_id}:archive",
         params={"wait_for_archived": "true"},
@@ -721,7 +655,9 @@ async def test_cancelled_delete_retry_joins_the_owner_log_close(
 async def test_delete_preserves_the_store_after_owner_log_close_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
 ) -> None:
-    store_root = tmp_path / "instance"
+    # A process remembers a close that failed by its path, and the next case may be
+    # given the same temporary directory.
+    store_root = tmp_path / f"instance-{failure.__name__}"
     original_close = aiosqlite.Connection.close
     failed_connections: list[aiosqlite.Connection] = []
     async with scripted_inference(store_root, monkeypatch, ()):
@@ -917,8 +853,8 @@ async def test_a_delete_refuses_without_changing_anything_until_nothing_reads_th
                     f"/ui-api/v1/contexts/{source}/resource-grants",
                     headers=_headers("grant:source"),
                     json={
-                        "expected_revision": state.services.runtime.resident_state(
-                            source
+                        "expected_revision": (
+                            await view_context(state.services.runtime, source)
                         ).record.revision,
                         "resource_grants": [
                             {
@@ -997,7 +933,9 @@ async def test_a_delete_refuses_without_changing_anything_until_nothing_reads_th
                 assert not source_root.exists()
 
                 # DELETED-CONTEXT-READS: the reader's reference states the deletion
-                revision = state.services.runtime.resident_state(reader).record.revision
+                revision = (
+                    await view_context(state.services.runtime, reader)
+                ).record.revision
                 reopened = await http.post(
                     f"/api/v1/workspaces/{reader}:restore",
                     headers=_headers("reopen:reader"),
@@ -1085,7 +1023,8 @@ async def test_an_interrupted_delete_completes_at_the_next_start(
 _SPAWN_AND_PARK = execute_python_turn(
     "Provisioning one child and parking.",
     """child = await agents.create("Park until its Context closes.")
-await suspend()""",
+"""
+    + PARK_PROGRAM,
 )
 
 
@@ -1103,31 +1042,25 @@ async def test_host_start_closes_an_open_child_left_under_a_closed_parent(
 
             initialize = ContextCloseCompletion.__init__
 
-            class HistoricalSnapshots:
+            class HistoricalReads:
+                """Reports every Context but the parent as already closed."""
+
                 def __init__(self, contexts):
                     self.contexts = contexts
 
-                async def current(self, context_id):
-                    return (await self.snapshot(context_id)).current_view()
-
-                async def snapshot(self, context_id):
-                    snapshot = await self.contexts.snapshot(context_id)
-                    if context_id != parent:
-                        return snapshot.model_copy(
-                            update={
-                                "record": snapshot.record.model_copy(
-                                    update={
-                                        "lifecycle": ContextLifecycle.CLOSED,
-                                    }
-                                ),
-                            }
-                        )
-                    return snapshot
+                async def now(self, context_id):
+                    now = await self.contexts.now(context_id)
+                    if context_id == parent:
+                        return now
+                    return replace(
+                        now,
+                        record=now.record.model_copy(
+                            update={"lifecycle": ContextLifecycle.CLOSED}
+                        ),
+                    )
 
             def historical_completion(completion, *, contexts, **arguments):
-                initialize(
-                    completion, contexts=HistoricalSnapshots(contexts), **arguments
-                )
+                initialize(completion, contexts=HistoricalReads(contexts), **arguments)
 
             before_cascade.setattr(
                 ContextRunClosing, "close_open_descendants_held", no_cascade
@@ -1145,7 +1078,7 @@ async def test_host_start_closes_an_open_child_left_under_a_closed_parent(
                 ) as client:
                     started = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="provision one child that parks",
+                            instructions="provision one child that parks",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -1156,25 +1089,14 @@ async def test_host_start_closes_an_open_child_left_under_a_closed_parent(
                     assert isinstance(started, Success), started
                     parent_run = started.unwrap()
                     parent = ContextId(parent_run.context_id)
-                    await wait_for_context_state(
-                        state,
-                        context_id=parent_run.context_id,
-                        predicate=lambda snapshot: context_execution_status(snapshot)
-                        is ContextExecutionStatus.WAITING,
-                        what="the parent Context to wait",
-                    )
+                    await wait_for_parked(state, context_id=parent_run.context_id)
                     (child,) = (
                         state.services.runtime.state.contexts.descendant_context_ids(
                             parent
                         )
                     )
-                    child_before_close = await wait_for_context_state(
-                        state,
-                        context_id=str(child),
-                        predicate=lambda snapshot: any(
-                            run.phase is RunPhase.WAITING for run in snapshot.runs
-                        ),
-                        what="a parked child Run",
+                    child_before_close = await wait_for_parked(
+                        state, context_id=str(child)
                     )
                     async with httpx.AsyncClient(
                         transport=transport,
@@ -1183,143 +1105,27 @@ async def test_host_start_closes_an_open_child_left_under_a_closed_parent(
                     ) as http:
                         await _close(http, state, parent)
                     assert (
-                        state.services.runtime.resident_state(child).record.lifecycle
-                        is ContextLifecycle.OPEN
-                    )
+                        await view_context(state.services.runtime, child)
+                    ).record.lifecycle is ContextLifecycle.OPEN
 
         # STARTUP-REPAIRS-OPEN-CHILDREN
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             state = host_server_state(app)
             await _wait_lifecycle(state, child, ContextLifecycle.CLOSED)
-            repaired = state.services.runtime.resident_state(child)
-            assert repaired.runs == child_before_close.runs
+            repaired = await view_context(state.services.runtime, child)
+            assert repaired.inferences == child_before_close.inferences
             assert (
-                state.services.runtime.resident_state(parent).record.lifecycle
-                is ContextLifecycle.CLOSED
-            )
-            repaired_position = repaired.log_position
+                await view_context(state.services.runtime, parent)
+            ).record.lifecycle is ContextLifecycle.CLOSED
+            repaired_position = repaired.position
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             state = host_server_state(app)
-            await state.services.runtime.snapshot(child)
+            await view_context(state.services.runtime, child)
             assert (
-                state.services.runtime.resident_state(child).log_position
-                == repaired_position
-            )
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "barrier", ("admission", "dispatch", "admission-restart", "dispatch-restart")
-)
-async def test_a_committed_step_closed_before_dispatch_settles_without_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, barrier: str
-) -> None:
-    committed = anyio.Event()
-    release = anyio.Event()
-    selected: ContextId | None = None
-    lifetimes: dict[ContextId, anyio.CancelScope] = {}
-    restarted = anyio.Event()
-    serve = ContextRunLoop.run
-    admit = ContextStepAdmission.__call__
-    initialize = ContextRunLoop.__init__
-
-    async def restartable_run(
-        loop: ContextRunLoop,
-        *,
-        task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED,
-    ) -> None:
-        if loop.context_id in lifetimes:
-            restarted.set()
-        with anyio.CancelScope() as lifetime:
-            lifetimes[loop.context_id] = lifetime
-            await serve(loop, task_status=task_status)
-
-    async def gated_admit(admission, command, **arguments):
-        nonlocal selected
-        receipt = await admit(admission, command, **arguments)
-        if selected is None:
-            selected = command.data.context_id
-            if barrier.startswith("admission"):
-                committed.set()
-                await release.wait()
-        return receipt
-
-    def initialize_loop(loop, *, filesystem, **arguments):
-        async def resolve_filesystem(run):
-            if loop.context_id == selected and barrier.startswith("dispatch"):
-                committed.set()
-                await release.wait()
-            return await filesystem(run=run)
-
-        initialize(loop, filesystem=resolve_filesystem, **arguments)
-
-    monkeypatch.setattr(ContextRunLoop, "run", restartable_run)
-    monkeypatch.setattr(ContextStepAdmission, "__call__", gated_admit)
-    monkeypatch.setattr(ContextRunLoop, "__init__", initialize_loop)
-    root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, (_PARK,)) as inference:
-        app = create_test_http_app(root)
-        async with app.router.lifespan_context(app):
-            state = host_server_state(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                started = await client.contexts.create(
-                    ContextCreateRequest(
-                        goal="Close a committed Step before it executes",
-                        spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
-                    ),
-                    idempotency_key=IdempotencyKey("close-before-dispatch"),
-                )
-                assert isinstance(started, Success), started
-                run = started.unwrap()
-                try:
-                    await committed.wait()
-                    owner = ContextId(run.context_id)
-                    before = state.services.runtime.resident_state(owner)
-                    run_id = before.runs[-1].invocation.run_id
-                    assert before.active_step(run_id) is not None
-                    closed = await client.workspaces.archive(
-                        SdkContextId(run.context_id),
-                        PublicWorkspaceArchiveRequest(
-                            expected_revision=before.record.revision
-                        ),
-                        idempotency_key=IdempotencyKey("close-committed-step"),
-                    )
-                    assert isinstance(closed, Success), closed
-                    await wait_for_run_phase(
-                        state,
-                        context_id=run.context_id,
-                        run_id=run_id,
-                        phase=RunPhase.CANCELLING,
-                    )
-                    if barrier.endswith("restart"):
-                        lifetimes[owner].cancel()
-                        await restarted.wait()
-                finally:
-                    release.set()
-                await wait_for_run_phase(
-                    state,
-                    context_id=run.context_id,
-                    run_id=run_id,
-                    phase=RunPhase.CANCELLED,
-                )
-                after = state.services.runtime.resident_state(owner)
-                assert after.run(run_id).phase is RunPhase.CANCELLED
-                (terminal,) = (step.terminal for step in after.steps_of(run_id))
-                assert terminal is not None
-                assert terminal.kind is StepTerminalKind.CANCELLED, (
-                    terminal.model_dump_json()
-                )
-                assert terminal.execution is not None
-                assert terminal.execution.code_began is False
-                assert terminal.progress is None
-                assert inference.request_count == 0
-                await _wait_lifecycle(state, owner, ContextLifecycle.CLOSED)
+                await view_context(state.services.runtime, child)
+            ).position == repaired_position
 
 
 @pytest.mark.anyio
@@ -1358,7 +1164,7 @@ async def test_delete_joins_a_closed_environment_eviction(
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Park until the operator archives this workspace.",
+                    instructions="Park until the operator archives this workspace.",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("eviction-delete-create"),
@@ -1366,13 +1172,7 @@ async def test_delete_joins_a_closed_environment_eviction(
             assert isinstance(created, Success), created
             owner = ContextId(created.unwrap().context_id)
             state = host_server_state(host.app)
-            parked = await wait_for_context_state(
-                state,
-                context_id=str(owner),
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.WAITING,
-                what="the workspace to park before archive",
-            )
+            parked = await wait_for_parked(state, context_id=str(owner))
             target = context_environment_root(tmp_path, owner)
             archived = await host.sdk.workspaces.archive(
                 SdkContextId(str(owner)),

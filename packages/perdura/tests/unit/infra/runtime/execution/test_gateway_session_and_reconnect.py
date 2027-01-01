@@ -6,6 +6,12 @@ from dataclasses import dataclass, field
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.instance_rows import (
+    after_commands,
+    instance_receipt,
+    instance_rows,
+    run_command,
+)
 from helpers.instance_state import build_empty_instance_state
 from perdura.abi.notice.message import (
     Message,
@@ -30,21 +36,11 @@ from perdura.app.gateway_ingress_use_cases import (
     normalize_im_event,
 )
 from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.gateways import (
-    GATEWAY_SESSION_REGISTERED,
-    GatewaySessionRegistered,
     InstanceGatewayState,
-    RegisterGatewayProfile,
     RegisterGatewaySession,
-    RemoveGatewaySession,
-    UpdateGatewaySession,
-    decide_register_gateway_profile,
-    decide_register_gateway_session,
-    decide_remove_gateway_session,
-    decide_update_gateway_session,
-    reduce_gateway_message,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import LocalDeadline
@@ -119,11 +115,11 @@ def _runtime_message(
 class _InstanceRuntime:
     """BackendGatewayCommandAccess backed by the real instance gateway authority."""
 
-    instance_state: InstanceState = field(default_factory=build_empty_instance_state)
+    instance_state: InstanceRows = field(default_factory=build_empty_instance_state)
     committed: list[Message] = field(default_factory=list)
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance_state
 
     def command_time(self) -> OccurredAt:
@@ -133,23 +129,9 @@ class _InstanceRuntime:
         return actor_test_deadline()
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        gateways = self.instance_state.gateways
-        if isinstance(data, RegisterGatewayProfile):
-            message = decide_register_gateway_profile(data, gateways)
-        elif isinstance(data, RegisterGatewaySession):
-            message = decide_register_gateway_session(data, gateways)
-        elif isinstance(data, RemoveGatewaySession):
-            message = decide_remove_gateway_session(data, gateways)
-        elif isinstance(data, UpdateGatewaySession):
-            message = decide_update_gateway_session(data, gateways)
-        else:
-            raise AssertionError(f"unexpected instance command; name={command.name!r}")
-        self.committed.append(message)
-        self.instance_state = self.instance_state.model_copy(
-            update={"gateways": reduce_gateway_message(gateways, message)}
-        )
-        return _receipt(str(message.meta.id))
+        self.instance_state, facts = run_command(self.instance_state, command.data)
+        self.committed.extend(facts)
+        return instance_receipt(self.instance_state, facts)
 
 
 @pytest.mark.anyio
@@ -236,16 +218,15 @@ def test_persisted_session_state_separates_transport_from_attachment_ownership()
         title="Project Alpha",
         display_name="Alice Chen",
     )
-    replayed = reduce_gateway_message(
-        InstanceGatewayState(profiles=(_profile("main"),)),
-        _runtime_message(
-            "session-registered-1",
-            GATEWAY_SESSION_REGISTERED,
-            GatewaySessionRegistered(session=session),
-            1.0,
+    stored = after_commands(
+        instance_rows(gateways=InstanceGatewayState(profiles=(_profile("main"),))),
+        RegisterGatewaySession(
+            session=session,
+            message_id=MessageId("session-registered-1"),
+            occurred_at=OccurredAt(1.0),
         ),
     )
-    assert replayed.sessions == (session,)
+    assert stored.gateways.sessions == (session,)
 
 
 def test_dedup_identity_prefers_explicit_provider_ids_and_is_payload_stable() -> None:

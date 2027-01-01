@@ -9,7 +9,7 @@ from typing import Final, Protocol
 import anyio
 from anyio import ClosedResourceError, EndOfStream, WouldBlock
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
+from perdura.kernel.actor.log_advance_observer import ObserverPublishFailure
 from perdura.primitive.identities import ContextId, LogPosition, OccurredAt
 from pydantic import BaseModel, ConfigDict
 from returns.result import Failure, Result, Success

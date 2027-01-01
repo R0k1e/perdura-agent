@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "retired-run-commands"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: the command part of the Run and Step deletion that released-stores-upgrade-in-one-step authorizes as REQ-004."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized deleting the retired Run and Step code once released stores convert it into native records, without losing a user-visible feature, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "3f128e89435d68d79624ef4fd480a132d5cd84c4" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "No Command admits, controls, fails, compacts or settles a Run or a Step, and the kernel keeps the recorded Messages of that time only to read them."
+acceptance = ["The Host registers no Run or Step Command.", "A released store still opens, and its log and its converted work read as before.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Delete the Run and Step Commands, their deciders and the tests that only exercised them", "Port tests of behaviour that seed Runs or Steps to native work or a released store"]
+requires_confirmation = ["Losing any user-visible feature or reading of old work", "Removing the decoding of a recorded Message"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Delete the Commands and deciders, port their tests, and check a released store through the public readers."

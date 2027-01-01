@@ -1,8 +1,8 @@
 """The runtime recording a Handle is not time the submitting call spent.
 
-A Step's `web.download` returns a Handle: the provider starts the transfer and
-asks its ContextActor to commit the Handle operation's request. That commit is the
-runtime's own work, and on a starved Host it can take longer than one second,
+A Step's `web.download` returns a Handle: before its provider starts the
+transfer, the call's own record states that it is admitted and answers with a
+Handle. That commit is the runtime's own work, and on a starved Host it can take longer than one second,
 the shortest class ceiling. Neither that commit nor the call's own local work
 may stop the call as `OperationOutcomeUnknown` once the provider has finished.
 
@@ -32,15 +32,12 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.syscall.commands import RECORD_SYSCALL_REQUEST
-from perdura.kernel.syscall.messages import SyscallRequested
+from perdura.kernel.syscall.commands import RECORD_OPERATION, RecordOperation
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
     local_launch_effect,
 )
-
-pytestmark = pytest.mark.contract_family("runtime.handles")
 
 _ORIGIN_HOST = "0.0.0.0"
 _FILENAME = "recorded.bin"
@@ -97,37 +94,40 @@ class _Origin:
 def _download_program(url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Starting one transfer.",
-        f"""transfer = await web.download({url!r}, filename={_FILENAME!r})
+        f"""transfer = await web.download({url!r}, filename={_FILENAME!r}).handle()
 report = {{"download_id": transfer.download_id}}
-await transfer.get()
+await transfer
 """
         + written_report_return(),
     )
 
 
-class _HeldHandleRequestCommit:
-    """Hold the ContextActor's commit of a Handle operation's request Command.
+class _HeldHandleCommit:
+    """Hold the commit that admits a call which answers with a Handle.
 
-    Only the Handle operation's own request is held -- its id is the one the
-    driver minted with a `handle:` prefix -- so the submitting syscall's
-    dispatcher records, which run outside the call's ceiling, are untouched.
+    Such a call either waits in a queue or starts at once; no other call of the
+    Step does the one or the other.
     """
 
     def __init__(self) -> None:
         self.held = 0
-        self._process = SQLiteMessageLog.commit_batch
+        self._process = SQLiteMessageLog.execute
 
-    async def __call__(self, log, *, command_name, messages, **arguments):
-        if command_name == RECORD_SYSCALL_REQUEST and any(
-            isinstance(message.data, SyscallRequested)
-            and str(message.data.operation_id).startswith("handle:")
-            for message in messages
+    async def __call__(self, log, command, fingerprint, run):
+        if (
+            command.name == RECORD_OPERATION
+            and isinstance(command.data, RecordOperation)
+            and (
+                command.data.queued is not None
+                or (
+                    command.data.started is not None
+                    and command.data.started.returned_handle
+                )
+            )
         ):
             self.held += 1
             await anyio.sleep(_HELD_COMMIT_SECONDS)
-        return await self._process(
-            log, command_name=command_name, messages=messages, **arguments
-        )
+        return await self._process(log, command, fingerprint, run)
 
 
 @pytest.mark.anyio
@@ -137,12 +137,12 @@ async def test_a_slow_handle_record_still_returns_its_handle(
 ) -> None:
     store_root = tmp_path / "instance"
     store_root.mkdir(parents=True, exist_ok=True)
-    held_commit = _HeldHandleRequestCommit()
+    held_commit = _HeldHandleCommit()
 
-    async def commit(log, **arguments):
-        return await held_commit(log, **arguments)
+    async def execute(log, command, fingerprint, run):
+        return await held_commit(log, command, fingerprint, run)
 
-    monkeypatch.setattr(SQLiteMessageLog, "commit_batch", commit)
+    monkeypatch.setattr(SQLiteMessageLog, "execute", execute)
     with _Origin() as origin:
         async with scripted_inference(
             store_root,

@@ -28,6 +28,7 @@ function presence(update: Partial<DashboardIMPresenceViewOutput>): DashboardIMPr
     last_received_at: null,
     last_drop_reason: "",
     last_dropped_at: null,
+    refusal: "",
     ...update,
   };
 }
@@ -69,6 +70,16 @@ describe("PluginIMPresenceCard", () => {
     expect(container.querySelector(".plugin-im-presence-open")).toBeNull();
     expect(container.querySelector(".plugin-im-presence-activity code")?.textContent).toBe("unsupported_message_type");
     expect(container.querySelectorAll(".plugin-im-presence-activity dd").length).toBe(2);
+    await unmount();
+  });
+
+  it("says why a refused connection hears nothing", async () => {
+    const reason = "A stored permission rule forbids this secret binding.";
+    const { container, unmount } = await render(presence({ awaiting_first_message: false, bot_name: "", app_id: "", refusal: reason }));
+
+    expect(container.textContent).toContain(reason);
+    expect(container.textContent).toContain("work");
+    expect(container.querySelector(".plugin-im-presence-activity")).toBeNull();
     await unmount();
   });
 });

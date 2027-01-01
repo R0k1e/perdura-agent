@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-acceptance-handle-fixes"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Fix the handle and surface defects found by the real-model acceptance run."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "165e0c2984d9ab7ee9f3574a3c3881d73992d116" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A delegator can name its delegated WorkItem in waiting_for and me.get after restart; WorkItem handles work with asyncio.gather; a Workspace can me.get its own delegation input; api-token path prints only the path; provider test tests the configured model by default; Maintenance inferences are labelled in the Dashboard; bold after Chinese punctuation renders; frequent subscription firings do not flood activity."
+acceptance = ["Tests reproduce each defect and pass after the fix."]
+
+[change.contract.autonomy]
+allowed = ["Change product code, docs and tests needed for this outcome"]
+requires_confirmation = ["Changing a decision listed in decision-constraints"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce each defect, then fix it."

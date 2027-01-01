@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 const interactionContext = { contextId: "job-1", api: { rootUrl: () => "https://backend.example", url: (path: string) => path, fetch: globalThis.fetch } };
+const rows = { interactionContext };
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChannelChatSurface } from "./ChannelChatSurface";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
-import type { ChannelFlowRow, ChannelFlowStepDetailRow } from "./flowRow";
+import type { ChannelFlowCodeRunDetailRow } from "./flowRow";
 
 vi.mock("@/app/providers", () => ({
   useAppServices: () => ({
@@ -27,18 +28,19 @@ const VIEWPORT_HEIGHT = 600;
 let measuredViewportHeight = VIEWPORT_HEIGHT;
 const VIEWPORT_WIDTH = 800;
 const MESSAGE_HEIGHT = 60;
-const STEP_HEIGHT = 30;
-const GROUP_HEAD_HEIGHT = 40;
 const CARD_HEIGHT = 200;
 // The rows that fit the viewport at the smallest declared row height, plus a
 // generous allowance for the window's overscan on both sides and for rows kept
 // mounted on purpose. A window that grows with the conversation exceeds it by
 // orders of magnitude.
-const MOUNTED_ROW_BOUND = Math.ceil(VIEWPORT_HEIGHT / STEP_HEIGHT) + 30;
+const MOUNTED_ROW_BOUND = Math.ceil(VIEWPORT_HEIGHT / MESSAGE_HEIGHT) + 30;
 
 const declaredMessageHeights = new Map<string, number>();
 
 function declaredRowHeight(element: Element): number {
+  if (element.querySelector(".step-group-head") !== null) {
+    return MESSAGE_HEIGHT;
+  }
   const message = element.querySelector<HTMLElement>("[data-chat-message-id]");
   if (message !== null) {
     const messageId = message.dataset.chatMessageId ?? "";
@@ -49,12 +51,6 @@ function declaredRowHeight(element: Element): number {
     return message.querySelector('[data-chat-bubble-pending="true"]') === null
       ? MESSAGE_HEIGHT
       : CARD_HEIGHT;
-  }
-  if (element.querySelector(".step-group-head") !== null) {
-    return GROUP_HEAD_HEIGHT;
-  }
-  if (element.querySelector('[data-flow-row-kind="step"]') !== null) {
-    return STEP_HEIGHT;
   }
   return MESSAGE_HEIGHT;
 }
@@ -70,13 +66,11 @@ function isViewport(element: Element): boolean {
   return element.classList.contains("agent-thread-viewport");
 }
 
-// The scrolled content is as tall as the one box inside the viewport that
-// states its own height; nothing else in jsdom has one.
+// The scrolled content is as tall as the window inside the viewport, which
+// states its own height. Every scroll read asks for it, so it is found by name.
 function contentHeight(viewport: Element): number {
-  const sized = Array.from(viewport.querySelectorAll<HTMLElement>("[style]")).find(
-    (element) => element.style.height.endsWith("px"),
-  );
-  return sized === undefined ? 0 : Number.parseFloat(sized.style.height);
+  const sized = viewport.querySelector<HTMLElement>(".chat-flow-window");
+  return sized === null ? 0 : Number.parseFloat(sized.style.height);
 }
 
 const scrollTops = new WeakMap<Element, number>();
@@ -323,6 +317,19 @@ async function readerScrollsUpUntil(container: HTMLElement, selector: string): P
   throw new Error(`No row matching ${selector} came into view`);
 }
 
+/** Gives each row its box in the viewport, below a bar of `barHeight` over the rows. */
+function placeRows(barHeight = 0) {
+  return vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const viewport = this.closest<HTMLElement>(".agent-thread-viewport");
+    const row = this.closest<HTMLElement>("[data-index]");
+    const offset = row?.style.transform.match(/translateY\((-?[\d.]+)px\)/)?.[1];
+    const placed = offset === undefined ? 0 : Number(offset) - (viewport?.scrollTop ?? 0);
+    const top = this.classList.contains("chat-flow-window") ? barHeight : placed;
+    const height = isViewport(this) ? measuredViewportHeight : isMeasuredRow(this) ? declaredRowHeight(this) : 0;
+    return { top, bottom: top + height, left: 0, right: VIEWPORT_WIDTH, width: VIEWPORT_WIDTH, height, x: 0, y: top, toJSON: () => ({}) };
+  });
+}
+
 // Where a row sits relative to the viewport's top edge: the offset its
 // positioned box was given, less how far the viewport is scrolled.
 function rowTop(container: HTMLElement, element: Element): number {
@@ -383,7 +390,7 @@ function firstVisibleMessage(container: HTMLElement): HTMLElement {
 }
 
 function messageEvent(messageId: string, sentAt: number): ChannelChatEventViewModel {
-  return { interactionOwner: { context_id: "job-1", run_id: "run-1" },
+  return { interactionOwner: { context_id: "job-1", inference_id: "run-1" },
     attachments: [],
     body: `Message ${messageId}`,
     channel: "channel-1",
@@ -401,10 +408,30 @@ function messageEvent(messageId: string, sentAt: number): ChannelChatEventViewMo
     senderName: "Agent",
     sentAt,
     sentAtLabel: "Now",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     tagLabel: null,
     workItemIds: [],
+  };
+}
+
+function codeRunRow(codeRunId: string, sentAt: number): ChannelFlowCodeRunDetailRow {
+  return {
+    kind: "code_run",
+    folded: false,
+    id: `code_run:${codeRunId}`,
+    number: 1,
+    sentAt,
+    sentAtLabel: "10:00",
+    title: `Execution ${codeRunId}`,
+    headCallLabel: "work.step()",
+    executionMs: 120,
+    status: "succeeded",
+    origin: "inference",
+    wakeKind: "code",
+    changes: [{ changeClass: "variables", count: 1 }],
+    namespaceChangesRecorded: true,
+    codeRun: { context_id: "job-1", inference_id: "inf-1", code_run_id: codeRunId },
   };
 }
 
@@ -441,22 +468,6 @@ function pendingApprovalEvent(messageId: string, sentAt: number): ChannelChatEve
   };
 }
 
-function stepRow(id: string, sentAt: number): ChannelFlowStepDetailRow {
-  return { kind: "step",
-folded: false,
-id,
-stepIdx: sentAt,
-sentAt,
-sentAtLabel: "12:45",
-intentSummary: `Step ${id}`,
-headCallLabel: null,
-executionMs: 1_000,
-status: "completed",
-changes: [{ changeClass: "variables", count: 1 }],
-namespaceChangesRecorded: true,
-step: { context_id: "job-1", run_id: "task-1", step_id: id } };
-}
-
 type SurfaceProps = Parameters<typeof ChannelChatSurface>[0];
 
 function surfaceProps(overrides: Partial<SurfaceProps>): SurfaceProps {
@@ -467,7 +478,6 @@ function surfaceProps(overrides: Partial<SurfaceProps>): SurfaceProps {
       draftScope: "conversation-1",
       error: null,
       onSend: vi.fn().mockResolvedValue(undefined),
-      placeholder: "Type a message",
       sending: false,
       target: { connectionId: "connection-1", contextId: "job-1", channelId: "channel-1" },
     },
@@ -475,9 +485,8 @@ function surfaceProps(overrides: Partial<SurfaceProps>): SurfaceProps {
     conversationOwner: `connection-1:${overrides.resetKey ?? "job-1:task-1"}`,
     emptyState: <p>Empty thread.</p>,
     events: [],
-    heading: null,
     historyExhausted: false,
-    interactionContext,
+    rows,
     loading: false,
     resetKey: "job-1:task-1",
     ...overrides,
@@ -489,7 +498,7 @@ async function mount(props: SurfaceProps): Promise<Harness> {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(<ChannelChatSurface interactionContext={interactionContext} {...props} />);
+    root.render(<ChannelChatSurface {...props} />);
   });
   await settle(container);
   return { container, root };
@@ -497,7 +506,7 @@ async function mount(props: SurfaceProps): Promise<Harness> {
 
 async function rerender(harness: Harness, props: SurfaceProps): Promise<void> {
   await act(async () => {
-    harness.root.render(<ChannelChatSurface interactionContext={interactionContext} {...props} />);
+    harness.root.render(<ChannelChatSurface {...props} />);
   });
   await settle(harness.container);
 }
@@ -568,42 +577,44 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     }
     expect(counts[0]).toBe(counts[1]);
 
-    // Full activity: three Steps in four rows, every group collapsed.
+    // Full activity: three CodeRuns in four rows, every group collapsed.
     const fullActivityCounts: number[] = [];
     for (const length of [1_000, 10_000]) {
       const quarter = length / 4;
       const conversation = Array.from({ length: quarter }, (_, index) =>
         messageEvent(`fa${length}-${index}`, index * 100),
       );
-      const steps: ChannelFlowRow[] = Array.from({ length: quarter * 3 }, (_, index) =>
-        stepRow(`fa${length}-step-${index}`, Math.floor(index / 3) * 100 + 10 + (index % 3)),
+      const codeRuns = Array.from({ length: quarter * 3 }, (_, index) =>
+        codeRunRow(`fa${length}-cr-${index}`, Math.floor(index / 3) * 100 + 10 + (index % 3)),
       );
       const harness = await mount(
         surfaceProps({
           density: "full_activity",
           events: conversation,
-          extraFlowRows: steps,
+          extraFlowRows: codeRuns,
           resetKey: `s1-fa-${length}`,
         }),
       );
       const rows = mountedRows(harness.container);
       fullActivityCounts.push(rows.length);
       expect(rows.length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
-      expect(harness.container.querySelectorAll('[data-flow-row-kind="step"]')).toHaveLength(0);
+      expect(harness.container.querySelectorAll('[data-flow-row-kind="code_run"]')).toHaveLength(0);
       expect(harness.container.querySelectorAll(".step-group-head").length).toBeGreaterThan(0);
       await unmount(harness);
     }
     expect(fullActivityCounts[0]).toBe(fullActivityCounts[1]);
   });
 
-  it("LCR-S2 windows an open group of 2,000 Steps and keeps it open off screen", async () => {
+  it("LCR-S2 windows an open group of 2,000 CodeRuns and keeps it open off screen", async () => {
     const before = messages("s2-before", 5, 1);
     const after = messages("s2-after", 40, 100_000);
-    const steps = Array.from({ length: 2_000 }, (_, index) => stepRow(`s2-step-${index}`, 1_000 + index));
+    const codeRuns = Array.from({ length: 2_000 }, (_, index) =>
+      codeRunRow(`s2-cr-${index}`, 1_000 + index),
+    );
     const props = surfaceProps({
       density: "full_activity",
       events: [...before, ...after],
-      extraFlowRows: steps,
+      extraFlowRows: codeRuns,
       resetKey: "s2",
     });
     const harness = await mount(props);
@@ -612,7 +623,7 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     await readerScrollsTo(container, 0);
     const header = container.querySelector<HTMLElement>(".step-group-head");
     if (header === null) {
-      throw new Error("The Step group's header is not mounted");
+      throw new Error("The CodeRun group's header is not mounted");
     }
     const headerTop = rowTop(container, header);
     expect(headerTop).toBe(5 * MESSAGE_HEIGHT);
@@ -623,16 +634,16 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     await settle(container);
     const openedHeader = container.querySelector<HTMLElement>(".step-group-head");
     if (openedHeader === null) {
-      throw new Error("The Step group's header left the window when it opened");
+      throw new Error("The CodeRun group's header left the window when it opened");
     }
     expect(rowTop(container, openedHeader)).toBe(headerTop);
-    const openSteps = container.querySelectorAll('[data-flow-row-kind="step"]').length;
-    expect(openSteps).toBeGreaterThan(0);
+    const openRuns = container.querySelectorAll('[data-flow-row-kind="code_run"]').length;
+    expect(openRuns).toBeGreaterThan(0);
     expect(mountedRows(container).length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
 
     for (const top of [10_000, 30_000, 50_000]) {
       await readerScrollsTo(container, top);
-      expect(container.querySelectorAll('[data-flow-row-kind="step"]').length).toBeGreaterThan(0);
+      expect(container.querySelectorAll('[data-flow-row-kind="code_run"]').length).toBeGreaterThan(0);
       expect(mountedRows(container).length).toBeLessThanOrEqual(MOUNTED_ROW_BOUND);
     }
 
@@ -643,10 +654,10 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     await readerScrollsTo(container, 0);
     const returnedHeader = container.querySelector<HTMLElement>(".step-group-head");
     if (returnedHeader === null) {
-      throw new Error("The Step group's header did not come back into the window");
+      throw new Error("The CodeRun group's header did not come back into the window");
     }
     expect(rowTop(container, returnedHeader)).toBe(headerTop);
-    expect(container.querySelectorAll('[data-flow-row-kind="step"]').length).toBeGreaterThan(0);
+    expect(container.querySelectorAll('[data-flow-row-kind="code_run"]').length).toBeGreaterThan(0);
 
     await unmount(harness);
   });
@@ -799,6 +810,109 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     await unmount(harness);
   });
 
+  it("reaches a located message below rows taller than estimated and a late bar above them", async () => {
+    // The bar over the rows gets its height in the commit that locates.
+    const geometry = placeRows(45);
+    const above = messages("above-target", 40, 1);
+    for (const event of above) {
+      declaredMessageHeights.set(event.messageId, VIEWPORT_HEIGHT);
+    }
+    const onMessageLocated = vi.fn();
+    const harness = await mount(surfaceProps({
+      events: [...above, ...messages("late-bar", 40, 100)],
+      onMessageLocated,
+      scrollToMessageId: "late-bar-10",
+    }));
+    const target = requireMessageRow(harness.container, "late-bar-10");
+    expect(isFullyVisible(harness.container, target)).toBe(true);
+    expect(target.classList.contains("is-jump-target")).toBe(true);
+    expect(onMessageLocated).toHaveBeenCalledWith("late-bar-10");
+    await unmount(harness);
+    geometry.mockRestore();
+  });
+
+  // One render of a link whose target lies below rows taller than estimated:
+  // the first scroll has ended short and the row is not there yet.
+  async function halfWayToALinkedMessage(prefix: string) {
+    const geometry = placeRows(45);
+    const above = messages(`${prefix}-above`, 40, 1);
+    for (const event of above) {
+      declaredMessageHeights.set(event.messageId, VIEWPORT_HEIGHT);
+    }
+    const onMessageLocated = vi.fn();
+    const events = [...above, ...messages(prefix, 40, 1_000)];
+    const props = (overrides: Partial<SurfaceProps>) =>
+      surfaceProps({ events, onMessageLocated, resetKey: prefix, ...overrides });
+    const harness = await mount(props({}));
+    await readerScrollsTo(harness.container, 0);
+    await act(async () => {
+      harness.root.render(<ChannelChatSurface {...props({ scrollToMessageId: `${prefix}-10` })} />);
+    });
+    expect(messageRow(harness.container, `${prefix}-10`)).toBeNull();
+    expect(onMessageLocated).not.toHaveBeenCalled();
+    return { events, geometry, harness, onMessageLocated, props };
+  }
+
+  it.each(["wheel", "touchstart", "pointerdown", "keydown"])(
+    "lets the reader's %s win over a linked message still on its way",
+    async (input) => {
+      const { events, geometry, harness, onMessageLocated, props } = await halfWayToALinkedMessage(`reader-${input}`);
+      const { container } = harness;
+      const viewport = viewportOf(container);
+      await act(async () => {
+        viewport.dispatchEvent(new Event(input, { bubbles: true }));
+      });
+      await readerScrollsTo(container, 700);
+      const kept = firstVisibleMessage(container).dataset.chatMessageId ?? "";
+      const top = rowTop(container, requireMessageRow(container, kept));
+
+      // Neither the link nor the newest message takes the position back.
+      await rerender(harness, props({
+        events: [...events, messageEvent(`reader-${input}-arrived`, 50_000)],
+        scrollToMessageId: `reader-${input}-10`,
+      }));
+      expect(rowTop(container, requireMessageRow(container, kept))).toBe(top);
+      expect(container.querySelector(".is-jump-target")).toBeNull();
+      expect(onMessageLocated).toHaveBeenCalledTimes(1);
+      await unmount(harness);
+      geometry.mockRestore();
+    },
+  );
+
+  it("gives up a linked message whose row leaves the conversation on the way", async () => {
+    const { events, geometry, harness, onMessageLocated, props } = await halfWayToALinkedMessage("leaves");
+    const { container } = harness;
+    const scrollToMessageId = "leaves-10";
+    const remaining = events.filter((event) => event.messageId !== scrollToMessageId);
+    await rerender(harness, props({ events: remaining, scrollToMessageId }));
+    expect(onMessageLocated).toHaveBeenCalledTimes(1);
+
+    const top = viewportOf(container).scrollTop;
+    await rerender(harness, props({
+      events: [...remaining, messageEvent("leaves-arrived", 50_000)],
+      scrollToMessageId,
+    }));
+    expect(viewportOf(container).scrollTop).toBe(top);
+    await readerScrollsTo(container, 700);
+    const kept = firstVisibleMessage(container);
+    const keptTop = rowTop(container, kept);
+    await settle(container);
+    expect(rowTop(container, kept)).toBe(keptTop);
+    await unmount(harness);
+    geometry.mockRestore();
+  });
+
+  it("reaches a linked message near the foot while the rows below it grow", async () => {
+    const { geometry, harness, props } = await halfWayToALinkedMessage("foot");
+    const { container } = harness;
+    await rerender(harness, props({ scrollToMessageId: "foot-39" }));
+    const target = requireMessageRow(container, "foot-39");
+    expect(isFullyVisible(container, target)).toBe(true);
+    expect(target.classList.contains("is-jump-target")).toBe(true);
+    await unmount(harness);
+    geometry.mockRestore();
+  });
+
   it("reveals the beginning of a located message taller than its viewport", async () => {
     declaredMessageHeights.set("tall-target-40", VIEWPORT_HEIGHT + 200);
     const onMessageLocated = vi.fn();
@@ -815,14 +929,7 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
   });
 
   it("keeps a located row reachable as the viewport shrinks, until the reader scrolls", async () => {
-    const geometry = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const viewport = this.closest<HTMLElement>(".agent-thread-viewport");
-      const row = this.closest<HTMLElement>("[data-index]");
-      const offset = row?.style.transform.match(/translateY\((-?[\d.]+)px\)/)?.[1];
-      const top = offset === undefined ? 0 : Number(offset) - (viewport?.scrollTop ?? 0);
-      const height = isViewport(this) ? measuredViewportHeight : isMeasuredRow(this) ? declaredRowHeight(this) : 0;
-      return { top, bottom: top + height, left: 0, right: VIEWPORT_WIDTH, width: VIEWPORT_WIDTH, height, x: 0, y: top, toJSON: () => ({}) };
-    });
+    const geometry = placeRows();
     const harness = await mount(surfaceProps({
       events: messages("resize-target", 100, 1),
       scrollToMessageId: "resize-target-40",
@@ -845,7 +952,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
   it("LCR-S6 locates rows outside the window from the conversation, not the page", async () => {
     const onLoadOlder = vi.fn().mockResolvedValue(undefined);
     const onMessageLocated = vi.fn();
-    const onMessageNotFound = vi.fn();
     const conversation = [
       ...messages("s6-a", 5, 1),
       pendingApprovalEvent("s6-ask", 100),
@@ -857,7 +963,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
         hasOlder: true,
         onLoadOlder,
         onMessageLocated,
-        onMessageNotFound,
         resetKey: "s6",
         ...overrides,
       });
@@ -891,7 +996,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     // Not loaded yet: older pages load first; it is found once one holds it.
     await rerender(harness, props({ scrollToMessageId: "s6-older" }));
     expect(onLoadOlder).toHaveBeenCalled();
-    expect(onMessageNotFound).not.toHaveBeenCalled();
     const withOlder = [messageEvent("s6-older", 0), ...conversation];
     await rerender(
       harness,
@@ -900,19 +1004,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     expect(isFullyVisible(container, requireMessageRow(container, "s6-older"))).toBe(true);
     expect(onMessageLocated).toHaveBeenCalledWith("s6-older");
     await rerender(harness, props({ events: withOlder, hasOlder: false, scrollToMessageId: null }));
-
-    // Missing, and reported missing only once history is exhausted.
-    await rerender(
-      harness,
-      props({ events: withOlder, hasOlder: false, scrollToMessageId: "s6-gone" }),
-    );
-    expect(onMessageNotFound).not.toHaveBeenCalled();
-    await rerender(
-      harness,
-      props({ events: withOlder, hasOlder: false, historyExhausted: true, scrollToMessageId: "s6-gone" }),
-    );
-    expect(onMessageNotFound).toHaveBeenCalledTimes(1);
-    expect(onMessageNotFound).toHaveBeenCalledWith("s6-gone");
 
     await unmount(harness);
   });
@@ -967,66 +1058,83 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     await unmount(harness);
   });
 
-  it("LCR-S8 restores where the reader was when they return to a conversation", async () => {
+  describe("LCR-S8 a reader leaves a conversation and returns", () => {
     const taskA = [...messages("s8-a", 80, 1), ...messages("s8-a-late", 20, 100_000)];
-    const stepsA = Array.from({ length: 6 }, (_, index) => stepRow(`s8-a-step-${index}`, 1_000 + index));
     const taskB = messages("s8-b", 50, 1);
+    // The page remembers where a conversation was left, so each case has its own.
+    let reader = 0;
+    beforeEach(() => {
+      reader += 1;
+    });
     const propsA = (overrides: Partial<SurfaceProps> = {}) =>
       surfaceProps({
-        conversationOwner: "connection-1:job-1:task-a",
-        density: "full_activity",
+        conversationOwner: `connection-1:job-1:task-a-${reader}`,
         events: taskA,
-        extraFlowRows: stepsA,
-        resetKey: "job-1:task-a",
+        resetKey: `job-1:task-a-${reader}`,
         ...overrides,
       });
     const propsB = () =>
       surfaceProps({
-        conversationOwner: "connection-1:job-1:task-b",
+        conversationOwner: `connection-1:job-1:task-b-${reader}`,
         events: taskB,
-        resetKey: "job-1:task-b",
+        resetKey: `job-1:task-b-${reader}`,
       });
-    const harness = await mount(propsA());
-    const { container } = harness;
-    // A conversation opened for the first time opens at its foot.
-    expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
 
-    // Read back from the foot to the Step group above the later Messages and
-    // open it. The older Messages above stay outside the window and are never
-    // measured, so the return below must hold the row while they are.
-    const header = await readerScrollsUpUntil(container, ".step-group-head");
-    await act(async () => {
-      header.click();
+    it("holds the row they were reading and the group they had opened", async () => {
+      const activity: Partial<SurfaceProps> = {
+        density: "full_activity",
+        extraFlowRows: Array.from({ length: 6 }, (_, index) => codeRunRow(`s8-a-cr-${index}`, 1_000 + index)),
+      };
+      const harness = await mount(propsA(activity));
+      const { container } = harness;
+      // Read back from the foot to the CodeRun group above the later Messages
+      // and open it. The older Messages above stay outside the window and are
+      // never measured, so the return below must hold the row while they are.
+      const header = await readerScrollsUpUntil(container, ".step-group-head");
+      await act(async () => {
+        header.click();
+      });
+      await settle(container);
+      const anchor = firstVisibleMessage(container);
+      const anchorId = anchor.dataset.chatMessageId ?? "";
+      const anchorTop = rowTop(container, anchor);
+
+      await rerender(harness, propsB());
+      expect(isFullyVisible(container, requireMessageRow(container, "s8-b-49"))).toBe(true);
+      await rerender(harness, propsA(activity));
+      expect(rowTop(container, requireMessageRow(container, anchorId))).toBe(anchorTop);
+      expect(container.querySelectorAll('[data-flow-row-kind="code_run"]').length).toBeGreaterThan(0);
+      expect(container.querySelector(".agent-scroll-bottom-button")).not.toBeNull();
+      await unmount(harness);
     });
-    await settle(container);
-    const anchor = firstVisibleMessage(container);
-    const anchorId = anchor.dataset.chatMessageId ?? "";
-    const anchorTop = rowTop(container, anchor);
 
-    await rerender(harness, propsB());
-    expect(isFullyVisible(container, requireMessageRow(container, "s8-b-49"))).toBe(true);
-    await rerender(harness, propsA());
-    expect(rowTop(container, requireMessageRow(container, anchorId))).toBe(anchorTop);
-    expect(container.querySelectorAll('[data-flow-row-kind="step"]').length).toBeGreaterThan(0);
-    expect(container.querySelector(".agent-scroll-bottom-button")).not.toBeNull();
+    it("opens at the foot at first, and again when they left it there", async () => {
+      const harness = await mount(propsA());
+      const { container } = harness;
+      expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
 
-    // Left at the foot, it reopens at the foot.
-    const jump = container.querySelector<HTMLButtonElement>(".agent-scroll-bottom-button");
-    await act(async () => {
-      jump?.click();
+      await readerScrollsTo(container, 40 * MESSAGE_HEIGHT);
+      const jump = container.querySelector<HTMLButtonElement>(".agent-scroll-bottom-button");
+      expect(jump).not.toBeNull();
+      await act(async () => {
+        jump?.click();
+      });
+      await settle(container);
+      await rerender(harness, propsB());
+      await rerender(harness, propsA());
+      expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
+      expect(container.querySelector(".agent-scroll-bottom-button")).toBeNull();
+      await unmount(harness);
     });
-    await settle(container);
-    await rerender(harness, propsB());
-    await rerender(harness, propsA());
-    expect(isFullyVisible(container, requireMessageRow(container, "s8-a-late-19"))).toBe(true);
-    expect(container.querySelector(".agent-scroll-bottom-button")).toBeNull();
 
-    // A located Message wins over the restored position.
-    await readerScrollsTo(container, 40 * MESSAGE_HEIGHT);
-    await rerender(harness, propsB());
-    await rerender(harness, propsA({ scrollToMessageId: "s8-a-20" }));
-    expect(isFullyVisible(container, requireMessageRow(container, "s8-a-20"))).toBe(true);
-
-    await unmount(harness);
+    it("shows a located Message rather than the position they left", async () => {
+      const harness = await mount(propsA());
+      const { container } = harness;
+      await readerScrollsTo(container, 40 * MESSAGE_HEIGHT);
+      await rerender(harness, propsB());
+      await rerender(harness, propsA({ scrollToMessageId: "s8-a-20" }));
+      expect(isFullyVisible(container, requireMessageRow(container, "s8-a-20"))).toBe(true);
+      await unmount(harness);
+    });
   });
 });

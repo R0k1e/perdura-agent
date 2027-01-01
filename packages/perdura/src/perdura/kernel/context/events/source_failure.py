@@ -10,9 +10,9 @@ second is retried below the Agent and reaches it only if it becomes the third.
 
 One Command, `event.record_source_failure`, carries all of them, and its
 `handling` selects the one Message it appends. The facts are addressed to the
-Context that owns the source or that the refused item was routed to, and
-change no Context state: the Dashboard reads a file source's availability from
-the latest of these Messages, the way it reads every other Event activity.
+Context that owns the source or that the refused item was routed to. While its
+file events are unavailable the Context also holds an `UnavailableSource`, from
+which every list of its subscriptions says so.
 """
 
 from __future__ import annotations
@@ -20,24 +20,11 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import assert_never
 
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-    require_closed_frozen_model_instance,
-)
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.notice.message_transform import (
-    AgentViewContext,
-    AgentVisibleMessageProjection,
-    normalize_agent_visible_data,
-)
-from perdura.abi.notice.message_visibility import (
-    MessageVisibility,
-    OwnerContextAudience,
-    WakeAlways,
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
@@ -46,7 +33,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
 )
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -82,8 +68,9 @@ class SourceHandling(StrEnum):
 class SourceIdentity(BaseModel):
     """The source a fact names: its kind and the name a person gave it.
 
-    `name` is the connection name for an IM or email connection and empty for
-    a Context's file events, which have one watcher per Context.
+    `name` is the connection name for an IM or email connection. For file
+    events it is the subscription whose folder cannot be read, or empty for all
+    of a Context's, which have one watcher.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -96,7 +83,7 @@ class SourceIdentity(BaseModel):
     def label(self) -> str:
         match self.kind:
             case SourceKind.FILE_EVENTS:
-                return "file events"
+                return f"file watch {self.name!r}" if self.name else "file events"
             case SourceKind.IM:
                 return f"{self.platform or 'IM'} connection {self.name!r}"
             case SourceKind.EMAIL:
@@ -134,7 +121,16 @@ class RecordSourceFailure(BaseModel):
         return self
 
 
-class SourceItemRefused(BaseModel):
+class UnavailableSource(BaseModel):
+    """A source whose latest fact says it is unavailable; its end removes this."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: SourceKind
+    name: str = ""
+
+
+class SourceItemRefused(InputFact):
     """Fact: one item of a source was refused alone and skipped."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -144,8 +140,12 @@ class SourceItemRefused(BaseModel):
     item: str = Field(min_length=1, max_length=MAX_SOURCE_ITEM_CHARS)
     reason: str = Field(min_length=1, max_length=MAX_SOURCE_REASON_CHARS)
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.SHARED)
 
-class SourceUnavailable(BaseModel):
+
+class SourceUnavailable(InputFact):
     """Fact: a source is unavailable as a whole and is retried in the background."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -154,14 +154,22 @@ class SourceUnavailable(BaseModel):
     source: SourceIdentity
     reason: str = Field(min_length=1, max_length=MAX_SOURCE_REASON_CHARS)
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.SHARED)
 
-class SourceRestored(BaseModel):
+
+class SourceRestored(InputFact):
     """Fact: a source stated unavailable is available again."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     owner_context_id: ContextId
     source: SourceIdentity
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.SHARED)
 
 
 SOURCE_FAILURE_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
@@ -174,27 +182,15 @@ SOURCE_FAILURE_MESSAGE_NAMES: tuple[MessageName, ...] = tuple(
 )
 
 
-def source_failure_owner(message: Message) -> ContextId:
-    """The Context one source fact is addressed to."""
-
-    data = message.data
-    if isinstance(data, (SourceItemRefused, SourceUnavailable, SourceRestored)):
-        return data.owner_context_id
-    raise TypeError(
-        "source_failure_owner requires a source fact; "
-        f"name={message.meta.name!r} data_type={type(data).__name__!r}"
-    )
-
-
 def derive_source_failure_command_id(*parts: str) -> CommandId:
     """One stable identity per stated handling, so a retry states it once."""
 
     return CommandId(derive_intent_digest("event-source-failure", *parts))
 
 
-def decide_record_source_failure(command: RecordSourceFailure) -> tuple[Message, ...]:
+def source_failure_fact(command: RecordSourceFailure) -> tuple[MessageName, InputFact]:
     name: MessageName
-    data: BaseModel
+    data: InputFact
     match command.handling:
         case SourceHandling.ITEM_REFUSED:
             name = EVENT_SOURCE_ITEM_REFUSED
@@ -219,89 +215,7 @@ def decide_record_source_failure(command: RecordSourceFailure) -> tuple[Message,
             )
         case _:  # pragma: no cover - the enum is closed
             assert_never(command.handling)
-    return (
-        Message(
-            meta=MessageMeta(
-                id=command.message_id,
-                name=name,
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    component_id=RuntimeComponentId("actor:job:event-source"),
-                    content_authority=MessageAuthority.RUNTIME,
-                ),
-                at=command.occurred_at,
-            ),
-            data=data,
-        ),
-    )
-
-
-class SourceRestoredProjection(BaseModel):
-    """The Agent-visible shape of a restored source; the name says what happened."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    source: str
-    next: str = "Items from this source arrive again."
-
-
-class SourceUnavailableProjection(BaseModel):
-    """The Agent-visible shape of a source unavailable as a whole."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    source: str
-    reason: str
-    next: str = (
-        "Nothing arrives from this source until it is available again; it is "
-        "retried in the background and a later item says when it is."
-    )
-
-
-class SourceItemRefusedProjection(BaseModel):
-    """The Agent-visible shape of one refused item."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    source: str
-    item: str
-    reason: str
-    next: str = "This item was skipped; later items still arrive."
-
-
-class SourceFailurePresentation:
-    def __call__(
-        self,
-        message: Message,
-        context: AgentViewContext,
-    ) -> AgentVisibleMessageProjection:
-        del context
-        data = message.data
-        projection: BaseModel
-        if isinstance(data, SourceItemRefused):
-            projection = SourceItemRefusedProjection(
-                source=data.source.label, item=data.item, reason=data.reason
-            )
-        elif isinstance(data, SourceUnavailable):
-            projection = SourceUnavailableProjection(
-                source=data.source.label, reason=data.reason
-            )
-        else:
-            restored = require_closed_frozen_model_instance(
-                data,
-                model_type=SourceRestored,
-                location="event.source_failure.projection",
-            )
-            projection = SourceRestoredProjection(source=restored.source.label)
-        return AgentVisibleMessageProjection(
-            data=normalize_agent_visible_data(projection)
-        )
-
-
-SOURCE_FAILURE_VISIBILITY = MessageVisibility(
-    audience=OwnerContextAudience(field="owner_context_id"),
-    wake=WakeAlways(),
-)
+    return name, data
 
 
 __all__ = [
@@ -313,20 +227,15 @@ __all__ = [
     "RECORD_SOURCE_FAILURE",
     "SOURCE_FAILURE_MESSAGE_NAMES",
     "SOURCE_FAILURE_PAYLOADS",
-    "SOURCE_FAILURE_VISIBILITY",
     "RecordSourceFailure",
-    "SourceFailurePresentation",
     "SourceHandling",
     "SourceIdentity",
     "SourceItemRefused",
-    "SourceItemRefusedProjection",
     "SourceKind",
     "SourceRestored",
-    "SourceRestoredProjection",
     "SourceUnavailable",
-    "SourceUnavailableProjection",
+    "UnavailableSource",
     "bounded_source_text",
-    "decide_record_source_failure",
     "derive_source_failure_command_id",
-    "source_failure_owner",
+    "source_failure_fact",
 ]

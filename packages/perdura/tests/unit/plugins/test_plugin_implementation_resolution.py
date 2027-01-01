@@ -6,6 +6,7 @@ import cProfile
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from types import FrameType, ModuleType
@@ -20,6 +21,7 @@ from perdura.abi.plugin.implementation import (
 )
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.app.plugin_host.implementation import PluginImplementations
+from perdura.app.secret_reads import with_secrets
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.provider import (
@@ -110,6 +112,34 @@ def test_an_inflight_package_does_not_block_an_unrelated_module(tmp_path: Path) 
         finally:
             release.set()
         assert pending.result().greet("first") == "hello first"
+
+
+@pytest.mark.anyio
+async def test_an_attempt_on_the_event_loop_lets_a_thread_load_its_module(
+    tmp_path: Path,
+) -> None:
+    package = _package(
+        tmp_path,
+        {
+            "greeter": _counted_source(tmp_path),
+            "broken": "raise RuntimeError('controlled import failure')\n",
+        },
+    )
+    executed_on: dict[str, int] = {}
+
+    def load(package: PluginModulePackage, module: str) -> ModuleType:
+        executed_on.setdefault(module, threading.get_ident())
+        return PLUGIN_MODULE_LOADER.load_module(package, module)
+
+    adapter = PluginImplementations(module_loader=load).for_package(package)
+    greeter = await with_secrets(partial(adapter.resolve, _reference("greeter")))
+    assert greeter.greet("host") == "hello host"
+    with pytest.raises(PluginImplementationLoadError, match="controlled import"):
+        await with_secrets(partial(adapter.resolve, _reference("broken")))
+    assert threading.get_ident() not in executed_on.values()
+    # Code that nothing can begin again loads it itself.
+    assert adapter.resolve(_reference("greeter")) is greeter
+    assert (tmp_path / "imports").read_text().splitlines() == ["imported"]
 
 
 def test_failed_module_and_interface_errors_name_the_requested_package(

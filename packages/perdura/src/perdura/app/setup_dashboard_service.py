@@ -55,10 +55,6 @@ class IMProfileSnapshot(BaseModel):
     secret_refs: dict[str, str] = Field(default_factory=dict)
 
 
-class IMPresenceSource(Protocol):
-    def presence(self) -> tuple[IMConnectionPresence, ...]: ...
-
-
 class SetupDashboardPort(Protocol):
     def status(self) -> DashboardSetupStatusView: ...
 
@@ -111,28 +107,6 @@ class SetupDashboardPort(Protocol):
     async def test_provider(
         self, request: ProviderTestRequest
     ) -> ProviderTestResponse: ...
-
-
-class SetupApplicationServicePort(Protocol):
-    async def dashboard_status(
-        self, context: BoundaryCallContext
-    ) -> Result[DashboardSetupStatusView, BoundaryError]: ...
-
-    async def dashboard_config(
-        self, context: BoundaryCallContext
-    ) -> Result[DashboardSetupConfigView, BoundaryError]: ...
-
-    async def dashboard_write_config(
-        self, context: MutationCallContext, patch: SetupConfigPatch
-    ) -> Result[DashboardSetupConfigView, BoundaryError]: ...
-
-    async def dashboard_complete_setup(
-        self, context: MutationCallContext, request: SetupCompletionRequest
-    ) -> Result[SetupCompletionView, BoundaryError]: ...
-
-    async def dashboard_test_provider(
-        self, context: MutationCallContext, request: ProviderTestRequest
-    ) -> Result[ProviderTestResponse, BoundaryError]: ...
 
 
 class SetupApplicationService:
@@ -212,6 +186,5 @@ class SetupApplicationService:
 
 __all__ = [
     "SetupApplicationService",
-    "SetupApplicationServicePort",
     "SetupDashboardPort",
 ]

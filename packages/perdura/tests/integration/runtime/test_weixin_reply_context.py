@@ -11,14 +11,12 @@ import httpx
 import pytest
 from helpers.network_egress import configured_transport_egress
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.plugin.gateway import IMSendRequest, IngressQueuesConfig
+from perdura.abi.plugin.gateway import IMSendRequest
 from perdura.plugins.builtin.weixin.adapter import (
     EP_GET_UPDATES,
     EP_SEND_MESSAGE,
     WeixinAdapter,
 )
-
-pytestmark = pytest.mark.contract_family("runtime.gateway")
 
 
 class _Origin:
@@ -45,7 +43,6 @@ def _adapter(origin: _Origin, directory: Path | None) -> WeixinAdapter:
         account_id="bot",
         token="token",  # pragma: allowlist secret
         auth_dir=str(directory) if directory else None,
-        queue_config=IngressQueuesConfig().weixin,
         egress=configured_transport_egress(httpx.MockTransport(origin.handle)),
     )
 
@@ -60,11 +57,12 @@ def _inbound(token: str) -> dict[str, object]:
     }
 
 
-async def _receive(adapter: WeixinAdapter) -> None:
+async def _receive(adapter: WeixinAdapter, count: int = 1) -> None:
     stream = adapter.events()
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await adapter.acknowledge(await anext(stream))
+            for _ in range(count):
+                await adapter.acknowledge(await anext(stream))
     finally:
         await stream.aclose()
 
@@ -93,14 +91,38 @@ async def test_reply_context_is_carried_after_restart(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_reply_contexts_that_cannot_be_read_are_not_written_over(
+    tmp_path: Path,
+) -> None:
+    first = _adapter(_Origin([_inbound("token-1")]), tmp_path)
+    await first.connect()
+    try:
+        await _receive(first)
+    finally:
+        await first.disconnect()
+    (stored,) = [path for path in tmp_path.iterdir() if "context" in path.name]
+    aside = tmp_path.parent / "aside"
+    stored.rename(aside)
+    stored.symlink_to(stored)
+
+    with pytest.raises(OSError):
+        await _adapter(_Origin([]), tmp_path).connect()
+
+    stored.unlink()
+    aside.rename(stored)
+    origin = _Origin([])
+    await _send(_adapter(origin, tmp_path), "user-1")
+    assert origin.sent[0]["context_token"] == "token-1"
+
+
+@pytest.mark.anyio
 async def test_latest_reply_context_wins_and_file_is_owner_only(
     tmp_path: Path,
 ) -> None:
     first = _adapter(_Origin([_inbound("old"), _inbound("new")]), tmp_path)
     await first.connect()
     try:
-        await _receive(first)
-        await _receive(first)
+        await _receive(first, 2)
     finally:
         await first.disconnect()
 

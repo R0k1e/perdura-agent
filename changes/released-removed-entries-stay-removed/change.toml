@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "released-removed-entries-stay-removed"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: the upgrade must not bring back an always-allow entry a person removed under v0.1.4."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "de149a3ce23c932fbdbcc55480974a1371d56e63" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The upgrade adds no always-allow entry for a Context whose entries a v0.1.4 start already stored, so an entry the person removed stays removed, while a grant v0.1.4 never stored still becomes one."
+acceptance = ["A v0.1.4 capture with an archived Agent's grant whose entry was removed upgrades without that entry.", "An entry never removed survives; the grants of grants_and_blocks still become entries."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the released identity is read"]
+requires_confirmation = ["Granting where the store cannot tell removed from never stored"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Skip in the Instance step each Context whose v0.1.4 always-allow command is in the released log, and prove it on a new capture."

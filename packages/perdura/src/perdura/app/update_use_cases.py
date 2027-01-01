@@ -25,14 +25,6 @@ class ProductVersionProvider(Protocol):
     def __call__(self) -> str: ...
 
 
-class UpdateApplicationService(Protocol):
-    async def summary(
-        self,
-        context: BoundaryCallContext,
-        surface_kind: ProductSurfaceKind,
-    ) -> Result[ProductUpdateSummary, BoundaryError]: ...
-
-
 class UpdateUseCases:
     def __init__(
         self,
@@ -60,7 +52,6 @@ class UpdateUseCases:
 
 __all__ = (
     "ProductVersionProvider",
-    "UpdateApplicationService",
     "UpdateSummaryProvider",
     "UpdateUseCases",
 )

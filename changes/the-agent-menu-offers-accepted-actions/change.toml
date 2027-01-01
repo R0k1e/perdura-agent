@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "the-agent-menu-offers-accepted-actions"
+
+[change.source]
+kind = "human_direction"
+summary = "Dashboard follow-up of the architecture consolidation plan approved 2026-12-23/24: the menu of an Agent offers workspace actions that the Host always refuses, and a control without a draft offers to discard one."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "The Dashboard offers archive, restore and delete only where the Host accepts them, and a recovery button names a draft only where one exists. The server's rules stay as they are."
+
+[change.contract]
+version = 1
+approved_base = "6a1f2b68212f4e8ab384965339ed799af502119e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The menu of an Agent offers archive, restore and delete only for a workspace."
+acceptance = ["The menu of a child Agent, open or closed, offers none of them.", "The menu of an open or archived workspace is unchanged.", "The rule reads the layer that the Host states for the Context."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The recovery button of a settings control without a draft says only that it reloads the settings."
+acceptance = ["A failed permission or Agent model change offers to reload the settings.", "A form that holds a draft still says that reloading discards it."]
+
+[change.contract.autonomy]
+allowed = ["Change Dashboard code, its text in both languages, its tests and the Dashboard document"]
+requires_confirmation = ["A change to the server's rules or contracts", "A change to the layout"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Choose the lifecycle actions of the menu by the layer in the Context detail."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Give the recovery note of a control without a draft its own button text."

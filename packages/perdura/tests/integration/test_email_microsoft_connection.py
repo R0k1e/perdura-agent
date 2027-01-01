@@ -17,8 +17,6 @@ from .email_test_support import (
     microsoft_token_scope_error,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 
 @pytest.mark.anyio
 async def test_imap_can_renew_a_rejected_token_without_replacing_graph_access(tmp_path):

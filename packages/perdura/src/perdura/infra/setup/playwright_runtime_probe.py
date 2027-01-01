@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import json
 import os
 import platform
@@ -9,19 +11,65 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import Future
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from enum import StrEnum
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
-from typing import Protocol
+from types import ModuleType
+from typing import TYPE_CHECKING, Protocol
 
+from perdura.infra.plugin.python_dependencies import install_command_for
 from perdura.infra.process.launch_backstop import LAUNCH_BACKSTOP_SECONDS
-from playwright.async_api import async_playwright
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import sync_playwright
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-CHROMIUM_INSTALL_ACTION = "uv run playwright install chromium"
+if TYPE_CHECKING:
+    from playwright.async_api import Playwright as AsyncPlaywright
+    from playwright.sync_api import Playwright as SyncPlaywright
+
+BROWSER_PLUGIN_NAME = "tool-browser"
+CHROMIUM_INSTALL_ACTION = install_command_for(BROWSER_PLUGIN_NAME)
+
+
+def _playwright_api(name: str) -> ModuleType:
+    """One Playwright API module, imported on first use; the package is optional."""
+
+    return importlib.import_module(f"playwright.{name}")
+
+
+def sync_playwright() -> AbstractContextManager[SyncPlaywright]:
+    """Playwright's sync driver, imported on first use."""
+
+    return _playwright_api("sync_api").sync_playwright()
+
+
+def async_playwright() -> AbstractAsyncContextManager[AsyncPlaywright]:
+    """Playwright's async driver, imported on first use."""
+
+    return _playwright_api("async_api").async_playwright()
+
+
+def playwright_installed() -> bool:
+    """Whether the Playwright package is importable; the Plugin installs it on demand."""
+
+    return importlib.util.find_spec("playwright") is not None
+
+
+def _playwright_errors() -> tuple[type[Exception], ...]:
+    error = _playwright_api("sync_api").Error
+    return (error,)
+
+
+def _not_installed_result() -> PlaywrightProbeResult:
+    return PlaywrightProbeResult(
+        status=PlaywrightProbeStatus.FAILED,
+        package_version="not-installed",
+        executable_path="",
+        reason=(
+            "The Python package 'playwright' is not installed. Operator action: "
+            f"{CHROMIUM_INSTALL_ACTION}"
+        ),
+    )
 
 
 class PlaywrightProbeStatus(StrEnum):
@@ -111,6 +159,8 @@ class SubprocessPlaywrightRuntimeProbe:
         self._reuse_success = reuse_success
 
     def probe(self) -> PlaywrightProbeResult:
+        if not playwright_installed():
+            return _not_installed_result()
         if not self._reuse_success:
             return self._launch()
         remembered = _remembered_success()
@@ -120,7 +170,7 @@ class SubprocessPlaywrightRuntimeProbe:
             with sync_playwright() as playwright:
                 executable = Path(playwright.chromium.executable_path)
             identity = _runtime_identity(executable)
-        except (OSError, ValueError, PackageNotFoundError, PlaywrightError):
+        except (OSError, ValueError, PackageNotFoundError, *_playwright_errors()):
             return self._launch()
         with _probe_lock:
             remembered = _successful_probes.get(identity)
@@ -138,7 +188,12 @@ class SubprocessPlaywrightRuntimeProbe:
             if result.status is PlaywrightProbeStatus.OK:
                 try:
                     unchanged = identity == _runtime_identity(executable)
-                except (OSError, ValueError, PackageNotFoundError, PlaywrightError):
+                except (
+                    OSError,
+                    ValueError,
+                    PackageNotFoundError,
+                    *_playwright_errors(),
+                ):
                     unchanged = False
                 if (
                     unchanged
@@ -212,7 +267,7 @@ def _remembered_success() -> PlaywrightProbeResult | None:
     for identity, result in snapshot:
         try:
             current = _runtime_identity(Path(result.executable_path))
-        except (OSError, ValueError, PackageNotFoundError, PlaywrightError):
+        except (OSError, ValueError, PackageNotFoundError, *_playwright_errors()):
             continue
         if current == identity:
             return result
@@ -256,6 +311,8 @@ def chromium_executable_readiness(executable_path: Path) -> PlaywrightProbeResul
 async def probe_chromium_executable() -> PlaywrightProbeResult:
     """The non-launching readiness check, for a caller inside a running loop."""
 
+    if not playwright_installed():
+        return _not_installed_result()
     try:
         async with async_playwright() as playwright:
             executable_path = Path(playwright.chromium.executable_path)
@@ -313,11 +370,13 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "BROWSER_PLUGIN_NAME",
     "CHROMIUM_INSTALL_ACTION",
     "PlaywrightProbeResult",
     "PlaywrightProbeStatus",
     "PlaywrightRuntimeProbe",
     "SubprocessPlaywrightRuntimeProbe",
     "chromium_executable_readiness",
+    "playwright_installed",
     "probe_chromium_executable",
 ]

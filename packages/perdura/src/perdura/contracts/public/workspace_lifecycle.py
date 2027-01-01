@@ -4,6 +4,7 @@ from enum import StrEnum, unique
 
 from perdura.abi.context import ContextLifecycle
 from perdura.contracts.messaging.cursor import MessageLogCursor
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -38,7 +39,7 @@ class PublicWorkspaceListItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     workspace_id: ContextId
     title: str | None
-    goal: str
+    instructions: str
     revision: int = Field(ge=0)
     lifecycle: ContextLifecycle
     cursor: MessageLogCursor
@@ -47,6 +48,8 @@ class PublicWorkspaceListItem(BaseModel):
 class PublicWorkspaceListView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     items: tuple[PublicWorkspaceListItem, ...]
+    # Left out of the answer while every workspace opens.
+    unavailable: tuple[PublicUnavailableContext, ...] = ()
 
 
 class PublicWorkspaceDeleteRequest(BaseModel):

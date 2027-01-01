@@ -3,14 +3,14 @@ import { Breadcrumb } from "@/primitives/Breadcrumb";
 
 export function ObservabilityBreadcrumb({
   contextId,
-  runId,
+  inferenceId,
   contextLabel,
   runLabel,
   onSelectBackend,
   onSelectContext,
 }: {
   contextId: string | null;
-  runId: string | null;
+  inferenceId: string | null;
   contextLabel: string | null;
   runLabel: string | null;
   onSelectBackend: () => void;
@@ -25,11 +25,11 @@ export function ObservabilityBreadcrumb({
         onSelect: onSelectBackend,
       },
       ...(contextId === null ? [] : [{
-        current: runId === null,
+        current: inferenceId === null,
         label: contextLabel ?? contextId,
         onSelect: onSelectContext,
       }]),
-      ...(runId === null ? [] : [{ current: true, label: runLabel ?? runId }]),
+      ...(inferenceId === null ? [] : [{ current: true, label: runLabel ?? inferenceId }]),
     ]}
   />;
 }

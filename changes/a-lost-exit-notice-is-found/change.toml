@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-lost-exit-notice-is-found"
+
+[change.source]
+kind = "human_direction"
+summary = "The process broker checks every 30 seconds whether a child is still alive, in case the notice of its exit is lost. No process reaches that check, because every one takes a second path without it. A request to start a process also has no limit."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized one guarded wait for every process, without the second path, and a limit for the start of a process that states what did not start."
+
+[change.contract]
+version = 1
+approved_base = "00c6a90b205396cd7e77e7ad0be11d8850e937a5" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The end of a process reaches its owner even when the notice of its exit is lost."
+acceptance = ["A test withholds the exit notice of a started process and the owner still learns that it ended.", "The broker has one way to wait for an exit.", "A one-shot command whose exit status was lost is recorded with an unknown outcome, and its network and files are released."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A request to start a process ends with an error that names the command when no answer arrives within the launch limit."
+acceptance = ["A test withholds the answer and the caller gets the error.", "A command that may have run is reported as unknown; one that was never released to run is reported as not run and never runs.", "When the answer arrives late the process is ended and collected, and the broker keeps serving."]
+
+[change.contract.autonomy]
+allowed = ["Name the error types and place them in the interface of the shell runtime"]
+requires_confirmation = ["Any longer limit", "Any restart of the Host because one start is late"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Send every process through the guarded wait and test it with a withheld notice."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Limit the start request, end a late process, and report a one-shot command by what is known about it."

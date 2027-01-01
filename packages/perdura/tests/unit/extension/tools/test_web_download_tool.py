@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
+import os
 import urllib.parse
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,77 +21,55 @@ from helpers.network_egress import (
     configured_transport_egress,
 )
 from helpers.published_model import published_model
+from helpers.result_gist import result_gist
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
-from helpers.web_request_execution import WebRequestExecution, web_request_execution
+from helpers.web_calls import WebRequestExecution, web_request_execution
 from helpers.web_search import (
     PreparedProviderSearchFixture,
     PreparedSearchFixture,
-    RecordingSearchPermissions,
+    SearchEnd,
     SearchHandleFailure,
+    begun_search,
+    end_of,
     search_envelope,
 )
+from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.sandbox import ISandboxCtx
-from perdura.abi.execution.search_admission import (
-    ConfiguredSearchAdmission,
-    SearchAdmission,
-)
 from perdura.abi.execution.syscall import (
     OperationCancelled,
     OperationFailed,
     OperationOutcome,
-    OperationPhase,
-    OperationRecord,
     OperationTimedOut,
-    StepOperationOrigin,
-    SyscallName,
-    SyscallRequest,
 )
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.declaration_document import kernel_registrar_document
 from perdura.abi.plugin.host_egress import (
     HostConfiguredEgressFactory,
 )
-from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
-from perdura.abi.plugin.module_reference import (
-    PluginCallableReference,
-    PluginModulePackage,
-)
+from perdura.abi.plugin.host_ports import PreparedEffectPort
 from perdura.abi.plugin.provider_search import (
-    PreparedProviderSearchPort,
     ProviderSearchError,
     ProviderSearchExecutor,
     ProviderSearchRequest,
     ProviderSearchRow,
     WebSearchProvider,
 )
-from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
 from perdura.abi.plugin.security import (
     CREDENTIAL_MASK,
     OpaqueSecretRef,
     SecretMaskedError,
-    SecretResolverPort,
     secret_mask,
 )
-from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.plugin.upstream_error import UpstreamErrorText
 from perdura.abi.plugin.web_search_configuration import (
     WebSearchSettingsView,
 )
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import SessionHandle
-from perdura.abi.tool.handle_ready import (
-    HandleCompletion,
-    HandleCompletionWithError,
-    HandleOperationSubmission,
-)
-from perdura.app.plugin_host.deferred_bindings import DeferredRegistrar, DeferredRuntime
-from perdura.infra.runtime.execution.run_owned_operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.call_secrets import CallSecrets
 from perdura.infra.runtime.sandbox.network_egress import (
     host_configured_egress,
 )
@@ -110,13 +90,8 @@ from perdura.plugins.builtin.web.driver import (
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    MessageId,
-    OccurredAt,
     OperationId,
-    PluginContentDigest,
-    PluginName,
     RunId,
-    StepId,
 )
 
 if TYPE_CHECKING:
@@ -147,8 +122,8 @@ class _FakeSandboxCtx(ISandboxCtx):
     current_output_buf = None
 
     def __init__(self) -> None:
-        self._result: dict[str, object] = {
-            "operation_id": "handle:web-search:context-web-1:abc123",
+        self.result: dict[str, object] = {
+            "operation_id": "op-web-search",
             "search_id": "abc123",
             "query": "query",
         }
@@ -181,7 +156,7 @@ class _FakeSandboxCtx(ISandboxCtx):
     async def sys_call(
         self, op: str, args: dict[str, object] | None = None
     ) -> dict[str, object]:
-        return self._result
+        return self.result
 
     @contextmanager
     def tool_scope(self, name: str, effect: ToolEffect | None) -> Iterator[None]:
@@ -189,146 +164,11 @@ class _FakeSandboxCtx(ISandboxCtx):
         del name
         yield None
 
-    def append_tool_call(
-        self,
-        *,
-        invocation: object,
-        args: object,
-        result: object,
-        duration_ms: float,
-        error: str | None,
-    ) -> None:
-        del invocation, args, result, duration_ms, error
-
     async def report_tool_outcome(self, report: ToolOutcomeReport) -> None:
         self.tool_outcome_reports.append(report)
 
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         del path, sha256
-
-
-class _FakeHandleOperations:
-    def __init__(
-        self,
-        search_fixture: PreparedSearchFixture | None = None,
-        provider_fixture: PreparedProviderSearchFixture | None = None,
-    ) -> None:
-        self.provider_fixture = provider_fixture
-        self.search_fixture = search_fixture
-        self.submissions: dict[OperationId, HandleOperationSubmission] = {}
-        self.records: dict[OperationId, OperationRecord] = {}
-        self.completions: list[HandleCompletion] = []
-        self.completed = asyncio.Event()
-        self.secret_resolver: SecretResolverPort | None = None
-        self.materializations: list[SecretMaterializationRequest] = []
-
-    async def prepare_provider_search(
-        self,
-        selected: SelectedProviderModelMetadata,
-        host_egress: HostConfiguredEgressFactory,
-    ) -> PreparedProviderSearchPort:
-        assert self.provider_fixture is not None
-        return await self.provider_fixture.prepare_provider_search(
-            selected, host_egress
-        )
-
-    async def prepare_search_service(
-        self, provider: WebSearchProvider
-    ) -> ConfiguredSearchAdmission:
-        assert self.search_fixture is not None
-        return await self.search_fixture.prepare_search_service(provider)
-
-    async def submit_search_handle(
-        self, submission: HandleOperationSubmission, admission: SearchAdmission
-    ) -> None:
-        if isinstance(admission, ConfiguredSearchAdmission):
-            assert self.search_fixture is not None
-            await self.search_fixture.submit_search_handle(submission, admission)
-        else:
-            assert self.provider_fixture is not None
-            await self.provider_fixture.submit_search_handle(submission, admission)
-        await self.submit_handle_operation(submission)
-
-    async def materialize_search_handle(
-        self, operation_id: OperationId
-    ) -> SecretResolverPort:
-        assert operation_id in self.submissions
-        assert self.search_fixture is not None
-        return await self.search_fixture.materialize_search_handle(operation_id)
-
-    async def materialize_secrets(
-        self, request: SecretMaterializationRequest
-    ) -> SecretResolverPort:
-        self.materializations.append(request)
-        assert request.account is None
-        if self.secret_resolver is None:
-            raise AssertionError("No private resolver supplied to this unit effect")
-        assert request.bindings == tuple(
-            self.secret_resolver.binding_metadata(str(binding.name))
-            for binding in request.bindings
-        )
-        return self.secret_resolver
-
-    async def submit_handle_operation(
-        self,
-        submission: HandleOperationSubmission,
-    ) -> None:
-        self.submissions[submission.operation_id] = submission
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        self.completions.append(completion)
-        submission = self.submissions[completion.operation_id]
-        failed = isinstance(completion, HandleCompletionWithError)
-        self.records[completion.operation_id] = OperationRecord(
-            operation_id=completion.operation_id,
-            context_id=ContextId("context-web-1"),
-            run_id=RunId("run-web-1"),
-            origin=StepOperationOrigin(step_id=StepId("step-web-1")),
-            request=SyscallRequest(
-                name=SyscallName(submission.operation),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"identity": submission.identity.model_dump(mode="json")},
-            ),
-            request_message_id=MessageId("request-web-1"),
-            deadline_at=OccurredAt(60.0),
-            requested_at=OccurredAt(1.0),
-            phase=OperationPhase.SETTLED,
-            outcome=(OperationOutcome.FAILED if failed else OperationOutcome.SUCCEEDED),
-            terminal_message_id=MessageId("terminal-web-1"),
-            terminal_at=OccurredAt(2.0),
-            result=None if failed else completion.result,
-            error=completion.error if failed else None,
-        )
-        self.completed.set()
-
-    def handle_operation_record(
-        self,
-        operation_id: OperationId,
-    ) -> OperationRecord | None:
-        record = self.records.get(operation_id)
-        if record is not None:
-            return record
-        submission = self.submissions.get(operation_id)
-        if submission is None:
-            return None
-        return OperationRecord(
-            operation_id=operation_id,
-            context_id=ContextId("context-web-1"),
-            run_id=RunId("run-web-1"),
-            origin=StepOperationOrigin(step_id=StepId("step-web-1")),
-            request=SyscallRequest(
-                name=SyscallName(submission.operation),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"identity": submission.identity.model_dump(mode="json")},
-            ),
-            request_message_id=MessageId("request-web-1"),
-            deadline_at=OccurredAt(60.0),
-            requested_at=OccurredAt(1.0),
-            phase=OperationPhase.EXECUTING,
-        )
-
-    def handle_operation_records(self) -> tuple[OperationRecord, ...]:
-        return tuple(self.records.values())
 
 
 def _ctx(
@@ -366,17 +206,17 @@ def _ctx(
         model_publication=model_publication,
         active_model_metadata=selected,
         run_id=RunId(run_id),
+        operation_id=OperationId("op-web-1"),
         context_id=ContextId(context_id),
         workdir=tmp_path,
         private_root=tmp_path / ".perdura",
         step_id="step-web-1",
         network_egress=effective_egress,
-        run_owned_operations=_FakeHandleOperations(search_fixture, provider_fixture),
+        run_owned_operations=search_fixture or provider_fixture,
     )
 
     if search_fixture is not None or provider_fixture is not None:
         context.instance_id = InstanceId("web-search-lifecycle-instance")
-        context.require_permissions = RecordingSearchPermissions().require_permissions
     return context
 
 
@@ -405,16 +245,12 @@ async def test_web_download_get_returns_the_absolute_capability_path(
         transport=transport,
         download=True,
     ) as peer:
-        receipt = await peer.start()
+        await peer.start()
         path = await peer.result()
         assert path == str(
             (peer.ctx.private_root / "downloads" / "paper.pdf").resolve()
         )
         assert Path(path).read_bytes() == b"%PDF-1.4 body"
-        assert isinstance(peer.driver, WebDownloadDriver)
-        assert not peer.driver.holds(
-            {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
-        )
 
 
 # The stored value a download's secret reference resolves to: the origin is
@@ -439,13 +275,13 @@ async def test_web_download_sends_a_referenced_secret_and_masks_its_echo(
 
     reference = OpaqueSecretRef(name="download_token")
     materializations = []
-    original = RunOwnedOperationExecutor.materialize_secrets
+    original = CallSecrets.materialize
 
     async def materialize(executor, request):
         materializations.append(request)
         return await original(executor, request)
 
-    monkeypatch.setattr(RunOwnedOperationExecutor, "materialize_secrets", materialize)
+    monkeypatch.setattr(CallSecrets, "materialize", materialize)
     arguments = {
         "url": f"https://example.com/archive.bin?key={reference}",
         "headers": {"Authorization": reference.model_dump(mode="json")},
@@ -471,10 +307,18 @@ async def test_web_download_sends_a_referenced_secret_and_masks_its_echo(
 def test_web_download_handle_is_async_and_cancellable_not_a_session() -> None:
     assert WebDownloadTool.contract.return_kind.value == "async_handle"
     assert not issubclass(WebDownloadHandle, SessionHandle)
-    assert {method.name for method in WebDownloadHandle.contract.methods} >= {
-        "get",
-        "cancel",
-    }
+    assert "cancel" in {method.name for method in WebDownloadHandle.contract.methods}
+    assert WebDownloadHandle.contract.result_reader() is not None
+
+
+async def _prepare_cancel(
+    peer: WebRequestExecution, arguments: JsonObject, ctx: StepKernelCtx
+) -> PreparedEffectPort:
+    registration = next(
+        item for item in peer.driver.ops() if item.name == "web.download_cancel"
+    )
+    assert registration.prepare is not None
+    return await registration.prepare(arguments, ctx)
 
 
 async def _cancel_download(
@@ -483,11 +327,7 @@ async def _cancel_download(
     ctx = await peer.command_context(
         "web.download_cancel", arguments, successor=successor
     )
-    registration = next(
-        item for item in peer.driver.ops() if item.name == "web.download_cancel"
-    )
-    assert registration.prepare is not None
-    prepared = await registration.prepare(arguments, ctx)
+    prepared = await _prepare_cancel(peer, arguments, ctx)
     try:
         await ctx.require_permissions(
             prepared.requirements,
@@ -521,22 +361,18 @@ async def test_web_download_cancel_cleans_partial_state_and_is_idempotent(
     ) as peer:
         receipt = await peer.start()
         await started.wait()
-        assert isinstance(peer.driver, WebDownloadDriver)
-        identity = {"download_id": receipt["download_id"]}
-        assert peer.driver.holds(identity, context_id=peer.ctx.context_id)
-        assert not peer.driver.holds(identity, context_id=ContextId("foreign-context"))
         arguments = {
             "operation_id": receipt["operation_id"],
             "download_id": receipt["download_id"],
         }
         foreign = replace(peer.ctx, context_id=ContextId("foreign-context"))
-        with pytest.raises(RuntimeError):
-            await peer.driver.web_download_cancel(arguments, foreign)
-        with pytest.raises(RuntimeError):
-            await peer.driver.web_download_cancel(
-                {**arguments, "download_id": "foreign-download"}, peer.ctx
+        with pytest.raises(PermissionError):
+            await _prepare_cancel(peer, arguments, foreign)
+        with pytest.raises(PermissionError):
+            await _prepare_cancel(
+                peer, {**arguments, "download_id": "foreign-download"}, peer.ctx
             )
-        assert peer.driver.holds(identity, context_id=peer.ctx.context_id)
+        assert peer.effects.owns(peer.ctx.context_id, arguments["operation_id"])
         first = await _cancel_download(
             peer, arguments, successor=observing_execution == "successor"
         )
@@ -546,42 +382,8 @@ async def test_web_download_cancel_cleans_partial_state_and_is_idempotent(
         assert first["cancelled"] is True
         assert second["cancelled"] is False
         assert peer.operation_id is not None
-        assert (
-            peer.boundary.state.operations.require(peer.operation_id).outcome.value
-            == "cancelled"
-        )
-        assert not peer.driver.holds(
-            {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
-        )
+        assert (await peer.record_of(peer.operation_id)).outcome.value == "cancelled"
         assert list((peer.ctx.private_root / "downloads").glob(".*.part")) == []
-
-
-def test_observing_a_deferred_download_driver_does_not_acquire_it() -> None:
-    def acquire() -> WebDownloadDriver:
-        raise AssertionError("Handle observation must not acquire the web driver")
-
-    reference = PluginCallableReference(module="factories", attribute="build")
-    driver = DeferredRegistrar(
-        kernel_registrar_document(
-            reference,
-            WebDownloadDriver.operation_declarations(),
-            held_handle_types=frozenset({WebDownloadHandle.contract.handle_type}),
-        ),
-        DeferredRuntime(
-            PluginModulePackage(
-                name=PluginName("tool-web"),
-                content_digest=PluginContentDigest("a" * 64),
-                root=Path("."),
-            ),
-            reference,
-            object(),
-            PluginKernelOpRegistrar,
-            lambda _package, _reference: lambda _context: acquire(),
-        ),
-    )
-    identity = {"download_id": "not-acquired"}
-    assert not driver.holds(identity, context_id=ContextId("context-web-1"))
-    assert driver.recorded_end(identity, context_id=ContextId("context-web-1")) is None
 
 
 @pytest.mark.asyncio
@@ -598,92 +400,16 @@ async def test_web_download_past_its_deadline_commits_timed_out_and_leaves_no_pa
         transport=httpx.MockTransport(blocked),
         download=True,
     ) as peer:
-        receipt = await peer.start()
+        await peer.start()
         with pytest.raises(OperationTimedOut):
             await peer.result()
         assert peer.operation_id is not None
-        record = peer.boundary.state.operations.require(peer.operation_id)
+        record = await peer.record_of(peer.operation_id)
         assert record.outcome.value == "timed_out"
         assert record.error is not None
         assert record.error.category.value == "timeout"
         assert str(record.error.code) == "web_download_timed_out"
-        assert isinstance(peer.driver, WebDownloadDriver)
-        assert not peer.driver.holds(
-            {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
-        )
         assert list((peer.ctx.private_root / "downloads").glob(".*.part")) == []
-
-
-@pytest.mark.asyncio
-async def test_web_download_reconnect_reuses_its_context_across_executions(
-    tmp_path: Path,
-) -> None:
-    async def blocked(request: httpx.Request) -> httpx.Response:
-        await asyncio.Event().wait()
-        raise AssertionError("Blocked origin answered without cancellation")
-
-    async with web_request_execution(
-        tmp_path,
-        {"url": "https://example.com/paper.pdf"},
-        transport=httpx.MockTransport(blocked),
-        download=True,
-    ) as peer:
-        source = peer.ctx.operation_id
-        receipt = await peer.start()
-        assert isinstance(peer.driver, WebDownloadDriver)
-        original_ctx = peer.ctx
-        resource = await peer.driver.open(
-            {"connect_id": receipt["download_id"]}, original_ctx
-        )
-        successor = await peer.command_context(
-            "web.download_cancel",
-            {
-                "operation_id": receipt["operation_id"],
-                "download_id": receipt["download_id"],
-            },
-            successor=True,
-        )
-        assert successor.run_id != original_ctx.run_id
-        assert (
-            peer.boundary.state.run(successor.run_id).invocation.context_id
-            == original_ctx.context_id
-        )
-        reopened = await peer.driver.open(
-            {"connect_id": receipt["download_id"]}, successor
-        )
-        assert reopened is resource
-        assert (
-            peer.boundary.state.operations.require(
-                OperationId(receipt["operation_id"])
-            ).host_source_operation_id
-            == source
-        )
-
-
-@pytest.mark.asyncio
-async def test_web_download_reconnect_rejects_foreign_context(tmp_path: Path) -> None:
-    async def blocked(request: httpx.Request) -> httpx.Response:
-        await asyncio.Event().wait()
-        raise AssertionError("Blocked origin answered without cancellation")
-
-    async with web_request_execution(
-        tmp_path,
-        {"url": "https://example.com/paper.pdf"},
-        transport=httpx.MockTransport(blocked),
-        download=True,
-    ) as peer:
-        receipt = await peer.start()
-        assert isinstance(peer.driver, WebDownloadDriver)
-        resource = await peer.driver.open(
-            {"connect_id": receipt["download_id"]}, peer.ctx
-        )
-        foreign = replace(peer.ctx, context_id=ContextId("foreign-context"))
-        with pytest.raises(PermissionError):
-            await peer.driver.open({"connect_id": receipt["download_id"]}, foreign)
-        assert (
-            await peer.driver.open({"connect_id": receipt["download_id"]}, peer.ctx)
-            is resource
-        )
 
 
 @pytest.mark.asyncio
@@ -714,7 +440,7 @@ async def test_web_search_tool_returns_a_handle_for_the_started_search() -> None
     handle = await tool("query")
 
     assert isinstance(handle, WebSearchHandle)
-    assert handle.operation_id == OperationId("handle:web-search:context-web-1:abc123")
+    assert handle.operation_id == OperationId("op-web-search")
     assert handle.search_id == "abc123"
     assert handle.query == "query"
 
@@ -722,7 +448,7 @@ async def test_web_search_tool_returns_a_handle_for_the_started_search() -> None
 @pytest.mark.asyncio
 async def test_web_request_tool_returns_a_handle_for_the_started_request() -> None:
     ctx = _FakeSandboxCtx()
-    ctx._result = {
+    ctx.result = {
         "operation_id": "handle:web-request:context-web-1:def456",
         "request_id": "def456",
         "method": "GET",
@@ -1028,10 +754,7 @@ async def test_web_search_selected_tavily_quota_does_not_call_brave() -> None:
         )
 
     assert all("api.search.brave.com" not in url for url in requests)
-    assert (
-        exc_info.value.completion.error.details["provider"]
-        == WebSearchProvider.TAVILY.value
-    )
+    assert exc_info.value.error.details["provider"] == WebSearchProvider.TAVILY.value
 
 
 @pytest.mark.asyncio
@@ -1057,7 +780,7 @@ async def test_a_refused_keyed_search_states_its_route_status_and_body() -> None
             ),
         )
 
-    failure = exc_info.value.completion.error
+    failure = exc_info.value.error
     assert str(failure.code) == "web_search_failed"
     details = failure.details
     assert isinstance(details, dict)
@@ -1111,44 +834,7 @@ async def test_web_download_writes_bytes_before_the_origin_finishes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ("job_release", "owner_shutdown"))
-async def test_a_mid_body_download_has_ended_when_its_owner_lets_go(
-    tmp_path: Path, ending: str
-) -> None:
-    downloads = tmp_path / ".perdura" / "downloads"
-    with StreamingOrigin() as origin:
-        async with web_request_execution(
-            tmp_path,
-            {"url": origin.url(f"/gated?count=2&size={1024 * 1024}")},
-            download=True,
-        ) as peer:
-            receipt = await peer.start()
-            assert (
-                await _wait_for_partial_bytes(
-                    downloads, deadline_seconds=RUNTIME_OBSERVATION_BUDGET_SECONDS
-                )
-                > 0
-            )
-            assert isinstance(peer.driver, WebDownloadDriver)
-            if ending == "job_release":
-                await peer.driver.release_context(peer.ctx.context_id)
-            else:
-                await peer.driver.shutdown()
-            assert sorted(path.name for path in downloads.iterdir()) == []
-            assert not peer.driver.holds(
-                {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
-            )
-            origin.release.set()
-            assert peer.operation_id is not None
-            assert (
-                peer.boundary.state.operations.require(peer.operation_id).outcome
-                is None
-            )
-    assert sorted(path.name for path in downloads.iterdir()) == []
-
-
-@pytest.mark.asyncio
-async def test_releasing_a_download_preserves_a_replaced_reservation(
+async def test_a_mid_body_download_has_ended_when_its_context_is_released(
     tmp_path: Path,
 ) -> None:
     downloads = tmp_path / ".perdura" / "downloads"
@@ -1165,16 +851,75 @@ async def test_releasing_a_download_preserves_a_replaced_reservation(
                 )
                 > 0
             )
-            reserved = downloads / "gated"
-            assert reserved.read_bytes() == b""
-            replacement = tmp_path / "replacement"
-            replacement.write_bytes(b"unrelated replacement")
-            replacement.replace(reserved)
-            await peer.driver.release_context(peer.ctx.context_id)
-            assert reserved.read_bytes() == b"unrelated replacement"
-            assert sorted(path.name for path in downloads.iterdir()) == ["gated"]
+            await peer.effects.release_context(peer.ctx.context_id)
+            assert sorted(path.name for path in downloads.iterdir()) == []
             origin.release.set()
-    assert reserved.read_bytes() == b"unrelated replacement"
+            assert peer.operation_id is not None
+            assert (await peer.record_of(peer.operation_id)).outcome is None
+    assert sorted(path.name for path in downloads.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ("released", "whole"))
+async def test_a_download_never_replaces_a_file_that_took_its_name(
+    tmp_path: Path, ending: str
+) -> None:
+    downloads = tmp_path / ".perdura" / "downloads"
+    size = 2 * 1024 * 1024
+    with StreamingOrigin() as origin:
+        async with web_request_execution(
+            tmp_path,
+            {"url": origin.url(f"/gated?count=2&size={size // 2}")},
+            download=True,
+        ) as peer:
+            await peer.start()
+            assert (
+                await _wait_for_partial_bytes(
+                    downloads, deadline_seconds=RUNTIME_OBSERVATION_BUDGET_SECONDS
+                )
+                > 0
+            )
+            taken = downloads / "gated"
+            assert not taken.exists()
+            taken.write_bytes(b"unrelated file")
+            if ending == "released":
+                await peer.effects.release_context(peer.ctx.context_id)
+                left = {"gated"}
+            else:
+                origin.release.set()
+                saved = Path(await peer.result())
+                assert saved.stat().st_size == size
+                left = {"gated", saved.name}
+                assert len(left) == 2
+            assert {path.name for path in downloads.iterdir()} == left
+            origin.release.set()
+    assert taken.read_bytes() == b"unrelated file"
+
+
+@pytest.mark.asyncio
+async def test_a_download_gets_its_name_without_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_links(*_args: object, **_keywords: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    downloads = tmp_path / ".perdura" / "downloads"
+    downloads.mkdir(parents=True)
+    (downloads / "paper.txt").write_bytes(b"mine")
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, request=request, content=b"theirs")
+    )
+    async with web_request_execution(
+        tmp_path,
+        {"url": "https://example.com/paper.txt"},
+        transport=transport,
+        download=True,
+    ) as peer:
+        monkeypatch.setattr(os, "link", no_links)
+        await peer.start()
+        saved = Path(await peer.result())
+    files = {path.name: path.read_bytes() for path in downloads.iterdir()}
+    assert files == {"paper.txt": b"mine", saved.name: b"theirs"}
 
 
 def _search_driver() -> WebSearchDriver:
@@ -1186,11 +931,13 @@ def _search_driver() -> WebSearchDriver:
     )
 
 
-async def _start_search(
+async def _search(
     driver: WebSearchDriver, context: SimpleNamespace, *, timeout: float = 60.0
-) -> JsonObject:
-    return await driver.web_search_start(
-        {"query": "docs", "num_results": 2, "timeout": timeout}, context
+) -> SearchEnd:
+    return await end_of(
+        *await begun_search(
+            driver, {"query": "docs", "num_results": 2, "timeout": timeout}, context
+        )
     )
 
 
@@ -1208,23 +955,25 @@ async def test_web_search_start_returns_before_the_backend_answers(
 
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=held_executor)
-    operations = context.run_owned_operations
 
-    started = await _start_search(driver, context, timeout=45.0)
+    prepared, work = await begun_search(
+        driver, {"query": "docs", "num_results": 2, "timeout": 45.0}, context
+    )
 
-    (submission,) = operations.submissions.values()
-    assert str(submission.operation_id) == started["operation_id"]
-    assert submission.operation == "web.search"
-    assert submission.timeout_seconds == 45.0
-    assert submission.identity.query == "docs"
-    assert operations.completions == []
+    assert prepared.timeout_seconds == 45.0
+    assert work.handle == {
+        "search_id": handle_token(context.operation_id),
+        "query": "docs",
+    }
+    ending = asyncio.create_task(end_of(prepared, work))
+    await asyncio.sleep(0)
+    assert not ending.done()
 
     release.set()
-    await operations.completed.wait()
+    end = await ending
 
-    (completion,) = operations.completions
-    assert completion.status.value == "succeeded"
-    assert completion.result.value == {
+    assert end.outcome is OperationOutcome.SUCCEEDED
+    assert end.value == {
         "results": [
             {"rank": 1, "title": "Docs", "url": "https://docs.example", "snippet": None}
         ],
@@ -1246,44 +995,13 @@ async def test_web_search_past_its_deadline_commits_timed_out(tmp_path: Path) ->
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=stalled_executor)
 
-    await _start_search(driver, context, timeout=0.05)
-    await context.run_owned_operations.completed.wait()
-
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "timed_out"
-    details = completion.error.details
+    end = await _search(driver, context, timeout=0.05)
+    assert end.outcome is OperationOutcome.TIMED_OUT
+    details = end.error.details
     assert isinstance(details, dict)
     assert details["timeout_seconds"] == 0.05
     # The provider transport is bounded by the search's own deadline.
     assert requests[0].deadline is not None
-
-
-@pytest.mark.asyncio
-async def test_web_search_cancel_commits_cancelled_and_is_idempotent(
-    tmp_path: Path,
-) -> None:
-    async def stalled_executor(
-        _request: ProviderSearchRequest,
-    ) -> tuple[ProviderSearchRow, ...]:
-        await asyncio.Event().wait()
-        return ()
-
-    driver = _search_driver()
-    context = _ctx(tmp_path, provider_executor=stalled_executor)
-    started = await _start_search(driver, context)
-    arguments = {
-        "operation_id": started["operation_id"],
-        "search_id": started["search_id"],
-    }
-
-    first = await driver.web_search_cancel(arguments, context)
-    await context.run_owned_operations.completed.wait()
-    second = await driver.web_search_cancel(arguments, context)
-
-    assert first["cancelled"] is True
-    assert second["cancelled"] is False
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -1298,12 +1016,9 @@ async def test_a_failed_search_route_commits_failed_naming_its_route(
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=failing_executor)
 
-    await _start_search(driver, context)
-    await context.run_owned_operations.completed.wait()
-
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "failed"
-    details = completion.error.details
+    end = await _search(driver, context)
+    assert end.outcome is OperationOutcome.FAILED
+    details = end.error.details
     assert isinstance(details, dict)
     assert details["provider"] == WebSearchProvider.PROVIDER.value
     assert details["attempts"] == 1
@@ -1333,18 +1048,15 @@ async def test_prepared_search_masks_provider_content_and_preserves_failure_iden
 
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=refused)
-    started = await _start_search(driver, context)
-    await context.run_owned_operations.completed.wait()
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "failed"
-    assert str(completion.operation_id) == started["operation_id"]
-    assert str(completion.error.code) == "web_search_failed"
-    assert completion.error.category.value == "external"
-    assert used_key not in completion.error.developer.summary
-    assert CREDENTIAL_MASK in completion.error.developer.summary
-    details = completion.error.details
+    end = await _search(driver, context)
+    assert end.outcome is OperationOutcome.FAILED
+    assert str(end.error.code) == "web_search_failed"
+    assert end.error.category.value == "external"
+    assert used_key not in end.error.developer.summary
+    assert CREDENTIAL_MASK in end.error.developer.summary
+    details = end.error.details
     assert isinstance(details, dict)
-    assert details["search_id"] == started["search_id"]
+    assert details["search_id"] == end.handle["search_id"]
     assert details["provider"] == WebSearchProvider.PROVIDER.value
     assert details["status_code"] == 403
     assert details["attempts"] == 1
@@ -1386,27 +1098,24 @@ async def test_prepared_search_retries_masked_transport_on_its_same_route(
 
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=transport)
-    started = await _start_search(driver, context)
-    await context.run_owned_operations.completed.wait()
-    (completion,) = context.run_owned_operations.completions
-    assert str(completion.operation_id) == started["operation_id"]
+    end = await _search(driver, context)
     assert all(request.deadline is not None for request in requests)
     assert all(request.deadline == requests[0].deadline for request in requests)
     assert all(request.model == "web-unit-model" for request in requests)
     if recovers:
         assert len(requests) == 2
-        assert completion.status.value == "succeeded"
-        assert completion.result.value["results"][0]["url"] == "https://docs.example"
+        assert end.outcome is OperationOutcome.SUCCEEDED
+        assert end.value["results"][0]["url"] == "https://docs.example"
         return
     assert len(requests) == 3
-    assert completion.status.value == "failed"
-    assert str(completion.error.code) == "web_search_failed"
-    assert completion.error.category.value == "external"
-    assert used_key not in completion.error.developer.summary
-    assert CREDENTIAL_MASK in completion.error.developer.summary
-    details = completion.error.details
+    assert end.outcome is OperationOutcome.FAILED
+    assert str(end.error.code) == "web_search_failed"
+    assert end.error.category.value == "external"
+    assert used_key not in end.error.developer.summary
+    assert CREDENTIAL_MASK in end.error.developer.summary
+    details = end.error.details
     assert isinstance(details, dict)
-    assert details["search_id"] == started["search_id"]
+    assert details["search_id"] == end.handle["search_id"]
     assert details["provider"] == WebSearchProvider.PROVIDER.value
     assert details["attempts"] == 3
     upstream = details["upstream_error"]
@@ -1433,17 +1142,14 @@ async def test_prepared_search_masked_builtin_timeout_commits_timed_out(
 
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=expired)
-    started = await _start_search(driver, context, timeout=45.0)
-    await context.run_owned_operations.completed.wait()
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "timed_out"
-    assert str(completion.operation_id) == started["operation_id"]
-    assert str(completion.error.code) == "web_search_timed_out"
-    assert completion.error.category.value == "timeout"
-    assert used_key not in completion.error.developer.summary
-    details = completion.error.details
+    end = await _search(driver, context, timeout=45.0)
+    assert end.outcome is OperationOutcome.TIMED_OUT
+    assert str(end.error.code) == "web_search_timed_out"
+    assert end.error.category.value == "timeout"
+    assert used_key not in end.error.developer.summary
+    details = end.error.details
     assert isinstance(details, dict)
-    assert details["search_id"] == started["search_id"]
+    assert details["search_id"] == end.handle["search_id"]
     assert details["timeout_seconds"] == 45.0
     assert len(requests) == 1
     assert requests[0].deadline is not None
@@ -1462,9 +1168,7 @@ async def test_web_search_start_refuses_an_invalid_deadline_before_any_operation
     context = _ctx(tmp_path, provider_executor=never_asked)
 
     with pytest.raises(ValueError, match="timeout"):
-        await _start_search(driver, context, timeout=0.0)
-
-    assert context.run_owned_operations.submissions == {}
+        await _search(driver, context, timeout=0.0)
 
 
 # What the row of a web read says (GIST-FAMILIES).
@@ -1488,15 +1192,13 @@ def test_a_search_row_is_the_query_and_every_result_with_its_snippet() -> None:
     )
 
     assert value["results"] == results, "the code receives every snippet"
-    assert WebSearchHandle.result_gist(value) == value
-    assert WebSearchHandle.result_outcome(value) == value
+    assert result_gist(WebSearchHandle, value) == value
 
 
 def test_a_download_row_is_the_saved_path() -> None:
     path = "/workdir/.perdura/downloads/paper.pdf"
 
-    assert WebDownloadHandle.result_gist(path) == path
-    assert WebDownloadHandle.result_outcome(path) == path
+    assert result_gist(WebDownloadHandle, path) == path
 
 
 async def _request_materialization_echo(
@@ -1525,13 +1227,13 @@ async def _request_materialization_echo(
         )
 
     materializations = []
-    original = RunOwnedOperationExecutor.materialize_secrets
+    original = CallSecrets.materialize
 
     async def materialize(executor, request):
         materializations.append(request)
         return await original(executor, request)
 
-    monkeypatch.setattr(RunOwnedOperationExecutor, "materialize_secrets", materialize)
+    monkeypatch.setattr(CallSecrets, "materialize", materialize)
     arguments = {
         "url": f"https://user:{reference}@example.com/path/{reference}?token={reference}",
         "headers": {"X-Token": reference.model_dump(mode="json")},
@@ -1554,9 +1256,9 @@ async def _request_materialization_echo(
         assert request.headers["authorization"] == basic
         assert request.headers["x-token"] == value
         assert request.url.params["token"] == value
-        assert set(metadata) == {"operation_id", "request_id", "method", "url"}
+        assert set(metadata) == {"operation_id", "request_id"}
         assert peer.operation_id is not None
-        completion = peer.boundary.state.operations.require(peer.operation_id)
+        completion = await peer.record_of(peer.operation_id)
         assert str(completion.operation_id) == metadata["operation_id"]
         serialized = completion.model_dump_json()
         for hidden in (value, encoded, basic):

@@ -13,9 +13,6 @@ import { zhCNSetup } from "./setup";
 import { zhCNShell } from "./shell";
 import { zhCNWorkbench } from "./workbench";
 import { zhCNFiles } from "./files";
-import { zhCNGlance } from "./glance";
-import { zhCNTerms } from "./terms";
-import { zhCNTimeline } from "./timeline";
 import { zhCNPersonal } from "./personal";
 
 export const zhCN = {
@@ -33,8 +30,5 @@ export const zhCN = {
   shell: zhCNShell,
   workbench: zhCNWorkbench,
   files: zhCNFiles,
-  glance: zhCNGlance,
-  terms: zhCNTerms,
-  timeline: zhCNTimeline,
   personal: zhCNPersonal,
 } as const satisfies CatalogShape<Catalog>;

@@ -5,11 +5,13 @@ from pathlib import Path
 import pytest
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
+from helpers.instance_rows import instance_receipt, run_command, views, with_views
 from helpers.instance_state import build_empty_instance_state
 from helpers.runtime_registries import (
     build_test_provider_registry,
     probe_builtin_plugin_registry,
 )
+from helpers.stored_secret import stored_secret
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import (
@@ -27,22 +29,17 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
-    ScopedProfileSettingsPatch,
     ScopedSettingsPatch,
 )
-from perdura.app.config.sections.execution import ExecutionSettingsPatch
 from perdura.app.config.service import ConfigService
 from perdura.app.context_settings_use_cases import (
     ContextSecretDecisionRequest,
     ContextSettingsPatchRequest,
     ContextSettingsUseCases,
 )
-from perdura.app.execution.sandbox_capability import DANGEROUS_SANDBOX_CAPABILITY
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
-    SecretOperationState,
 )
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.config.models import ModelEntryPatch
@@ -53,18 +50,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.context.settings_commands import ChangeContextSettings
 from perdura.kernel.execution.profile_config import RetryConfig
-from perdura.kernel.instance.settings import (
-    decide_instance_secret_binding_removal,
-    decide_instance_secret_binding_set,
-    reduce_instance_secret_binding_removed,
-    reduce_instance_secret_binding_set,
-    reduce_instance_settings_changed,
-)
 from perdura.kernel.instance.settings_models import (
     ChangeInstanceSettings,
     InstanceSettingField,
-    InstanceSettingsChanged,
-    RemoveInstanceSecretBinding,
     SetInstanceSecretBinding,
 )
 from perdura.kernel.messaging.command import Command
@@ -72,11 +60,9 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
     OccurredAt,
     PrincipalId,
     RequestId,
-    RunId,
     SecretName,
 )
 from returns.result import Failure, Success
@@ -91,41 +77,13 @@ class _Runtime:
         return OccurredAt(10.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
+        self.state, facts = run_command(self.state, command.data)
         self.instance_commands.append(command)
-        if isinstance(command.data, ChangeInstanceSettings):
-            settings = reduce_instance_settings_changed(
-                self.state.settings,
-                InstanceSettingsChanged(patch=command.data.patch),
-                message_id=command.data.message_id,
-            )
-        elif isinstance(command.data, SetInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_set(
-                self.state.settings,
-                decide_instance_secret_binding_set(command.data, self.state.settings),
-            )
-        elif isinstance(command.data, RemoveInstanceSecretBinding):
-            settings = reduce_instance_secret_binding_removed(
-                self.state.settings,
-                decide_instance_secret_binding_removal(
-                    command.data, self.state.settings
-                ),
-            )
-        else:
-            raise TypeError(
-                "_Runtime.submit_instance: unexpected command data="
-                f"{type(command.data)!r}"
-            )
-        self.state = self.state.model_copy(update={"settings": settings})
-        return AppendReceipt(
-            first_position=LogPosition(len(self.instance_commands)),
-            last_position=LogPosition(len(self.instance_commands)),
-            message_ids=(command.data.message_id,),
-        )
+        return instance_receipt(self.state, facts)
 
 
 def _backend(tmp_path: Path) -> SecretOperationBackend:
     return SecretOperationBackend(
-        tmp_path / "operations.json",
         LocalSecretBackend(tmp_path / "secrets.json"),
     )
 
@@ -138,7 +96,9 @@ def test_execution_settings_patch_names_the_replacement_for_code_context_limit()
     with pytest.raises(
         ValueError,
     ):
-        ExecutionSettingsPatch.model_validate({"code_context_limit": 32_000})
+        ScopedSettingsPatch.model_validate(
+            {"execution": {"code_context_limit": 32_000}}
+        )
 
 
 def _config(tmp_path: Path) -> ConfigService:
@@ -155,7 +115,9 @@ async def test_context_secret_commits_only_opaque_revision_and_retries_idempoten
     _plugins, runtime, backend, _materializer = _harness(tmp_path)
     config = _config(tmp_path)
     service = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     context_id = ContextId(owner)
     request = ContextSecretDecisionRequest(
@@ -176,12 +138,9 @@ async def test_context_secret_commits_only_opaque_revision_and_retries_idempoten
         request.value.get_secret_value() if request.value is not None else ""
     )
     assert secret_plaintext not in command.model_dump_json()
-    receipt = backend.receipt(command.command_id)
-    assert receipt is not None
-    assert receipt.state is SecretOperationState.FINALIZED
-    assert receipt.revision == binding.revision
     assert (
-        backend.resolve(
+        await stored_secret(
+            backend,
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id=owner,
@@ -189,15 +148,13 @@ async def test_context_secret_commits_only_opaque_revision_and_retries_idempoten
             ),
             binding.revision,
         )
-        == secret_plaintext
-    )
+    ) == secret_plaintext
     second = await service.decide_secret(
         call, context_id, SecretName("API_KEY"), request
     )
     assert not isinstance(second, Failure)
     assert second.unwrap() == first.unwrap()
     assert runtime.commands == [command]
-    assert backend.receipt(command.command_id) == receipt
     assert runtime.states[context_id].record.revision == request.expected_revision + 1
 
 
@@ -216,17 +173,12 @@ async def test_closed_context_settings_and_secrets_reject_before_any_write(
     context_id = ContextId(owner)
     state = runtime.states[context_id]
     closed_id = ContextId(closed_owner)
-    closed_state = runtime.states[closed_id]
-    runtime.states[closed_id] = closed_state.model_copy(
-        update={
-            "record": closed_state.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
+    runtime.rewrite(closed_id, lifecycle=ContextLifecycle.CLOSED)
     config = _config(tmp_path)
     service = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     before = {path: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
     if operation == "settings":
@@ -235,9 +187,7 @@ async def test_closed_context_settings_and_secrets_reject_before_any_write(
             context_id,
             ContextSettingsPatchRequest(
                 expected_revision=state.record.revision,
-                patch=ScopedSettingsPatch(
-                    profile=ScopedProfileSettingsPatch(user_timezone="UTC")
-                ),
+                patch=ScopedSettingsPatch.of({"user_timezone": "UTC"}),
             ),
         )
     else:
@@ -270,17 +220,12 @@ async def test_closed_context_settings_read_remains_available(
     context_id = ContextId(owner)
     state = runtime.states[context_id]
     closed_id = ContextId(closed_owner)
-    closed_state = runtime.states[closed_id]
-    runtime.states[closed_id] = closed_state.model_copy(
-        update={
-            "record": closed_state.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
+    runtime.rewrite(closed_id, lifecycle=ContextLifecycle.CLOSED)
     config = _config(tmp_path)
     service = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     result = await service.read(_call().call, context_id)
     assert not isinstance(result, Failure)
@@ -299,19 +244,20 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
     _plugins, runtime, backend, _materializer = _harness(tmp_path, agent=True)
     config = _config(tmp_path)
     service = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     context_id = ContextId("leaf")
-    frozen_before = await service.read(_call().call, context_id, RunId("agent"))
+    inference = runtime.admit(context_id, "admitted")
+    frozen_before = await service.read(_call().call, context_id, inference)
     assert not isinstance(frozen_before, Failure)
     patched = await service.patch(
         _call("change-live"),
         context_id,
         ContextSettingsPatchRequest(
             expected_revision=runtime.states[context_id].record.revision,
-            patch=ScopedSettingsPatch(
-                profile=ScopedProfileSettingsPatch(user_timezone="Asia/Tokyo")
-            ),
+            patch=ScopedSettingsPatch.of({"user_timezone": "Asia/Tokyo"}),
         ),
     )
     assert not isinstance(patched, Failure)
@@ -322,7 +268,7 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
     assert timezone.effective_value == "Asia/Tokyo"
     assert timezone.origin == live.lineage[-1]
     assert timezone.origin.revision == live.revision
-    frozen_after = await service.read(_call().call, context_id, RunId("agent"))
+    frozen_after = await service.read(_call().call, context_id, inference)
     assert not isinstance(frozen_after, Failure)
     assert frozen_after.unwrap() == frozen_before.unwrap()
     assert frozen_after.unwrap().read_only
@@ -340,10 +286,10 @@ async def test_global_patch_commits_models_and_execution_only_as_instance_messag
     document = await use_cases.patch_instance_and_read(
         runtime,
         config,
-        ScopedSettingsPatch(
-            models=ScopedModelsSettingsPatch(
-                default_model_id="router",
-                models=(
+        ScopedSettingsPatch.of(
+            {
+                "default_model_id": "router",
+                "models": (
                     ModelEntryPatch(
                         model_id="router",
                         model_name="openai/gpt-5",
@@ -351,8 +297,9 @@ async def test_global_patch_commits_models_and_execution_only_as_instance_messag
                         api_key="secret-value",
                     ),
                 ),
-            ),
-            execution=ExecutionSettingsPatch(seed=7, observation_window=25),
+                "seed": 7,
+                "observation_window": 25,
+            }
         ),
         IdempotencyKey("global-settings-1"),
     )
@@ -396,15 +343,14 @@ async def test_global_patch_commits_models_and_execution_only_as_instance_messag
 
 async def test_global_timezone_null_resets_explicit_ownership(tmp_path: Path) -> None:
     runtime = _Runtime()
-    runtime.state = runtime.state.model_copy(
-        update={
-            "settings": runtime.state.settings.model_copy(
-                update={
-                    "user_timezone": "Asia/Shanghai",
-                    "explicit_fields": (InstanceSettingField.USER_TIMEZONE,),
-                }
-            )
-        }
+    runtime.state = with_views(
+        runtime.state,
+        settings=runtime.state.settings.model_copy(
+            update={
+                "user_timezone": "Asia/Shanghai",
+                "explicit_fields": (InstanceSettingField.USER_TIMEZONE,),
+            }
+        ),
     )
     config = _config(tmp_path)
     use_cases = SettingsUseCases(_backend(tmp_path), config)
@@ -412,7 +358,7 @@ async def test_global_timezone_null_resets_explicit_ownership(tmp_path: Path) ->
     document = await use_cases.patch_instance_and_read(
         runtime,
         config,
-        ScopedSettingsPatch(profile=ScopedProfileSettingsPatch(user_timezone=None)),
+        ScopedSettingsPatch.of({"user_timezone": None}),
         IdempotencyKey("global-timezone-reset"),
     )
 
@@ -438,10 +384,10 @@ async def test_global_patch_is_idempotent_and_preserves_existing_model_secret_re
     runtime = _Runtime()
     config = _config(tmp_path)
     use_cases = SettingsUseCases(backend, config)
-    first_patch = ScopedSettingsPatch(
-        models=ScopedModelsSettingsPatch(
-            default_model_id="router",
-            models=(
+    first_patch = ScopedSettingsPatch.of(
+        {
+            "default_model_id": "router",
+            "models": (
                 ModelEntryPatch(
                     model_id="router",
                     model_name="openai/gpt-5",
@@ -449,7 +395,7 @@ async def test_global_patch_is_idempotent_and_preserves_existing_model_secret_re
                     api_key="secret-value",
                 ),
             ),
-        )
+        }
     )
     await use_cases.patch_instance_and_read(
         runtime,
@@ -458,9 +404,8 @@ async def test_global_patch_is_idempotent_and_preserves_existing_model_secret_re
         IdempotencyKey("global-settings-create"),
     )
     first_commands = tuple(runtime.instance_commands)
-    first_state = runtime.state
-    secret_command = first_commands[0]
-    first_receipt = backend.receipt(secret_command.command_id)
+    # The runtime here runs a repeated Command again; only the position moves.
+    _position, *first_state = views(runtime.state)
     await use_cases.patch_instance_and_read(
         runtime,
         config,
@@ -468,23 +413,22 @@ async def test_global_patch_is_idempotent_and_preserves_existing_model_secret_re
         IdempotencyKey("global-settings-create"),
     )
     assert tuple(runtime.instance_commands[2:]) == first_commands
-    assert runtime.state == first_state
-    assert backend.receipt(secret_command.command_id) == first_receipt
+    assert [*views(runtime.state)][1:] == first_state
     original_reference = runtime.state.settings.models[0].api_key_ref
 
     await use_cases.patch_instance_and_read(
         runtime,
         config,
-        ScopedSettingsPatch(
-            models=ScopedModelsSettingsPatch(
-                models=(
+        ScopedSettingsPatch.of(
+            {
+                "models": (
                     ModelEntryPatch(
                         model_id="router",
                         model_name="openai/gpt-5.1",
                         protocol="openai",
                     ),
                 )
-            )
+            }
         ),
         IdempotencyKey("global-settings-update"),
     )
@@ -506,33 +450,12 @@ _INSTANCE_SETTINGS_ROWS: tuple[tuple[InstanceSettingField, object], ...] = (
     (InstanceSettingField.SEED, 7),
     (InstanceSettingField.CONTEXT_BUDGET_MEASURED_FACTOR, 0.9),
     (InstanceSettingField.CONTEXT_BUDGET_ESTIMATED_FACTOR, 0.85),
-    (InstanceSettingField.CODE_CONTEXT_KEEP_STEPS, 4),
     (InstanceSettingField.OBSERVATION_WINDOW, 6),
     (InstanceSettingField.RETRY, RetryConfig(max_attempts=4)),
     (InstanceSettingField.SANDBOX, SandboxMode.FULL_ACCESS),
     (InstanceSettingField.APPROVAL, ApprovalPolicy.NEVER),
     (InstanceSettingField.NETWORK, False),
 )
-
-_PROFILE_ROW_FIELDS = frozenset({InstanceSettingField.USER_TIMEZONE})
-_MODELS_ROW_FIELDS = frozenset({InstanceSettingField.DEFAULT_MODEL_ID})
-
-
-def _instance_patch_for(
-    field: InstanceSettingField,
-    value: object,
-) -> ScopedSettingsPatch:
-    if field in _PROFILE_ROW_FIELDS:
-        return ScopedSettingsPatch(
-            profile=ScopedProfileSettingsPatch.model_validate({field.value: value})
-        )
-    if field in _MODELS_ROW_FIELDS:
-        return ScopedSettingsPatch(
-            models=ScopedModelsSettingsPatch.model_validate({field.value: value})
-        )
-    return ScopedSettingsPatch(
-        execution=ExecutionSettingsPatch.model_validate({field.value: value})
-    )
 
 
 @pytest.mark.parametrize(
@@ -552,7 +475,7 @@ async def test_every_global_row_can_be_set_and_then_cleared(
     await use_cases.patch_instance_and_read(
         runtime,
         config,
-        _instance_patch_for(field, value),
+        ScopedSettingsPatch.of({field.value: value}),
         IdempotencyKey(f"global-set-{field.value}"),
     )
 
@@ -568,7 +491,7 @@ async def test_every_global_row_can_be_set_and_then_cleared(
     document = await use_cases.patch_instance_and_read(
         runtime,
         config,
-        _instance_patch_for(field, None),
+        ScopedSettingsPatch.of({field.value: None}),
         IdempotencyKey(f"global-clear-{field.value}"),
     )
 
@@ -605,15 +528,12 @@ def _policy_context(
     source_plane: BoundarySourcePlane,
     *,
     authenticated: bool = True,
-    dangerous: bool = False,
 ) -> MutationCallContext:
     return MutationCallContext(
         call=BoundaryCallContext(
             request_id=RequestId("policy-request"),
             principal_id=PrincipalId("operator") if authenticated else None,
-            capabilities=frozenset({DANGEROUS_SANDBOX_CAPABILITY})
-            if dangerous
-            else frozenset(),
+            capabilities=frozenset(),
             source_plane=source_plane,
             trace_context=BoundaryTraceContext(),
         ),
@@ -621,40 +541,39 @@ def _policy_context(
     )
 
 
-async def test_full_access_does_not_require_the_dangerous_capability(
+async def test_full_access_requires_no_capability(
     tmp_path: Path,
 ) -> None:
     runtime = _Runtime()
     result = await SettingsUseCases(
         _backend(tmp_path), _config(tmp_path)
     ).dashboard_patch_instance(
-        _policy_context(BoundarySourcePlane.DASHBOARD, dangerous=False),
+        _policy_context(BoundarySourcePlane.DASHBOARD),
         runtime,
-        ScopedSettingsPatch(
-            execution=ExecutionSettingsPatch(sandbox=SandboxMode.FULL_ACCESS)
-        ),
+        ScopedSettingsPatch.of({"sandbox": SandboxMode.FULL_ACCESS}),
     )
     assert isinstance(result, Success)
     assert runtime.state.settings.sandbox is SandboxMode.FULL_ACCESS
 
 
-async def test_revoking_always_allow_replaces_the_stored_list(tmp_path: Path) -> None:
+async def test_revoking_always_allow_removes_the_named_entry_alone(
+    tmp_path: Path,
+) -> None:
     kept = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="example.com")
     dropped = AlwaysAllowEntry(kind=EscalationKind.SHELL_EXTERNAL, target="*")
     runtime = _Runtime()
-    runtime.state = runtime.state.model_copy(
-        update={
-            "settings": runtime.state.settings.model_copy(
-                update={"always_allow": (kept, dropped)}
-            )
-        }
+    runtime.state = with_views(
+        runtime.state,
+        settings=runtime.state.settings.model_copy(
+            update={"always_allow": (kept, dropped)}
+        ),
     )
     result = await SettingsUseCases(
         _backend(tmp_path), _config(tmp_path)
     ).dashboard_patch_instance(
         _policy_context(BoundarySourcePlane.DASHBOARD),
         runtime,
-        ScopedSettingsPatch(execution=ExecutionSettingsPatch(always_allow=(kept,))),
+        ScopedSettingsPatch(revoke_always_allow=(dropped,)),
     )
     assert isinstance(result, Success)
     assert runtime.state.settings.always_allow == (kept,)
@@ -676,7 +595,9 @@ async def test_context_settings_reset_releases_only_named_declaration_and_origin
     _plugins, runtime, backend, _materializer = _harness(tmp_path)
     config = _config(tmp_path)
     service = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     parent = ContextId("parent")
     leaf = ContextId("leaf")
@@ -685,9 +606,7 @@ async def test_context_settings_reset_releases_only_named_declaration_and_origin
         parent,
         ContextSettingsPatchRequest(
             expected_revision=runtime.states[parent].record.revision,
-            patch=ScopedSettingsPatch(
-                profile=ScopedProfileSettingsPatch(user_timezone="Asia/Tokyo")
-            ),
+            patch=ScopedSettingsPatch.of({"user_timezone": "Asia/Tokyo"}),
         ),
     )
     assert not isinstance(parent_result, Failure)
@@ -696,9 +615,7 @@ async def test_context_settings_reset_releases_only_named_declaration_and_origin
         leaf,
         ContextSettingsPatchRequest(
             expected_revision=runtime.states[leaf].record.revision,
-            patch=ScopedSettingsPatch(
-                profile=ScopedProfileSettingsPatch(user_timezone="Europe/Paris"),
-            ),
+            patch=ScopedSettingsPatch.of({"user_timezone": "Europe/Paris"}),
         ),
     )
     assert not isinstance(leaf_result, Failure)
@@ -707,9 +624,7 @@ async def test_context_settings_reset_releases_only_named_declaration_and_origin
         leaf,
         ContextSettingsPatchRequest(
             expected_revision=runtime.states[leaf].record.revision,
-            patch=ScopedSettingsPatch(
-                profile=ScopedProfileSettingsPatch(user_timezone=None)
-            ),
+            patch=ScopedSettingsPatch.of({"user_timezone": None}),
         ),
     )
     assert not isinstance(released, Failure)
@@ -742,7 +657,9 @@ async def test_context_secret_binding_lifetime_rotates_and_recreates_through_its
         plugin_registry=materializer.registry,
     )
     service = ContextSettingsUseCases(
-        runtime, config, settings=SettingsUseCases(backend, config)
+        runtime,
+        config,
+        settings=SettingsUseCases(backend, config),
     )
     owner = ContextId("parent")
 
@@ -788,6 +705,15 @@ async def test_instance_secret_binding_lifetime_rotates_and_recreates_through_it
     tmp_path: Path,
 ) -> None:
     runtime = _Runtime()
+
+    def stored() -> set[str | None]:
+        store = LocalSecretBackend(tmp_path / "secrets.json")
+        return {
+            store.get(name)
+            for name in store.list_names()
+            if name.startswith("perdura-operation:")
+        }
+
     service = SettingsUseCases(_backend(tmp_path), _config(tmp_path))
     await service.write_instance_secret(
         runtime, "api", "test-only-original", IdempotencyKey("create-binding")
@@ -799,10 +725,12 @@ async def test_instance_secret_binding_lifetime_rotates_and_recreates_through_it
     rotated = runtime.state.settings.secret_bindings[0]
     assert rotated.binding_identity == original.binding_identity
     assert rotated.revision != original.revision
+    assert stored() == {"test-only-rotated"}
     await service.remove_instance_secret(
         runtime, "api", IdempotencyKey("remove-binding")
     )
     assert runtime.state.settings.secret_bindings == ()
+    assert stored() == set()
     await service.write_instance_secret(
         runtime, "api", "test-only-recreated", IdempotencyKey("recreate-binding")
     )

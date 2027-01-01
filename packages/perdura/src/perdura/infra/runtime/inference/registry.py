@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from functools import partial
 
 from perdura.abi.plugin.ownership import ContributionOwnerChain, IMProfileOwner
 from perdura.abi.plugin.provider import (
@@ -17,9 +17,11 @@ from perdura.abi.plugin.security import SecretBindingMetadata, SecretNotBoundErr
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.app.config.derive import project_instance_model
 from perdura.app.config.secret_io import resolve_optional_env_ref
+from perdura.app.plugin_host.deferred_bindings import DeferredLLMService
 from perdura.app.plugin_host.provider_registry import (
     ProviderRegistry,
 )
+from perdura.app.secret_reads import with_secrets
 from perdura.infra.runtime.inference.reliability import SingleCallInferenceService
 from perdura.infra.runtime.inference.retry import RetryWrappedLLMService
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
@@ -40,15 +42,10 @@ from perdura.primitive.text_redaction import REDACTION_PLACEHOLDER
 _CLAUDE_CODE_PROTOCOL_PROVIDER = "claude-code"
 
 
-@runtime_checkable
-class _PreparableProvider(Protocol):
-    async def prepare(self) -> None: ...
-
-
 @dataclass(frozen=True)
 class _ServiceEntry:
     provider: ILLMService
-    service: ILLMService
+    service: SingleCallInferenceService
 
 
 class LLMRegistry:
@@ -84,7 +81,7 @@ class LLMRegistry:
         model_name: str | None,
         *,
         chain: ContributionOwnerChain,
-    ) -> ILLMService:
+    ) -> SingleCallInferenceService:
         """Resolve one configured model's inference service."""
         return self._entry(model_name, chain=chain).service
 
@@ -93,10 +90,10 @@ class LLMRegistry:
         model_name: str | None,
         *,
         chain: ContributionOwnerChain,
-    ) -> ILLMService:
+    ) -> SingleCallInferenceService:
         """Acquire the selected provider before minting its request deadline."""
-        entry = self._entry(model_name, chain=chain)
-        if isinstance(entry.provider, _PreparableProvider):
+        entry = await with_secrets(partial(self._entry, model_name, chain=chain))
+        if isinstance(entry.provider, DeferredLLMService):
             await entry.provider.prepare()
         return entry.service
 
@@ -136,6 +133,7 @@ class LLMRegistry:
         provider_config = project_provider_config(
             config,
             self._secret_values_reader(),
+            model_id=name,
         )
         base_service = registration.spec.factory(provider_config, name)
         retry_wrapped_service = RetryWrappedLLMService(
@@ -258,6 +256,8 @@ def selected_provider_model_metadata(
 def project_provider_config(
     config: SystemRuntimeConfig,
     secret_values: Mapping[str, str],
+    *,
+    model_id: str | None = None,
 ) -> ProviderInferenceConfig:
     """Expose only primitive, provider-required runtime configuration."""
 
@@ -268,13 +268,16 @@ def project_provider_config(
         )
         for model_id, model in config.models.items()
     }
+    name = model_id or config.default_model_id
+    selected = config.models[name]
+    limit = selected.reply_limit(config.runtime.execution.max_output_tokens)
+    if "max_tokens" in selected.args:
+        models[name] = models[name].model_copy(
+            update={"args": {**selected.args, "max_tokens": limit}}
+        )
     return ProviderInferenceConfig(
         default_model_id=config.default_model_id,
         seed=config.seed,
         models=models,
-        max_output_tokens=config.runtime.step_execution.max_output_tokens,
-        provider_app_config={
-            provider: {str(key): value for key, value in settings.items()}
-            for provider, settings in config.provider_app_config.items()
-        },
+        max_output_tokens=limit,
     )

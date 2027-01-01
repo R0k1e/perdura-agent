@@ -34,9 +34,11 @@ def decide_attach(*, instance_root: Path, product_version: str) -> AttachDecisio
 
     A live holder that names where it listens owns the Instance, so a second
     starter can never become its Host: the decision is never a timed probe.
+    A holder that says it is stopping is not attached to; a new start waits
+    for its lock.
     """
     holder = InstanceLock.read_live_holder(instance_lock_path(instance_root))
-    if holder is None or holder.listen_origin is None:
+    if holder is None or holder.listen_origin is None or holder.stopping:
         return AttachDecision(kind=AttachKind.ABSENT)
     if holder.product_version is not None and holder.product_version != product_version:
         return AttachDecision(

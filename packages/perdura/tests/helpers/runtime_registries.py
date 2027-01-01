@@ -5,7 +5,7 @@ from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.provider_registry import ProviderRegistry
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus
-from perdura.infra.plugin.manager import PluginManager
+from perdura.infra.plugin.manager import load_package
 from perdura.infra.runtime import builtin_plugin_registry
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
@@ -28,12 +28,8 @@ def probe_builtin_plugin_registry(
         driver_registry=RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None),
         shell_runtime=default_shell_runtime_services(),
     )
-    manager = PluginManager(
-        root_context,
-        package_loader=builtin_plugin_package_snapshot,
-    )
     for plugin in builtin_plugin_package_snapshot():
-        status = manager.load_package(plugin, allowed_surfaces=allowed_surfaces)
+        status = load_package(root_context, plugin)
         if status.status is not PluginLoadStatus.LOADED:
             raise AssertionError(
                 "probe_builtin_plugin_registry: a builtin package must load "
@@ -46,13 +42,13 @@ def probe_builtin_plugin_registry(
 
 
 def build_test_provider_registry() -> ProviderRegistry:
-    registry = builtin_plugin_registry.build_builtin_provider_registry(
+    registry = builtin_plugin_registry.build_builtin_plugin_registry(
         tuple(
             package
             for package in builtin_plugin_package_snapshot()
             if str(package.manifest.name)
             in builtin_plugin_registry.BUILTIN_PROVIDER_PLUGIN_NAMES
         )
-    )
+    ).provider_registry
     register_test_mock_provider(registry)
     return registry

@@ -1,7 +1,7 @@
 """Personal operates any of its workspaces as the person does, and no workspace does.
 
 Through a real Host and scripted Agents: Personal renames a workspace the
-person created, revises its goal, cancels its subscription, reopens it after
+person created, revises its instructions, reopens it after
 the person archived it and deletes it once the person approves a card naming
 it; a denied card leaves it intact. A workspace Agent reaching a sibling
 workspace is refused each of these.
@@ -13,14 +13,15 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.phase_inference import PhaseInferenceServer, start_phase_models
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.plugin.events import RUNTIME_INSTRUCTION_WATCH_ID_PREFIX
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
     WORKSPACE_DELETION_RESOURCE,
@@ -28,9 +29,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -38,17 +36,15 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _PERSONAL = "You are the user's entry point"
 _WATCH = "W7-weather"
-_GOAL = f"Watch the weather ({_WATCH})."
+_INSTRUCTIONS = f"Watch the weather ({_WATCH})."
 _REVISED = f"Watch the weather twice a day ({_WATCH})."
 _TITLE = "Weather desk"
 _SUBSCRIBE = execute_python_turn(
     "Watch hourly.",
     "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-    'action=events.action.msg(text="tick"))\nreturn',
+    ")\n" + return_expression(),
 )
 
 
@@ -56,7 +52,7 @@ def _report_code(name: str) -> str:
     return (
         "import json\n"
         f'(me.agentdir / "{name}.json").write_text(json.dumps(outcomes))\n'
-        "return"
+        + return_expression()
     )
 
 
@@ -89,10 +85,8 @@ def _personal_programs(workspace_id: str) -> dict[str, str]:
     )
     return {
         "operate": reach
-        + "subscriptions = (await ws.state())['active_subscriptions']\n"
         + f"outcomes['title'] = (await ws.rename({_TITLE!r}))['title']\n"
-        + f"outcomes['goal'] = (await ws.revise({_REVISED!r}))['goal']\n"
-        + "outcomes['cancelled'] = [(await ws.cancel_subscription(s))['status'] for s in subscriptions]\n"
+        + f"outcomes['instructions'] = (await ws.revise({_REVISED!r}))['instructions']\n"
         + _report_code("operate"),
         "reopen": reach
         + "outcomes['reopened'] = (await ws.reopen())['lifecycle']\n"
@@ -108,35 +102,25 @@ def _personal_programs(workspace_id: str) -> dict[str, str]:
     }
 
 
-async def _create(host: LaneHost, goal: str, key: str) -> str:
+async def _create(host: LaneHost, instructions: str, key: str) -> str:
     """A workspace the person creates from the Dashboard."""
 
     created = await host.http.post(
-        "/ui-api/v1/contexts", json={"goal": goal}, headers=headers(key, key)
+        "/ui-api/v1/contexts",
+        json={"instructions": instructions},
+        headers=headers(key, key),
     )
     assert created.status_code == 200, created.text
     return str(created.json()["context_id"])
 
 
-def _timers(state: ContextState) -> list[EventSubscriptionRecord]:
-    """The subscriptions the workspace's Agent made, without host-owned watches."""
-
-    return [
-        record
-        for record in state.events.subscriptions
-        if not str(record.subscription.subscription_id).startswith(
-            RUNTIME_INSTRUCTION_WATCH_ID_PREFIX
-        )
-    ]
-
-
-def _current(host: LaneHost, context_id: str) -> ContextState:
-    return host_server_state(host.app).services.runtime.resident_state(
-        ContextId(context_id)
+async def _current(host: LaneHost, context_id: str) -> ContextView:
+    return await view_context(
+        host_server_state(host.app).services.runtime, ContextId(context_id)
     )
 
 
-async def _until(host: LaneHost, context_id: str, predicate, what: str) -> ContextState:
+async def _until(host: LaneHost, context_id: str, predicate, what: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
@@ -146,30 +130,32 @@ async def _until(host: LaneHost, context_id: str, predicate, what: str) -> Conte
 
 
 def _settled_after(runs: int):
-    return lambda state: len(state.runs) > runs and state.runs[-1].phase.value in {
+    return lambda state: len(state.inference_facts) > runs and state.inference_facts[
+        -1
+    ].phase.value in {
         "succeeded",
         "failed",
     }
 
 
-def _asking(state: ContextState) -> bool:
+def _asking(state: ContextView) -> bool:
     return any(
         isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
-        and interaction_response_for(state.communication, message.message_id) is None
-        for message in state.communication.messages
+        and state.answer_to(message.message_id) is None
+        for message in state.messages
     )
 
 
 async def _answer(
-    host: LaneHost, personal_id: str, state: ContextState, decision: str
+    host: LaneHost, personal_id: str, state: ContextView, decision: str
 ) -> ApprovalRequest:
     card = next(
         message
-        for message in reversed(state.communication.messages)
+        for message in reversed(state.messages)
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
-        and interaction_response_for(state.communication, message.message_id) is None
+        and state.answer_to(message.message_id) is None
     )
     answered = await host.http.post(
         f"/api/v1/contexts/{personal_id}/channels/messages/respond",
@@ -196,10 +182,10 @@ def _named(request: ApprovalRequest) -> list[tuple[str, str]]:
 
 
 async def _phase(host: LaneHost, personal_id: str, text: str) -> None:
-    runs = len(_current(host, personal_id).runs)
+    runs = len((await _current(host, personal_id)).inference_facts)
     await post_directed_message(host, personal_id, text)
     ended = await _until(host, personal_id, _settled_after(runs), f"Personal: {text}")
-    assert ended.runs[-1].error is None, ended.runs[-1]
+    assert ended.inference_facts[-1].error is None, ended.inference_facts[-1]
 
 
 @pytest.mark.anyio
@@ -213,12 +199,12 @@ async def test_personal_operates_a_workspace_the_person_created(
         await start_phase_models(store_root, server, monkeypatch)
         async with open_lane_host(store_root) as host:
             personal_id = await personal_context_id(host)
-            workspace_id = await _create(host, _GOAL, "person-workspace")
+            workspace_id = await _create(host, _INSTRUCTIONS, "person-workspace")
             subscribed = await _until(
                 host,
                 workspace_id,
-                lambda state: bool(state.events.subscriptions)
-                and state.record.goal_outcome is not None,
+                lambda state: bool(state.agent_subscriptions)
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 "the person's workspace subscribed",
             )
             assert subscribed.record.lifecycle is ContextLifecycle.OPEN
@@ -227,12 +213,10 @@ async def test_personal_operates_a_workspace_the_person_created(
             await _phase(host, personal_id, "PHASE-OPERATE")
             operated = _report(host, personal_id, "operate")
             assert operated["title"] == _TITLE
-            assert operated["goal"] == _REVISED
-            assert operated["cancelled"] == ["cancelled"]
-            workspace = _current(host, workspace_id)
+            assert operated["instructions"] == _REVISED
+            workspace = await _current(host, workspace_id)
             assert workspace.record.title == _TITLE
-            assert workspace.record.goal == _REVISED
-            assert [record.cancelled for record in _timers(workspace)] == [True]
+            assert workspace.record.instructions == _REVISED
 
             lifecycle = await host.http.get(
                 f"/api/v1/workspaces/{workspace_id}/lifecycle"
@@ -259,7 +243,7 @@ async def test_personal_operates_a_workspace_the_person_created(
                 "Personal closed the reopened workspace",
             )
 
-            runs = len(_current(host, personal_id).runs)
+            runs = len((await _current(host, personal_id)).inference_facts)
             await post_directed_message(host, personal_id, "PHASE-DENY")
             asked = await _until(
                 host, personal_id, _asking, "Personal asking to delete"
@@ -274,7 +258,7 @@ async def test_personal_operates_a_workspace_the_person_created(
             assert directory.tombstone(ContextId(workspace_id)) is None
             assert context_shared_root(store_root, ContextId(workspace_id)).exists()
 
-            runs = len(_current(host, personal_id).runs)
+            runs = len((await _current(host, personal_id)).inference_facts)
             await post_directed_message(host, personal_id, "PHASE-DELETE")
             asked = await _until(
                 host, personal_id, _asking, "Personal asking to delete again"
@@ -284,7 +268,7 @@ async def test_personal_operates_a_workspace_the_person_created(
             ended = await _until(
                 host, personal_id, _settled_after(runs), "approved deletion"
             )
-            assert ended.runs[-1].error is None, ended.runs[-1]
+            assert ended.inference_facts[-1].error is None, ended.inference_facts[-1]
             deleted = _report(host, personal_id, "delete")["deleted"]
             assert isinstance(deleted, dict), deleted
             assert workspace_id in deleted["deleted_context_ids"]
@@ -298,14 +282,13 @@ async def test_personal_operates_a_workspace_the_person_created(
 )
 def _sibling_attempts(sibling_id: str) -> str:
     attempts = {
-        "rename": "await sibling.rename('Taken over')",
-        "revise": "await sibling.revise('Another goal')",
-        "reopen": "await sibling.reopen()",
-        "cancel_subscription": "await sibling.cancel_subscription('any')",
-        "delete": "await sibling.delete()",
+        "rename": "await sibling().rename('Taken over')",
+        "revise": "await sibling().revise('Other instructions')",
+        "reopen": "await sibling().reopen()",
+        "delete": "await sibling().delete()",
     }
     return (
-        f"sibling = type(me.context)(context_id={sibling_id!r})\n"
+        f"def sibling():\n    return me.get({sibling_id!r})\n"
         "outcomes = {}\n"
         + "".join(
             f"try:\n    {call}\n    outcomes[{name!r}] = 'done'\n"
@@ -329,14 +312,14 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
     with server:
         await start_phase_models(store_root, server, monkeypatch)
         async with open_lane_host(store_root) as host:
-            sibling_id = await _create(host, _GOAL, "sibling-workspace")
+            sibling_id = await _create(host, _INSTRUCTIONS, "sibling-workspace")
             await _until(
                 host,
                 sibling_id,
-                lambda state: state.record.goal_outcome is not None,
+                lambda state: run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 "the sibling settled",
             )
-            before = _current(host, sibling_id).record
+            before = await _current(host, sibling_id)
             intruder["R5-intruder"] = execute_python_turn(
                 "Reach the sibling.", _sibling_attempts(sibling_id)
             )
@@ -346,8 +329,8 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
             await _until(
                 host,
                 intruder_id,
-                lambda state: state.record.goal_outcome is not None
-                or any(run.error is not None for run in state.runs),
+                lambda state: run_outcome(state).status is not RunOutcomeStatus.PENDING
+                or any(run.error is not None for run in state.inference_facts),
                 "the intruder tried",
             )
             outcomes = _report(host, intruder_id, "attempts")
@@ -355,15 +338,15 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
                 "rename",
                 "revise",
                 "reopen",
-                "cancel_subscription",
                 "delete",
             }
             assert "done" not in outcomes.values(), outcomes
-            after = _current(host, sibling_id)
-            assert (after.record.title, after.record.goal) == (
-                before.title,
-                before.goal,
+            after = await _current(host, sibling_id)
+            assert (after.record.title, after.record.instructions) == (
+                before.record.title,
+                before.record.instructions,
             )
-            assert [record.cancelled for record in _timers(after)] == [False]
+            assert [record.cancelled for record in after.agent_subscriptions] == [False]
+            assert after.subscriptions == before.subscriptions
             directory = host_server_state(host.app).services.runtime.state.contexts
             assert directory.tombstone(ContextId(sibling_id)) is None

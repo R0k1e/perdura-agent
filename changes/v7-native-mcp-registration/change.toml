@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-mcp-registration"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 native Runtime parity by allowing a CodeRun to register an HTTP MCP server in its own Context and use it in a later execution. Existing credential and permission authority must apply without an obsolete Run."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 code refactor and native tool parity, with the resulting changes delivered through the temporary async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "a314a5a0d7d4e45985fc7fc3ac3db525a2293e85" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A native CodeRun can register an HTTP MCP server under its Context's actual authority, then connect and call it in another execution."
+acceptance = ["Under one continuing exact endpoint permission, a native CodeRun registers a local HTTP MCP server and another execution calls the actual server with value 41 and receives 42.", "A declared URI credential uses the Context's actual stored binding metadata when preparing the endpoint, and its synthetic value reaches only the local fixture transport. The public registration and model prompt retain the declared reference and omit plaintext.", "The existing Step-origin credential resolver and historical record semantics remain supported. Native registration needs no Run owner."]
+
+[change.contract.autonomy]
+allowed = ["Extend the existing MCP Context registration path to use direct CodeRun current Context authority", "Extend the existing local HTTP MCP fixture to prove native registration, credential identity and a later call"]
+requires_confirmation = ["Changing endpoint permission or external credential policy outside approved v7 parity", "Reopening architecture decisions outside the approved v7 retirement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce native registration through the public Host with a synthetic local credential, extend the existing registration and credential resolver to native Context authority, and verify the actual provider call and permissions without a Run."

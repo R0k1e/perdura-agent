@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "xdist-replaces-a-lost-worker"
+
+[change.source]
+kind = "human_direction"
+summary = "When a test worker dies, pytest-xdist 3.8.0 can give its replacement too little work to start: the replacement waits for more, the controller waits for it, and the batch gate stands still. Version 3.9.0 repairs this."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized one member that takes pytest-xdist 3.9.0 in the dependency declaration and the lock, with no repair of our own."
+
+[change.contract]
+version = 1
+approved_base = "92b968af1555cb02a5d54cdd636d1078bbd89cc8" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test run whose worker dies runs every remaining test and ends."
+acceptance = ["A simulated crash with the scheduler of the locked version reaches every test in each case that stalled before.", "A real worker crash under the gate's command ends with the crashed test reported and every other test run."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The gate reads the results of the new version as it read those of the old one."
+acceptance = ["A broad unit selection passes on parallel workers.", "The static gate passes."]
+
+[change.contract.autonomy]
+allowed = ["Choose the form of the version requirement"]
+requires_confirmation = ["Any change of the gate's code", "Any repair of the scheduler of our own", "Any other dependency change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Raise the version requirement and the lock, prepare the worktree, and prove a worker crash and a broad selection on it."

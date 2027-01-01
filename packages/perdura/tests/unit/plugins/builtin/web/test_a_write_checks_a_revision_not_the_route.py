@@ -7,8 +7,7 @@ from pathlib import Path
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
-from helpers.web_request_execution import web_request_execution
-from perdura.abi.context import ContextLifecycle
+from helpers.web_calls import web_request_execution
 from perdura.infra.runtime.sandbox import held_filesystem_view
 
 BLOCK = 64 * 1024
@@ -36,17 +35,7 @@ async def test_a_context_closing_mid_transfer_stops_the_next_write(
         ) as peer:
             await peer.start()
             written = await _part_size(downloads, at_least=BLOCK)
-            record = peer.boundary.state.record
-            peer.boundary.state = peer.boundary.state.model_copy(
-                update={
-                    "record": record.model_copy(
-                        update={
-                            "revision": record.revision + 1,
-                            "lifecycle": ContextLifecycle.CLOSING,
-                        }
-                    )
-                }
-            )
+            await peer.context.held.asked_to_close(by_a_person=True)
             origin.release.set()
             finished = asyncio.ensure_future(peer.result())
             peak = written

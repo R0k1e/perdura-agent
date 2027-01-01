@@ -25,19 +25,15 @@ from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_ID,
     PERSISTENCE_FORMAT_REVISION,
 )
-from perdura.infra.persistence.security.secrets.operation_backend import (
-    OPERATION_DOCUMENT_FORMAT_ID,
-    OPERATION_DOCUMENT_FORMAT_REVISION,
-)
 from perdura.infra.persistence.structure_digests import (
+    CONTEXT_ROW_STRUCTURES,
+    INSTANCE_ROW_STRUCTURES,
+    LOOKUP_STRUCTURES,
     PERSISTED_STRUCTURES,
     PersistedStructure,
 )
-from perdura.kernel.actor.instance_state_contracts import (
-    INSTANCE_PARTITION_CONTRACTS,
-)
-from perdura.kernel.context.current_state_contracts import CONTEXT_PARTITION_CONTRACTS
 from perdura.kernel.context.definitions import context_message_definitions
+from perdura.kernel.context.rows import CONTEXT_KINDS
 from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_ID,
     NAMESPACE_GENERATION_FORMAT_REVISION,
@@ -47,7 +43,8 @@ from perdura.kernel.execution.python_value import (
     PYTHON_VALUE_FORMAT_REVISION,
 )
 from perdura.kernel.instance.definitions import instance_message_definitions
-from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
+from perdura.kernel.instance.rows import INSTANCE_KINDS
+from perdura.kernel.messaging.lookup_digest import lookup_digest
 from perdura.kernel.messaging.payload_digest import structure_digest
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS
 from perdura.primitive.identities import SchemaVersion
@@ -280,7 +277,6 @@ _MESSAGE_LOG_WRITER_PATTERNS = (
 )
 _MESSAGE_LOG_CONTRACT_PATTERNS = (
     *_MESSAGE_LOG_WRITER_PATTERNS,
-    "packages/perdura/src/perdura/infra/diagnostics/persisted_run_projection.py",
     "packages/perdura-abi/src/perdura/abi/context.py",
     "packages/perdura-abi/src/perdura/abi/context_reference.py",
     "packages/perdura-abi/src/perdura/abi/context_resources.py",
@@ -322,43 +318,33 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura-abi/src/perdura/abi/tool/async_result.py",
     "packages/perdura-abi/src/perdura/abi/tool/handle_ready.py",
     "packages/perdura-abi/src/perdura/abi/tool/results.py",
-    "packages/perdura/src/perdura/kernel/actor/instance_current_state.py",
-    "packages/perdura/src/perdura/kernel/actor/instance_state_contracts.py",
-    "packages/perdura/src/perdura/kernel/actor/state.py",
     "packages/perdura/src/perdura/kernel/communication/interaction_commands.py",
     "packages/perdura/src/perdura/kernel/communication/messages.py",
     "packages/perdura/src/perdura/kernel/communication/models.py",
-    "packages/perdura/src/perdura/kernel/communication/reducer.py",
+    "packages/perdura/src/perdura/kernel/communication/channel_records.py",
     "packages/perdura/src/perdura/kernel/context/change.py",
     "packages/perdura/src/perdura/kernel/context/commands.py",
     "packages/perdura/src/perdura/kernel/context/conversation.py",
-    "packages/perdura/src/perdura/kernel/context/current_state.py",
-    "packages/perdura/src/perdura/kernel/context/current_state_contracts.py",
     "packages/perdura/src/perdura/kernel/context/current_state_records.py",
     "packages/perdura/src/perdura/kernel/context/definitions.py",
     "packages/perdura/src/perdura/kernel/context/events/messages.py",
     "packages/perdura/src/perdura/kernel/context/events/models.py",
+    "packages/perdura/src/perdura/kernel/context/events/occurrences.py",
     "packages/perdura/src/perdura/kernel/context/events/source_failure.py",
     "packages/perdura/src/perdura/kernel/context/export_commands.py",
     "packages/perdura/src/perdura/kernel/context/lifecycle_commands.py",
     "packages/perdura/src/perdura/kernel/context/messages.py",
     "packages/perdura/src/perdura/kernel/context/metadata_commands.py",
     "packages/perdura/src/perdura/kernel/context/models.py",
-    "packages/perdura/src/perdura/kernel/context/goal.py",
     "packages/perdura/src/perdura/kernel/context/plugin_commands.py",
-    "packages/perdura/src/perdura/kernel/context/references.py",
     "packages/perdura/src/perdura/kernel/context/resolution.py",
     "packages/perdura/src/perdura/kernel/context/scheduling/models.py",
     "packages/perdura/src/perdura/kernel/context/security_commands.py",
     "packages/perdura/src/perdura/kernel/context/settings_commands.py",
     "packages/perdura/src/perdura/kernel/context/skill/commands.py",
-    "packages/perdura/src/perdura/kernel/context/state.py",
-    "packages/perdura/src/perdura/kernel/context/work/condition_failure.py",
     "packages/perdura/src/perdura/kernel/context/work/models.py",
     "packages/perdura/src/perdura/kernel/context/work/records.py",
-    "packages/perdura/src/perdura/kernel/context/work/reply_refusal.py",
-    "packages/perdura/src/perdura/kernel/context/work/wait.py",
-    "packages/perdura/src/perdura/kernel/delivery/messages.py",
+    "packages/perdura/src/perdura/kernel/context/work/terminal.py",
     "packages/perdura/src/perdura/kernel/delivery/models.py",
     "packages/perdura/src/perdura/kernel/execution/agent_prompt_cache.py",
     "packages/perdura/src/perdura/kernel/execution/agent_prompt_media.py",
@@ -370,35 +356,35 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/execution/namespace_observation.py",
     "packages/perdura/src/perdura/kernel/execution/opening_brief.py",
     "packages/perdura/src/perdura/kernel/execution/opening_statement.py",
-    "packages/perdura/src/perdura/kernel/execution/prompt_definition_state.py",
     "packages/perdura/src/perdura/kernel/execution/public_value_projection.py",
     "packages/perdura/src/perdura/kernel/execution/runtime_context.py",
     "packages/perdura/src/perdura/kernel/execution/skill.py",
     "packages/perdura/src/perdura/kernel/execution/step_check_receipt.py",
     "packages/perdura/src/perdura/kernel/execution/step_interruption.py",
     "packages/perdura/src/perdura/kernel/execution/step_observation_delta.py",
-    "packages/perdura/src/perdura/kernel/execution/step_prompt_record.py",
     "packages/perdura/src/perdura/kernel/execution/step_report.py",
     "packages/perdura/src/perdura/kernel/execution/step_write_receipt.py",
+    "packages/perdura/src/perdura/kernel/inbox/frame.py",
+    "packages/perdura/src/perdura/kernel/inbox/models.py",
     "packages/perdura/src/perdura/kernel/instance/context_provisioning.py",
-    "packages/perdura/src/perdura/kernel/instance/context_provisioning_definitions.py",
+    "packages/perdura/src/perdura/kernel/instance/context_provisioning_commands.py",
     "packages/perdura/src/perdura/kernel/instance/dashboard_seen.py",
     "packages/perdura/src/perdura/kernel/instance/gateway_profile_generations.py",
     "packages/perdura/src/perdura/kernel/instance/gateways.py",
     "packages/perdura/src/perdura/kernel/instance/plugin_catalog.py",
     "packages/perdura/src/perdura/kernel/instance/plugin_messages.py",
     "packages/perdura/src/perdura/kernel/instance/plugins.py",
+    "packages/perdura/src/perdura/kernel/instance/rows.py",
     "packages/perdura/src/perdura/kernel/instance/run_manifest.py",
     "packages/perdura/src/perdura/kernel/instance/settings_models.py",
     "packages/perdura/src/perdura/kernel/instance/setup.py",
     "packages/perdura/src/perdura/kernel/instance/webhook_delivery_commands.py",
     "packages/perdura/src/perdura/kernel/instance/webhook_delivery_state.py",
     "packages/perdura/src/perdura/kernel/instance/webhooks.py",
-    "packages/perdura/src/perdura/kernel/messaging/actor_current_state.py",
-    "packages/perdura/src/perdura/kernel/messaging/actor_state_contracts.py",
-    "packages/perdura/src/perdura/kernel/messaging/actor_state_partitions.py",
-    "packages/perdura/src/perdura/kernel/messaging/actor_state_planning.py",
+    "packages/perdura/src/perdura/kernel/legacy/stored_execution.py",
+    "packages/perdura/src/perdura/kernel/messaging/log_owner.py",
     "packages/perdura/src/perdura/kernel/messaging/payload_digest.py",
+    "packages/perdura/src/perdura/kernel/messaging/rows.py",
     "packages/perdura/src/perdura/kernel/plugin_activation.py",
     "packages/perdura/src/perdura/kernel/plugin_configuration.py",
     "packages/perdura/src/perdura/kernel/operation/records.py",
@@ -408,10 +394,10 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/run/boundary_refusal.py",
     "packages/perdura/src/perdura/kernel/run/budget_crossing.py",
     "packages/perdura/src/perdura/kernel/run/commands.py",
+    "packages/perdura/src/perdura/kernel/run/configuration_parts.py",
     "packages/perdura/src/perdura/kernel/run/configuration_storage.py",
     "packages/perdura/src/perdura/kernel/run/context_budget_unrelievable.py",
     "packages/perdura/src/perdura/kernel/run/failure.py",
-    "packages/perdura/src/perdura/kernel/run/inbox_models.py",
     "packages/perdura/src/perdura/kernel/run/messages.py",
     "packages/perdura/src/perdura/kernel/run/models.py",
     "packages/perdura/src/perdura/kernel/run/projections.py",
@@ -431,15 +417,9 @@ _PYTHON_VALUE_WRITER_PATTERNS = (
     # Host-owned Context preparation uses this repository's UTF-8 text encoding
     # under CONTEXT_CREATION_INPUT; the manifest and admission stay unchanged.
     "packages/perdura/src/perdura/infra/runtime/context_external_creation.py",
-    # A Step's text output above the inline display is stored as a body in the
-    # same repository, through the same write, under its own slot. It carries
-    # that store's class rather than declaring a second durable meaning for
-    # the same bytes: what differs is which slot names them, not how they are
-    # written or read back.
-    "packages/perdura/src/perdura/infra/runtime/execution/step_text_output.py",
     # A long string leaf in a syscall or tool result is stored as a body in
-    # the same repository, through the same write, under LONG_TEXT. Same
-    # class as step text: what differs is which slot names the bytes.
+    # the same repository, through the same write, under LONG_TEXT: what
+    # differs from other bodies is which slot names the bytes.
     "packages/perdura/src/perdura/infra/runtime/execution/long_text_spill.py",
 )
 _PYTHON_VALUE_CONTRACT_PATTERNS = (
@@ -447,15 +427,8 @@ _PYTHON_VALUE_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/execution/python_value.py",
     "packages/perdura-abi/src/perdura/abi/execution/python_value.py",
 )
-_SECRET_OPERATION_WRITER_PATTERNS = (
-    "packages/perdura/src/perdura/infra/persistence/security/secrets/operation_backend.py",
-)
-_SECRET_OPERATION_CONTRACT_PATTERNS = (*_SECRET_OPERATION_WRITER_PATTERNS,)
 _PLUGIN_DECLARATION_WRITER_PATTERNS = (
     "packages/perdura/src/perdura/infra/plugin/declaration_store.py",
-    # The user-level copy of the same documents, shared by the Instances of one
-    # user: the same bytes under the same key, so the same class.
-    "packages/perdura/src/perdura/infra/plugin/user_declaration_cache.py",
     "packages/perdura/src/perdura/infra/plugin/builtin_declaration_documents.py",
 )
 _PLUGIN_DECLARATION_CONTRACT_PATTERNS = (
@@ -482,7 +455,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 *_MESSAGE_LOG_CONTRACT_PATTERNS,
                 *_NAMESPACE_CONTRACT_PATTERNS,
                 *_PYTHON_VALUE_CONTRACT_PATTERNS,
-                *_SECRET_OPERATION_CONTRACT_PATTERNS,
                 *_PLUGIN_DECLARATION_CONTRACT_PATTERNS,
             )
         )
@@ -521,6 +493,13 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             contract_patterns=_MESSAGE_LOG_CONTRACT_PATTERNS,
             fixture_patterns=(
                 "packages/perdura/tests/fixtures/persisted/message_log_generation_1/**",
+                "packages/perdura/tests/fixtures/persisted/context_messages_1/**",
+                "packages/perdura/tests/fixtures/persisted/released_step_work_1/**",
+                "packages/perdura/tests/fixtures/persisted/released_grants_1/**",
+                "packages/perdura/tests/fixtures/persisted/released_lived_instance_1/**",
+                "packages/perdura/tests/fixtures/persisted/released_paused_and_forbidden_1/**",
+                "packages/perdura/tests/fixtures/persisted/released_messages_1/**",
+                "packages/perdura/tests/fixtures/persisted/released_suspended_then_maintained_1/**",
             ),
             fixture_versions=(1,),
             schemas=(
@@ -535,27 +514,32 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 ),
             ),
             compatibility_test_patterns=(
-                "packages/perdura/tests/unit/host/persistence/test_run_projection_storage.py",
-                "packages/perdura/tests/unit/infra/diagnostics/test_persisted_run_projection.py",
                 "packages/perdura/tests/integration/api/test_dashboard_observability_analysis.py",
+                "packages/perdura/tests/unit/infra/persistence/"
+                "test_retired_work_becomes_native_records.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_current_store_admission.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_store_writer_restarts.py",
                 "packages/perdura/tests/integration/runtime/"
+                "test_a_delegated_result_reaches_its_request_once.py",
+                "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_timer_transaction_restarts.py",
                 "packages/perdura/tests/integration/runtime/"
-                "test_step_admission_settles_a_bounded_wait.py",
+                "test_context_receipt_recovery.py",
+                "packages/perdura/tests/integration/runtime/"
+                "test_old_work_reaches_a_native_inference.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_large_syscall_results_share_resource_bytes.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_object_permission_store_baseline.py",
-                "packages/perdura/tests/integration/runtime/"
-                "test_run_configuration_storage.py",
-                "packages/perdura/tests/integration/runtime/"
-                "test_step_observation_storage.py",
+                "packages/perdura/tests/unit/kernel/context/"
+                "test_configurations_share_their_parts.py",
                 "packages/perdura/tests/unit/kernel/communication/"
                 "test_communication_definitions.py",
+                "packages/perdura/tests/unit/infra/persistence/test_packed_history_upgrade.py",
+                "packages/perdura/tests/unit/infra/persistence/"
+                "test_released_context_objects_become_rows.py",
             ),
         ),
         PersistedContractOwner(
@@ -610,30 +594,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             ),
         ),
         PersistedContractOwner(
-            name="secret_operation_backend",
-            writer_patterns=_SECRET_OPERATION_WRITER_PATTERNS,
-            contract_patterns=_SECRET_OPERATION_CONTRACT_PATTERNS,
-            fixture_patterns=(
-                "packages/perdura/tests/fixtures/persisted/secret_operation_1/**",
-            ),
-            fixture_versions=(1,),
-            schemas=(
-                PersistedSchemaContract(
-                    name="secret_operation.document",
-                    format_id=OPERATION_DOCUMENT_FORMAT_ID,
-                    format_revision=OPERATION_DOCUMENT_FORMAT_REVISION,
-                    authority=(
-                        "packages/perdura/src/perdura/infra/persistence/security/secrets/"
-                        "operation_backend.py"
-                    ),
-                ),
-            ),
-            compatibility_test_patterns=(
-                "packages/perdura/tests/unit/host/security/secrets/"
-                "test_secret_operation_backend.py",
-            ),
-        ),
-        PersistedContractOwner(
             name="plugin_declarations",
             writer_patterns=_PLUGIN_DECLARATION_WRITER_PATTERNS,
             contract_patterns=_PLUGIN_DECLARATION_CONTRACT_PATTERNS,
@@ -668,9 +628,10 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             name="instance_upgrade_snapshot",
             path_patterns=(
                 # Copies canonical stores byte for byte into the reserved
-                # superseded subtree and back, beside a manifest that lives only
-                # for one version switch; it writes no store format of its own.
+                # superseded subtree and back, beside a manifest of the copy; it
+                # writes no store format of its own.
                 "packages/perdura/src/perdura/infra/persistence/instance/upgrade_snapshot.py",
+                "packages/perdura/src/perdura/infra/persistence/instance/upgrade_backup.py",
             ),
         ),
         PersistedWriteClassification(
@@ -704,6 +665,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/src/perdura/infra/persistence/security/secrets/factory.py",
                 "packages/perdura/src/perdura/infra/persistence/security/secrets/keyring_backend.py",
                 "packages/perdura/src/perdura/infra/persistence/security/secrets/secret_io.py",
+                # Removes the receipts file an earlier release left; writes nothing.
+                "packages/perdura/src/perdura/infra/runtime/unreferenced_secrets.py",
             ),
         ),
         # Not `credentials`: the document deliberately holds no secret material,
@@ -730,6 +693,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             name="persistence_audit_reads",
             path_patterns=(
                 "packages/perdura/src/perdura/infra/persistence/contract_catalog.py",
+                "packages/perdura/src/perdura/infra/persistence/instance/damage_before_switch.py",
                 "packages/perdura/src/perdura/infra/persistence/instance/generation_gate.py",
             ),
         ),
@@ -803,12 +767,18 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # canonical state plus an immutable identity, and its flagged
                 # sites create an area, an entry's staging directory or a
                 # holder's lock file, so it declares no durable meaning.
+                "packages/perdura/src/perdura/infra/runtime/cache_entry_lock.py",
                 "packages/perdura/src/perdura/infra/runtime/instance_cache.py",
                 # Marketplace manifest records inside one Instance cache entry:
                 # a body refetched from its URL, whose record is a miss on any
                 # shape or digest mismatch, so it declares no durable meaning.
                 "packages/perdura/src/perdura/infra/plugin/external_catalog/"
                 "manifest_cache.py",
+                # The Instance directory `perdura plugin-deps install` fills with
+                # a Plugin's optional Python dependencies: every byte is
+                # re-derivable by running the install again, so it declares no
+                # durable meaning.
+                "packages/perdura/src/perdura/infra/plugin/python_dependencies.py",
                 # Creates the Task runtime package-cache directory, under the
                 # Context runtime cache, and one source-staging directory that
                 # the command removes. The open only adopts the new directory.
@@ -825,11 +795,19 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # identity; a reader trusts it only while that exact process
                 # holds the Instance, so it declares no durable meaning.
                 "packages/perdura/src/perdura/infra/runtime/host_restart.py",
-                # Reconciles transient process, socket and home ownership after
-                # Host loss; extracted from the process-home resource owner.
+                # Names the processes and homes of the Host that runs, so that
+                # the next one ends what a killed Host left.
                 "packages/perdura/src/perdura/infra/runtime/shutdown_debt.py",
+                # What a Host has not ended of its remote access; the next one
+                # ends it at its start and removes the record.
+                "packages/perdura/src/perdura/infra/transport/remote_access/"
+                "tailscale_funnel.py",
+                # Where each running CodeRun last was, and the stacks faulthandler
+                # dumps before a kill. A Host reads them only to say where an
+                # interrupted CodeRun stopped; a missing or torn record just
+                # leaves that point unknown, so they declare no durable meaning.
+                "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_flow.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py",
-                "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/isolation.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/"
@@ -838,13 +816,14 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/src/perdura/infra/runtime/sandbox/"
                 "process_boundary_resolver.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/process_env.py",
+                # Opens the file that code in the sandbox asked for, after its check.
+                "packages/perdura/src/perdura/infra/runtime/sandbox/python_file_io.py",
                 # Opens the fork gate of a macOS shell session: a named pipe whose
                 # name is removed before the session starts.
                 "packages/perdura/src/perdura/infra/runtime/sandbox/shell.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/temp_root.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/process_home.py",
                 "packages/perdura/src/perdura/infra/runtime/sandbox/task_namespace_entry.py",
-                "packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py",
             ),
         ),
         # Deletes only; it never writes a new persisted format byte, so it
@@ -887,17 +866,14 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
         PersistedWriteClassification(
             name="opaque_resources_and_context_files",
             path_patterns=(
-                "packages/perdura/src/perdura/infra/runtime/context_execution.py",
+                "packages/perdura/src/perdura/infra/inbox/scheduler.py",
+                "packages/perdura/src/perdura/infra/persistence/context/layout.py",
                 "packages/perdura/src/perdura/infra/runtime/context_supervisor.py",
                 "packages/perdura/src/perdura/infra/runtime/context_workspace.py",
                 "packages/perdura/src/perdura/infra/runtime/execution/sandbox_launch.py",
                 # The Context shell creates empty launch roots before any Run exists.
                 "packages/perdura/src/perdura/infra/runtime/execution/subscription_shell_launch.py",
                 "packages/perdura/src/perdura/infra/resource/**",
-                "packages/perdura/src/perdura/infra/runtime/execution/"
-                "production_factories.py",
-                "packages/perdura/src/perdura/infra/runtime/execution/"
-                "python_runtime_factory.py",
             ),
         ),
         PersistedWriteClassification(
@@ -1205,9 +1181,6 @@ def validate_current_formats() -> None:
         "python_value_repository": (
             (PYTHON_VALUE_FORMAT_ID, PYTHON_VALUE_FORMAT_REVISION),
         ),
-        "secret_operation_backend": (
-            (OPERATION_DOCUMENT_FORMAT_ID, OPERATION_DOCUMENT_FORMAT_REVISION),
-        ),
         "plugin_declarations": (
             (PLUGIN_DECLARATION_FORMAT_ID, PLUGIN_DECLARATION_FORMAT_REVISION),
         ),
@@ -1236,11 +1209,12 @@ def validate_current_formats() -> None:
 
 
 def validate_persisted_structures(
-    structures: Mapping[ActorStatePartition | MessageName, PersistedStructure] = (
-        PERSISTED_STRUCTURES
-    ),
+    structures: Mapping[MessageName, PersistedStructure] = (PERSISTED_STRUCTURES),
+    instance_rows: Mapping[str, PersistedStructure] = INSTANCE_ROW_STRUCTURES,
+    context_rows: Mapping[str, PersistedStructure] = CONTEXT_ROW_STRUCTURES,
+    lookups: Mapping[tuple[str, str], PersistedStructure] = LOOKUP_STRUCTURES,
 ) -> tuple[str, ...]:
-    """Require every partition's and core Message's declared shape to match the tree.
+    """Require every row's and core Message's declared shape to match the tree.
 
     A payload model that changes shape without a reviewed declaration keeps
     being written (or, for a Message, decoded) under a name whose meaning
@@ -1257,25 +1231,29 @@ def validate_persisted_structures(
     """
 
     errors: list[str] = []
-    for contract in (
-        *INSTANCE_PARTITION_CONTRACTS,
-        *CONTEXT_PARTITION_CONTRACTS,
+    for scope, kinds, declared_rows in (
+        ("instance", INSTANCE_KINDS, instance_rows),
+        ("context", CONTEXT_KINDS, context_rows),
     ):
-        declared = structures.get(contract.partition)
-        if declared is None:
-            errors.append(
-                "a persisted partition has no declared structure; "
-                f"partition={contract.partition.value!r}"
-            )
-            continue
-        actual_digest = contract.current_structure_digest()
-        if declared.digest != actual_digest:
-            errors.append(
-                "a persisted payload model changed shape without a reviewed "
-                "declaration; "
-                f"partition={contract.partition.value!r} "
-                f"declared={declared.digest} actual={actual_digest}"
-            )
+        for kind in kinds:
+            declared = declared_rows.get(kind.name)
+            actual_digest = structure_digest(kind.body)
+            if declared is None or declared.digest != actual_digest:
+                errors.append(
+                    "a stored row changed shape without a reviewed declaration; "
+                    f"scope={scope} kind={kind.name!r} "
+                    f"declared={None if declared is None else declared.digest} "
+                    f"actual={actual_digest}"
+                )
+            declared_lookups = lookups.get((scope, kind.name))
+            actual_lookups = lookup_digest(kind.lookups) if kind.lookups else None
+            if actual_lookups != (
+                None if declared_lookups is None else declared_lookups.digest
+            ):
+                errors.append(
+                    "what rows are found by changed without a reviewed declaration; "
+                    f"scope={scope} kind={kind.name!r} actual={actual_lookups}"
+                )
     for definition in (
         *instance_message_definitions(),
         *context_message_definitions(),
@@ -1303,7 +1281,39 @@ def validate_persisted_structures(
 
 
 MESSAGE_MIGRATION_FIXTURE_VERSIONS: dict[MessageName, tuple[SchemaVersion, ...]] = {
-    parse_message_name("instance.run_manifest_recorded"): (SchemaVersion(1),),
+    parse_message_name("instance.run_manifest_recorded"): (
+        SchemaVersion(1),
+        SchemaVersion(2),
+    ),
+    # One payload of each, in fixtures/persisted/context_messages_1.
+    **{
+        parse_message_name(name): (SchemaVersion(1),)
+        for name in (
+            "communication.message_posted",
+            "context.changed",
+            "context.message_received",
+            "event.fired",
+            "event.source_condition_failed",
+            "event.subscription_registered",
+            "event.subscription_updated",
+            "run.admitted",
+            "run.cancel_requested",
+            "run.failed",
+            "run.pause_requested",
+            "step.exit_recorded",
+            "step.report",
+            "step.started",
+            "syscall.cancelled",
+            "syscall.failed",
+            "syscall.outcome_unknown",
+            "syscall.requested",
+            "syscall.succeeded",
+            "syscall.timed_out",
+            "work.completed",
+            "work.created",
+            "work.started",
+        )
+    },
 }
 
 
@@ -1316,9 +1326,9 @@ def validate_message_migration_fixture_coverage(
     """Require retained source-version fixture coverage for every historical step
     a core MessageDefinition's `migration_chain` claims to read.
 
-    The fixture-coverage rule is scoped to Messages: a persisted Actor-state
-    partition carries no migration chain (`ActorStatePartitionContract`
-    shapes advance with their containing artifact's root revision), so
+    The fixture-coverage rule is scoped to Messages: a persisted row
+    carries no migration chain (its shape advances with the revision of the
+    store that holds it), so
     `MessageDefinition` is the one persisted-artifact kind that carries a
     chain, and a core immutable Message's exact (name, schema_version)
     stays authoritative in MessageDefinition history.

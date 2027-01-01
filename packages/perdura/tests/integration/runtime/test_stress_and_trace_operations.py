@@ -23,6 +23,7 @@ import pytest
 from fastapi import FastAPI
 from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -31,6 +32,7 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.http_sdk_lane_app import LaneHost, application_services, headers
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from loguru import logger
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
@@ -53,27 +55,26 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.runtime.context_external_creation import LocalExternalContextCreation
-from perdura.infra.telemetry.capture import (
-    open_trace_capture,
-    resolve_trace_database_path,
-)
+from perdura.infra.telemetry.capture import open_trace_capture
 from perdura.infra.telemetry.otel import (
     LocalTraceCapture,
     build_tracer_provider,
     get_tracer,
 )
-from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
-from perdura.infra.telemetry.trace_store import KernelTraceStore
+from perdura.infra.telemetry.span_file import (
+    JsonlSpanExporter,
+    SpanFileReader,
+    resolve_span_file_path,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.first_rows import write_first_rows
+from perdura.kernel.context.models import ContextDeclarations, ContextMetadata
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.settings_models import InstanceSettingsState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.kernel.messaging.log_owner import LogOwnerId
+from perdura.primitive.identities import ContextId, LogPosition, MessageId, OperationId
 from perdura.sdk import (
     ChannelId as SdkChannelId,
 )
@@ -141,16 +142,15 @@ def mounted_http_plane_paths() -> tuple[str, ...]:
 
 
 def emit_one_run_trace(
-    traces_db: Path,
+    span_path: Path,
     *,
     context_id: str,
     run_id: str,
-    retention_max_traces: int = 500,
     additional_exporter: InMemorySpanExporter | None = None,
 ) -> None:
     """Emit one root span with two children through the real capture exporter."""
 
-    exporter = SQLiteSpanExporter(traces_db, retention_max_traces=retention_max_traces)
+    exporter = JsonlSpanExporter(span_path)
     provider = TracerProvider(resource=Resource.create({SERVICE_NAME: "perdura"}))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     if additional_exporter is not None:
@@ -179,6 +179,7 @@ def capture_config_from_payload(
     return TracingCaptureRuntimeConfig(
         trace_enabled=state.trace_enabled,
         retention_max_traces=state.retention_max_traces,
+        retention_max_diagnostics=state.retention_max_diagnostics,
         evaluation_preset=state.evaluation_preset,
     )
 
@@ -187,21 +188,21 @@ async def seed_context_root(store_root: Path, context_id: ContextId) -> Path:
     """Seed one durable Context root whose message log is probed for health."""
 
     context_root = context_store_root(store_root, context_id)
-    state = ContextState(
-        record=ContextRecord(
-            context_id=str(context_id),
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Diagnostic probe",
-            goal="Probe Context storage health",
-        ),
+    record = ContextMetadata(
+        context_id=context_id,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Diagnostic probe",
+        instructions="Probe Context storage health",
     )
     message_log = await SQLiteMessageLog.create_exclusive(
         context_store_path(store_root, context_id),
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(context_id)),
-        initial_plan=plan_initial_context_state(state),
+        owner_id=LogOwnerId(str(context_id)),
+        first_rows=lambda rows: write_first_rows(
+            ContextTransaction(rows, LogPosition(0)), record, ContextDeclarations()
+        ),
     )
     await message_log.close()
     return context_root
@@ -236,7 +237,7 @@ async def _provision_context(
         layer=AgentRole.PERSONAL if parent_id is None else AgentRole.WORKSPACE,
         operation_id=OperationId(f"stress:{label}"),
         title=f"Stress {label}",
-        goal="Exercise Context channel delivery and resumable events",
+        instructions="Exercise Context channel delivery and resumable events",
         initial_declarations=ContextDeclarations(),
         initial_responsible=responsible_descriptor(context_id),
         parent_endpoint=responsible_descriptor(parent_id),
@@ -312,20 +313,19 @@ def test_no_public_plane_exposes_a_stress_capability() -> None:
 async def test_enabled_capture_records_one_root_with_correctly_parented_children(
     tmp_path: Path,
 ) -> None:
-    traces_db = tmp_path / "traces.db"
-    emit_one_run_trace(traces_db, context_id="context-topology", run_id="run-topology")
+    span_path = tmp_path / "spans.jsonl"
+    emit_one_run_trace(span_path, context_id="context-topology", run_id="run-topology")
 
-    store = KernelTraceStore(traces_db)
+    store = SpanFileReader(span_path)
     summaries = await store.list_recent_traces(50)
     assert len(summaries) == 1
     summary = summaries[0]
     assert summary.root_name == ROOT_SPAN_NAME
     assert summary.context_id == "context-topology"
-    assert summary.run_id == "run-topology"
+    assert summary.inference_id == "run-topology"
     assert summary.span_count == 3
 
     spans = await store.get_trace_spans(summary.trace_id)
-    await store.close()
 
     assert {span.trace_id for span in spans} == {summary.trace_id}
     roots = [span for span in spans if span.parent_span_id is None]
@@ -342,24 +342,22 @@ async def test_enabled_capture_records_one_root_with_correctly_parented_children
 async def test_local_capture_is_independent_of_external_exporter_presence(
     tmp_path: Path,
 ) -> None:
-    alone_db = tmp_path / "alone.db"
-    emit_one_run_trace(alone_db, context_id="context-alone", run_id="run-alone")
+    alone_path = tmp_path / "alone.jsonl"
+    emit_one_run_trace(alone_path, context_id="context-alone", run_id="run-alone")
 
     external = InMemorySpanExporter()
-    coexisting_db = tmp_path / "coexisting.db"
+    coexisting_path = tmp_path / "coexisting.jsonl"
     emit_one_run_trace(
-        coexisting_db,
+        coexisting_path,
         context_id="context-coexisting",
         run_id="run-coexisting",
         additional_exporter=external,
     )
 
-    alone_store = KernelTraceStore(alone_db)
-    coexisting_store = KernelTraceStore(coexisting_db)
+    alone_store = SpanFileReader(alone_path)
+    coexisting_store = SpanFileReader(coexisting_path)
     alone = await alone_store.list_recent_traces(50)
     coexisting = await coexisting_store.list_recent_traces(50)
-    await alone_store.close()
-    await coexisting_store.close()
 
     assert len(alone) == 1
     assert len(coexisting) == 1
@@ -386,36 +384,30 @@ async def test_disabled_capture_records_no_local_traces(tmp_path: Path) -> None:
     disabled_dir.mkdir()
     async with open_trace_capture(
         otel=EXTERNAL_EXPORT_OFF,
-        tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=False, retention_max_traces=500, evaluation_preset=False
-        ),
+        tracing=capture_config_from_payload({"trace_enabled": False}),
         instance_dir=disabled_dir,
     ) as disabled_store:
         assert disabled_store is None
         emit_run_span_tree(get_tracer(), "context-disabled", "run-disabled")
 
-    assert not resolve_trace_database_path(disabled_dir).exists()
+    assert not resolve_span_file_path(disabled_dir).exists()
     assert list(disabled_dir.iterdir()) == []
 
     enabled_dir = tmp_path / "enabled-instance"
-    enabled_dir.mkdir()
-    enabled_tracing = TracingCaptureRuntimeConfig(
-        trace_enabled=True, retention_max_traces=500, evaluation_preset=False
-    )
+    (enabled_dir / "_instance").mkdir(parents=True)
+    enabled_tracing = capture_config_from_payload({"trace_enabled": True})
     async with open_trace_capture(
         otel=EXTERNAL_EXPORT_OFF,
         tracing=enabled_tracing,
         instance_dir=enabled_dir,
     ) as enabled_store:
         assert enabled_store is not None
-        enabled_db = resolve_trace_database_path(enabled_dir)
-        assert enabled_db.is_file()
+        enabled_path = resolve_span_file_path(enabled_dir)
 
         provider = build_tracer_provider(
             EXTERNAL_EXPORT_OFF,
             LocalTraceCapture(
-                db_path=enabled_db,
-                retention_max_traces=enabled_tracing.retention_max_traces,
+                span_path=enabled_path, max_traces=enabled_tracing.retention_max_traces
             ),
         )
         assert provider is not None
@@ -434,59 +426,34 @@ async def test_disabled_capture_records_no_local_traces(tmp_path: Path) -> None:
 
 def test_explicit_observability_setting_controls_the_resolved_capture_outcome() -> None:
     resolved = capture_config_from_payload(
-        {"trace_enabled": "false", "retention_max_traces": "123"}
+        {"trace_enabled": "false", "retention_max_diagnostics": "123"}
     )
 
     assert resolved.trace_enabled is False
-    assert resolved.retention_max_traces == 123
+    assert resolved.retention_max_diagnostics == 123
 
 
 def test_absent_observability_setting_uses_the_approved_enabled_default() -> None:
     resolved = capture_config_from_payload({})
 
     assert resolved.trace_enabled is True
-    assert resolved.retention_max_traces == 500
+    assert resolved.retention_max_diagnostics == 500
 
 
 @pytest.mark.anyio
-async def test_retention_prunes_whole_traces_instead_of_orphaning_spans(
-    tmp_path: Path,
-) -> None:
-    traces_db = tmp_path / "traces.db"
-    for index in range(4):
-        emit_one_run_trace(
-            traces_db,
-            context_id=f"context-{index}",
-            run_id=f"run-{index}",
-            retention_max_traces=2,
-        )
-
-    store = KernelTraceStore(traces_db)
-    summaries = await store.list_recent_traces(50)
-    assert len(summaries) == 2
-    for summary in summaries:
-        spans = await store.get_trace_spans(summary.trace_id)
-        assert summary.span_count == 3
-        assert len(spans) == 3
-        assert len([span for span in spans if span.parent_span_id is None]) == 1
-    await store.close()
-
-
-@pytest.mark.anyio
-async def test_public_debug_metrics_stay_readable_while_trace_retention_runs(
+async def test_public_debug_metrics_stay_readable_while_spans_are_recorded(
     tmp_path: Path,
 ) -> None:
     store_root = tmp_path / "instance"
     context_id = "context-metrics"
     run_id = "run-metrics"
     await seed_context_root(store_root, context_id)
-    traces_db = tmp_path / "traces.db"
+    span_path = tmp_path / "spans.jsonl"
     for index in range(4):
         emit_one_run_trace(
-            traces_db,
+            span_path,
             context_id=f"context-{index}",
             run_id=f"run-{index}",
-            retention_max_traces=2,
         )
 
     probe = telemetry_probe(store_root, context_id, run_id)
@@ -520,16 +487,15 @@ async def test_context_scoped_telemetry_stops_being_observable_once_the_job_is_d
 async def test_trace_listing_is_newest_first_and_respects_the_validated_limit(
     tmp_path: Path,
 ) -> None:
-    traces_db = tmp_path / "traces.db"
+    span_path = tmp_path / "spans.jsonl"
     for index in range(3):
         emit_one_run_trace(
-            traces_db, context_id=f"context-{index}", run_id=f"run-{index}"
+            span_path, context_id=f"context-{index}", run_id=f"run-{index}"
         )
 
-    store = KernelTraceStore(traces_db)
+    store = SpanFileReader(span_path)
     everything = await store.list_recent_traces(50)
     bounded = await store.list_recent_traces(2)
-    await store.close()
 
     assert [summary.context_id for summary in everything] == [
         "context-2",
@@ -546,13 +512,12 @@ async def test_trace_listing_is_newest_first_and_respects_the_validated_limit(
 async def test_trace_detail_returns_start_ordered_spans_for_a_known_trace(
     tmp_path: Path,
 ) -> None:
-    traces_db = tmp_path / "traces.db"
-    emit_one_run_trace(traces_db, context_id="context-detail", run_id="run-detail")
+    span_path = tmp_path / "spans.jsonl"
+    emit_one_run_trace(span_path, context_id="context-detail", run_id="run-detail")
 
-    store = KernelTraceStore(traces_db)
+    store = SpanFileReader(span_path)
     trace_id = (await store.list_recent_traces(50))[0].trace_id
     spans = await store.get_trace_spans(trace_id)
-    await store.close()
 
     assert len(spans) == 3
     starts = [span.start_ns for span in spans]
@@ -564,17 +529,15 @@ async def test_trace_detail_returns_start_ordered_spans_for_a_known_trace(
 async def test_empty_store_and_unknown_trace_identity_return_empty_public_results(
     tmp_path: Path,
 ) -> None:
-    empty_store = KernelTraceStore(tmp_path / "empty.db")
+    empty_store = SpanFileReader(tmp_path / "empty.jsonl")
     assert await empty_store.list_recent_traces(50) == []
     assert await empty_store.get_trace_spans("deadbeef") == []
-    await empty_store.close()
 
-    populated_db = tmp_path / "populated.db"
-    emit_one_run_trace(populated_db, context_id="context-known", run_id="run-known")
-    populated_store = KernelTraceStore(populated_db)
+    populated_path = tmp_path / "populated.jsonl"
+    emit_one_run_trace(populated_path, context_id="context-known", run_id="run-known")
+    populated_store = SpanFileReader(populated_path)
     assert await populated_store.get_trace_spans("deadbeef") == []
     assert len(await populated_store.list_recent_traces(50)) == 1
-    await populated_store.close()
 
 
 @dataclass
@@ -663,17 +626,17 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
     async def settle_conversation(driver: _PublicChannelStressConsumer) -> None:
         expected = frozenset(driver.posted)
 
-        def settled(snapshot: ContextState) -> bool:
-            inputs = {
-                str(item.message_id): item for item in snapshot.conversation_inputs
-            }
+        def settled(snapshot: ContextView) -> bool:
+            inputs = {str(item.message_id): item for item in snapshot.inputs}
             return (
                 expected <= inputs.keys()
                 and all(
-                    inputs[message_id].assigned_run_id is not None
+                    snapshot.inferences_reading(MessageId(message_id))
                     for message_id in expected
                 )
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs)
+                and all(
+                    fact.phase in SETTLED_PHASES for fact in snapshot.inference_facts
+                )
             )
 
         await host.loop.run(
@@ -681,7 +644,7 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
                 host_server_state(host.app),
                 context_id=driver.context_id,
                 predicate=settled,
-                what="all accepted stress messages assigned and Conversation Runs settled",
+                what="all accepted stress messages read and their Inferences settled",
             )
         )
 
@@ -707,18 +670,21 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
         runtime = host_server_state(host.app).services.runtime
         observations: list[dict[str, object]] = []
         for driver in consumers:
-            snapshot = runtime.resident_state(driver.context_id)
+            snapshot = await view_context(runtime, driver.context_id)
             observations.append(
                 {
                     "progress": describe_context_progress(snapshot),
                     "inputs": [
                         {
                             "message_id": str(item.message_id),
-                            "assigned_run_id": None
-                            if item.assigned_run_id is None
-                            else str(item.assigned_run_id),
+                            "read_by": [
+                                str(admission.origin.operation_id)
+                                for admission in snapshot.inferences_reading(
+                                    item.message_id
+                                )
+                            ],
                         }
-                        for item in snapshot.conversation_inputs
+                        for item in snapshot.inputs
                     ],
                 }
             )
@@ -781,6 +747,3 @@ async def test_concurrent_public_delivery_and_resumable_sse_produce_stress_repor
         assert report.resource_metrics["elapsed_seconds"] > 0
         assert set(report.context_ids) == {driver.context_id}
         assert report.run_ids == ()
-
-
-pytestmark = pytest.mark.contract_family("runtime.host")

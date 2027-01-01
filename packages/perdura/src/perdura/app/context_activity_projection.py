@@ -3,11 +3,12 @@
 from typing import Protocol
 
 from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.observability import ObservedStepTerminalKind
-from perdura.abi.plugin.channel import InteractionRequestLifecycleState
+from perdura.abi.plugin.channel import InteractionRequestLifecycleView
 from perdura.abi.plugin.events import (
+    EventExecutionKind,
     EventSourceKind,
     FileEventSource,
     SubscriptionId,
@@ -27,36 +28,28 @@ from perdura.abi.plugin.interaction_protocol import (
     InteractionResponse,
 )
 from perdura.abi.plugin.permission import PermissionRequest
-from perdura.abi.tool.handle_ready import (
-    CodeHandleIdentity,
-    EmailConnectIdentity,
-    HandlePublicIdentity,
-    IMSetupIdentity,
-    McpCallIdentity,
-    RuntimeInstallIdentity,
-    RuntimePackageIdentity,
-    ShellInvocationIdentity,
-    WebDownloadIdentity,
-    WebRequestIdentity,
-    WebSearchIdentity,
-)
+from perdura.app.code_run_fact import CodeRunFact
+from perdura.app.code_run_views import code_run_error
 from perdura.app.context_result_queries import (
     published_result_view,
     recorded_result_view,
 )
-from perdura.app.step_failure_view import dashboard_step_error
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityApprovalSummary,
     DashboardWorkActivityAssociationAvailability,
     DashboardWorkActivityAssociations,
     DashboardWorkActivityChooseManySummary,
     DashboardWorkActivityChooseOneSummary,
+    DashboardWorkActivityCodeRun,
+    DashboardWorkActivityCodeRunDetail,
+    DashboardWorkActivityCodeRunOutcome,
     DashboardWorkActivityConfirmationSummary,
     DashboardWorkActivityCreation,
     DashboardWorkActivityEventDetail,
     DashboardWorkActivityEventFired,
     DashboardWorkActivityEventSourceRejected,
-    DashboardWorkActivityGoalReturned,
+    DashboardWorkActivityInferenceDetail,
+    DashboardWorkActivityInferenceReturned,
     DashboardWorkActivityInputSummary,
     DashboardWorkActivityInteractionRequest,
     DashboardWorkActivityInteractionResponse,
@@ -71,29 +64,32 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityResultReference,
     DashboardWorkActivityResultSubmission,
     DashboardWorkActivitySecretSummary,
-    DashboardWorkActivityStep,
-    DashboardWorkActivityStepDetail,
-    DashboardWorkActivityStepOutcome,
     DashboardWorkActivityTerminal,
     DashboardWorkActivityTrigger,
-    DashboardWorkActivityWait,
-    DashboardWorkActivityWaitAnswer,
-    DashboardWorkActivityWaitEvent,
-    DashboardWorkActivityWaitHandle,
-    DashboardWorkActivityWaitMessage,
-    DashboardWorkActivityWaitOperation,
-    DashboardWorkActivityWaitReply,
-    DashboardWorkActivityWaitSubject,
-    DashboardWorkActivityWaitTime,
     DashboardWorkActivityWorkChange,
 )
-from perdura.contracts.dashboard.contexts import DashboardContextResultView
-from perdura.kernel.communication.messages import (
-    MessagePosted,
+from perdura.contracts.dashboard.code_runs import (
+    DashboardCodeRunStatus,
 )
+from perdura.contracts.dashboard.contexts import DashboardContextResultView
+from perdura.contracts.messaging.channels import UnreadableRecord
+from perdura.contracts.public.events.views import CommandSummary
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
+    PostedCommunicationMessage,
+)
+from perdura.kernel.context.code_run_definitions import (
+    CODE_RUN_SUBMITTED,
+    INFERENCE_ENDED,
+    CodeRunSubmitted,
+    InferenceEnded,
+)
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunSettled,
+    ContextInferenceOrigin,
+    inference_public_id,
 )
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
@@ -104,11 +100,9 @@ from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
 )
-from perdura.kernel.context.work.condition_failure import WorkWaitConditionFailed
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_MESSAGE_PAYLOADS,
-    WORK_WAIT_REGISTERED,
 )
 from perdura.kernel.context.work.models import (
     WorkCancelled,
@@ -117,28 +111,12 @@ from perdura.kernel.context.work.models import (
     WorkExecutionTrace,
     WorkStarted,
     WorkUpdated,
-    WorkWaitDeadlineNoticed,
-    WorkWaitRegistered,
-    WorkWaitResolved,
-    WorkWaitWithdrawn,
 )
 from perdura.kernel.context.work.publications import (
     RESULT_VERSION_PUBLISHED,
     PublishedResult,
 )
-from perdura.kernel.context.work.reply_refusal import WORK_WAIT_REPLY_REFUSED
-from perdura.kernel.context.work.wait import (
-    DeadlineWorkWait,
-    MessageMatch,
-    MessageWorkWait,
-    OperationWorkWait,
-    WorkWait,
-    awaited_subscription_id,
-)
-from perdura.kernel.execution.execution_identity import derive_step_terminal_message_id
-from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.run.admission_wait_facts import admission_wait_anchor
 from perdura.kernel.run.commands import RunReturn, RunWait
 from perdura.kernel.run.messages import (
     STEP_EXIT_RECORDED,
@@ -146,24 +124,26 @@ from perdura.kernel.run.messages import (
     StepExitRecorded,
     StepStarted,
 )
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
-    RunId,
-    StepId,
     WorkItemId,
 )
 
-_WORK_ACTIVITY_PAYLOADS = {
-    name: payload_type
-    for name, payload_type in WORK_MESSAGE_PAYLOADS
-    if name != WORK_WAIT_REPLY_REFUSED
-}
+_UNSUCCESSFUL = frozenset(
+    {
+        DashboardCodeRunStatus.FAILED,
+        DashboardCodeRunStatus.CANCELLED,
+        DashboardCodeRunStatus.INTERRUPTED,
+        DashboardCodeRunStatus.UNREADABLE,
+    }
+)
+
+_WORK_ACTIVITY_PAYLOADS = dict(WORK_MESSAGE_PAYLOADS)
 
 
 def activity_work_message_names() -> tuple[MessageName, ...]:
@@ -171,42 +151,60 @@ def activity_work_message_names() -> tuple[MessageName, ...]:
 
 
 class ActivityFactReads(Protocol):
-    async def message(
+    def message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
 
-    async def work_item_ids(
-        self,
-        context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
-        high_water: LogPosition,
-    ) -> tuple[WorkItemId, ...] | None: ...
+    def posted_message(
+        self, message_id: MessageId
+    ) -> PostedCommunicationMessage | None: ...
+
+    def code_run(self, code_run_id: str) -> CodeRunFact | None: ...
+
+    def work_item_ids(
+        self, fact: CodeRunFact, high_water: LogPosition
+    ) -> tuple[WorkItemId, ...]: ...
+
+    def work_change_source(
+        self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
+    ) -> CodeRunFact | None: ...
 
     def work_goal(self, work_item_id: WorkItemId) -> str | None: ...
 
-    async def returned_run(
-        self, run_id: RunId, position: LogPosition
-    ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]: ...
+    def requested_task(self, refs: tuple[MessageId, ...]) -> str | None: ...
 
-    def step_seq(self, step_id: StepId) -> int: ...
+    def returned_inference(
+        self, run_id: InferenceAddress, position: LogPosition
+    ) -> tuple[str, DashboardWorkActivityTrigger, bool, int] | None:
+        """None when the row of that Inference does not read."""
+        ...
 
-    def run_wake_message_id(self, run_id: RunId) -> MessageId | None: ...
+    def waits_for_code(
+        self, origin: ContextInferenceOrigin, recorded_at: OccurredAt
+    ) -> bool: ...
+
+    def inference_wake_message_id(
+        self, run_id: InferenceAddress
+    ) -> MessageId | None: ...
+
+    def command_summary(self, event_id: SubscriptionId) -> CommandSummary | None: ...
+
+    def event_source_kind(
+        self, message_id: MessageId, event_id: SubscriptionId
+    ) -> EventSourceKind | None: ...
 
     def event_source(
         self, event_id: SubscriptionId
-    ) -> tuple[EventSourceKind, TimerEventSource | FileEventSource | None] | None: ...
-
-    def operation_tool_name(self, operation_id: OperationId) -> str | None: ...
+    ) -> TimerEventSource | FileEventSource | None: ...
 
     def resource_media_type(self, resource_id: ResourceId) -> str | None: ...
 
     def request_handling(
-        self, message_id: MessageId, run_id: RunId | None
-    ) -> InteractionRequestLifecycleState | None: ...
+        self, message_id: MessageId, content: InteractionRequestContent
+    ) -> InteractionRequestLifecycleView | None: ...
 
 
-async def project_activity_fact(
+def project_activity_fact(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -248,7 +246,7 @@ async def project_activity_fact(
             version=result.version,
             work_item_id=result.work_item_id,
             source_context_id=result.source_context_id,
-            source_run_id=result.source_run_id,
+            source_inference_id=result.source_inference_id,
             associations=_associations(
                 context_id,
                 work_ids=() if result.work_item_id is None else (result.work_item_id,),
@@ -265,29 +263,31 @@ async def project_activity_fact(
         and isinstance(payload, WorkCompleted)
         and payload.result is not None
     ):
-        return await _project_submission(
+        return _project_submission(
             positioned, context_id=context_id, facts=facts, high_water=high_water
         )
     if message.meta.name in _WORK_ACTIVITY_PAYLOADS:
         if not isinstance(payload, _WORK_ACTIVITY_PAYLOADS[message.meta.name]):
             raise ValueError("Work activity requires its canonical typed payload")
-        return await _project_work_change(
+        return _project_work_change(
             positioned, context_id=context_id, facts=facts, high_water=high_water
         )
-    if message.meta.name == STEP_EXIT_RECORDED:
-        return await _project_step_outcome(
+    if message.meta.name in {STEP_EXIT_RECORDED, CODE_RUN_SETTLED}:
+        return _project_settled(
             positioned, context_id=context_id, facts=facts, high_water=high_water
         )
+    if message.meta.name == INFERENCE_ENDED:
+        return _project_inference_ended(positioned, context_id=context_id, facts=facts)
     if message.meta.name == CONTEXT_OPENED:
         return _project_creation(
             positioned, context_id=context_id, associations=associations
         )
-    if message.meta.name == STEP_STARTED:
-        return await _project_step_start(
+    if message.meta.name in {STEP_STARTED, CODE_RUN_SUBMITTED}:
+        return _project_code_run(
             positioned, context_id=context_id, facts=facts, high_water=high_water
         )
     if message.meta.name == MESSAGE_POSTED:
-        return await _project_interaction(
+        return _project_interaction(
             positioned, context_id=context_id, facts=facts, associations=associations
         )
     if message.meta.name == EVENT_FIRED:
@@ -301,7 +301,7 @@ async def project_activity_fact(
     return None
 
 
-async def _project_step_outcome(
+def _project_settled(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -310,76 +310,120 @@ async def _project_step_outcome(
 ) -> DashboardWorkActivityItem | None:
     position, _, message = positioned
     payload = message.data
-    if not isinstance(payload, StepExitRecorded):
-        raise ValueError("Execution outcome requires its typed exit fact")
-    if payload.context_id != context_id:
-        return None
-    terminal_kind = ObservedStepTerminalKind(payload.terminal.kind.value)
-    if terminal_kind is ObservedStepTerminalKind.COMPLETED:
-        if not isinstance(payload.transition, RunReturn):
+    if isinstance(payload, StepExitRecorded):
+        if payload.context_id != context_id:
             return None
-        title, trigger, produced, result_count = await facts.returned_run(
-            payload.run_id, position
-        )
-        return DashboardWorkActivityGoalReturned(
-            context_id=context_id,
-            message_id=message.meta.id,
-            source_seq=position,
-            recorded_at=message.meta.at,
-            run_id=payload.run_id,
-            run_title=title,
-            trigger=trigger,
-            produced=produced,
-            result_count=result_count,
-            step_id=payload.step_id,
-            step_seq=facts.step_seq(payload.step_id),
-            associations=_associations(context_id, work_ids=()),
-            detail=DashboardWorkActivityStepDetail(
-                context_id=context_id, run_id=payload.run_id, step_id=payload.step_id
-            ),
-        )
-    if payload.execution is not None:
-        runtime = payload.execution.runtime_context.decode()
-        if (runtime.context_id, runtime.run_id, runtime.step_id) != (
-            context_id,
-            payload.run_id,
-            payload.step_id,
-        ):
-            raise ValueError("Execution outcome must retain its exact runtime origin")
-    transition_ids = await facts.work_item_ids(
-        context_id, payload.run_id, payload.step_id, high_water
-    )
-    work_ids = tuple(dict.fromkeys(transition_ids or ()))
-    return DashboardWorkActivityStepOutcome(
+        identity = str(payload.step_id)
+        if isinstance(payload.transition, RunReturn) and payload.terminal.error is None:
+            return _returned(
+                positioned, context_id, InferenceAddress(str(payload.run_id)), facts
+            )
+    elif isinstance(payload, CodeRunSettled):
+        identity = str(payload.code_run_id)
+    else:
+        raise ValueError("Execution outcome requires its typed settlement fact")
+    fact = facts.code_run(identity)
+    if fact is None or fact.status not in _UNSUCCESSFUL:
+        return None
+    work_ids = facts.work_item_ids(fact, high_water)
+    return DashboardWorkActivityCodeRunOutcome(
         context_id=context_id,
         message_id=message.meta.id,
         source_seq=position,
         recorded_at=message.meta.at,
-        run_id=payload.run_id,
-        step_id=payload.step_id,
-        step_seq=facts.step_seq(payload.step_id),
-        intent_summary=None
-        if payload.execution is None
-        else payload.execution.intent_summary,
+        inference_id=fact.inference_id,
+        code_run_id=fact.code_run_id,
+        number=fact.number,
+        origin=fact.origin,
+        title=fact.title,
         work_item_ids=work_ids,
-        terminal=DashboardWorkActivityTerminal(
-            message_id=message.meta.id,
-            source_seq=position,
-            recorded_at=message.meta.at,
-            kind=terminal_kind,
-            error=dashboard_step_error(payload.terminal.error),
-            interrupted=True if payload.terminal.interrupted_before_code else None,
+        terminal=_terminal(positioned, fact),
+        associations=_associations(context_id, work_ids=work_ids),
+        detail=_code_run_detail(fact),
+    )
+
+
+def _project_inference_ended(
+    positioned: PositionedMessage,
+    *,
+    context_id: ContextId,
+    facts: ActivityFactReads,
+) -> DashboardWorkActivityItem | None:
+    message = positioned[2]
+    payload = message.data
+    if not isinstance(payload, InferenceEnded):
+        raise ValueError("An ended Inference requires its typed fact")
+    origin = payload.inference_origin
+    # An Inference that left code running is not done: the one its CodeRun
+    # wakes carries the answer.
+    if origin is None or facts.waits_for_code(origin, message.meta.at):
+        return None
+    return _returned(positioned, context_id, inference_public_id(origin), facts)
+
+
+def _returned(
+    positioned: PositionedMessage,
+    context_id: ContextId,
+    run_id: InferenceAddress,
+    facts: ActivityFactReads,
+) -> DashboardWorkActivityItem | None:
+    position, _, message = positioned
+    returned = facts.returned_inference(run_id, position)
+    if returned is None:
+        return None
+    title, trigger, produced, result_count = returned
+    return DashboardWorkActivityInferenceReturned(
+        context_id=context_id,
+        message_id=message.meta.id,
+        source_seq=position,
+        recorded_at=message.meta.at,
+        inference_id=run_id,
+        inference_title=title,
+        trigger=trigger,
+        produced=produced,
+        result_count=result_count,
+        associations=_associations(context_id, work_ids=()),
+        detail=DashboardWorkActivityInferenceDetail(
+            context_id=context_id, inference_id=run_id
         ),
-        associations=_associations(
-            context_id,
-            work_ids=work_ids
-            if payload.execution is not None or transition_ids is not None
-            else None,
-            complete_plans=payload.execution is not None and transition_ids is not None,
-        ),
-        detail=DashboardWorkActivityStepDetail(
-            context_id=context_id, run_id=payload.run_id, step_id=payload.step_id
-        ),
+    )
+
+
+def _terminal(
+    positioned: PositionedMessage, fact: CodeRunFact
+) -> DashboardWorkActivityTerminal:
+    position, _, message = positioned
+    return DashboardWorkActivityTerminal(
+        message_id=message.meta.id,
+        source_seq=position,
+        recorded_at=message.meta.at,
+        status=fact.status,
+        error=code_run_error(fact),
+        unreadable=None
+        if fact.unreadable is None
+        else UnreadableRecord(kind=fact.unreadable.kind, key=fact.unreadable.key),
+        # A Step's exit, archived CodeRun or not, says it waited for approval.
+        waiting_for_approval=True if _waited_for_approval(message) else None,
+    )
+
+
+def _waited_for_approval(exited: Message) -> bool:
+    """Whether a Step a released build recorded ended waiting for an approval."""
+
+    payload = exited.data
+    return (
+        isinstance(payload, StepExitRecorded)
+        and isinstance(payload.transition, RunWait)
+        and payload.transition.reason is not None
+        and payload.transition.reason.kind is RunWaitReasonKind.APPROVAL_PENDING
+    )
+
+
+def _code_run_detail(fact: CodeRunFact) -> DashboardWorkActivityCodeRunDetail:
+    return DashboardWorkActivityCodeRunDetail(
+        context_id=fact.context_id,
+        inference_id=fact.inference_id,
+        code_run_id=fact.code_run_id,
     )
 
 
@@ -407,7 +451,7 @@ def _project_creation(
     )
 
 
-async def _project_step_start(
+def _project_code_run(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -416,109 +460,41 @@ async def _project_step_start(
 ) -> DashboardWorkActivityItem | None:
     position, _, message = positioned
     payload = message.data
-    if not isinstance(payload, StepStarted):
-        raise ValueError("Step activity requires its typed start payload")
-    step = payload.step
-    if step.context_id != context_id:
-        return None
-    if step.started_message_id != message.meta.id or step.started_at != message.meta.at:
-        raise ValueError("Step start disagrees with its immutable envelope")
-    terminal_view, execution = await _step_terminal(
-        step,
-        position=position,
-        message_id=message.meta.id,
-        context_id=context_id,
-        facts=facts,
-        high_water=high_water,
-    )
-    transition_ids = await facts.work_item_ids(
-        context_id, step.run_id, step.step_id, high_water
-    )
-    work_ids = tuple(dict.fromkeys(transition_ids or ()))
-    return DashboardWorkActivityStep(
+    if isinstance(payload, StepStarted):
+        if payload.step.context_id != context_id:
+            return None
+        identity = str(payload.step.step_id)
+    elif isinstance(payload, CodeRunSubmitted):
+        identity = str(payload.code_run_id)
+    else:
+        raise ValueError("CodeRun activity requires its typed submission")
+    fact = facts.code_run(identity)
+    if fact is None:
+        raise ValueError("A recorded CodeRun is absent from its Context")
+    settled = None
+    if fact.settled_message_id is not None:
+        settled = _read(
+            facts, context_id, fact.settled_message_id, high_water=high_water
+        )
+    work_ids = facts.work_item_ids(fact, high_water)
+    return DashboardWorkActivityCodeRun(
         context_id=context_id,
         message_id=message.meta.id,
         source_seq=position,
         recorded_at=message.meta.at,
-        run_id=step.run_id,
-        step_id=step.step_id,
-        step_seq=int(step.seq),
-        run_wake_message_id=facts.run_wake_message_id(step.run_id),
-        intent_summary=None if execution is None else execution.intent_summary,
+        inference_id=fact.inference_id,
+        code_run_id=fact.code_run_id,
+        number=fact.number,
+        origin=fact.origin,
+        inference_wake_message_id=None
+        if fact.inference_id is None
+        else facts.inference_wake_message_id(fact.inference_id),
+        title=fact.title,
         work_item_ids=work_ids,
-        terminal=terminal_view,
-        associations=_associations(
-            context_id,
-            work_ids=None if execution is None and transition_ids is None else work_ids,
-            complete_plans=execution is not None and transition_ids is not None,
-        ),
-        detail=DashboardWorkActivityStepDetail(
-            context_id=context_id, run_id=step.run_id, step_id=step.step_id
-        ),
+        terminal=None if settled is None else _terminal(settled, fact),
+        associations=_associations(context_id, work_ids=work_ids),
+        detail=_code_run_detail(fact),
     )
-
-
-async def _step_terminal(
-    step: StepProjection,
-    *,
-    position: LogPosition,
-    message_id: MessageId,
-    context_id: ContextId,
-    facts: ActivityFactReads,
-    high_water: LogPosition,
-) -> tuple[DashboardWorkActivityTerminal | None, StepExecutionRecord | None]:
-    terminal_id = derive_step_terminal_message_id(message_id)
-    terminal_fact = await _read(facts, context_id, terminal_id, high_water=high_water)
-    terminal_view = None
-    execution = None
-    if terminal_fact is not None and terminal_fact[0] <= high_water:
-        terminal_position, _, terminal_message = terminal_fact
-        terminal_payload = terminal_message.data
-        if terminal_message.meta.name != STEP_EXIT_RECORDED or not isinstance(
-            terminal_payload, StepExitRecorded
-        ):
-            raise ValueError("Step terminal identity requires its typed exit fact")
-        if (
-            terminal_payload.context_id,
-            terminal_payload.run_id,
-            terminal_payload.step_id,
-            terminal_payload.attempt,
-        ) != (
-            context_id,
-            step.run_id,
-            step.step_id,
-            step.attempt,
-        ) or terminal_position <= position:
-            raise ValueError("Step terminal belongs to another execution tuple")
-        StepProjection.model_validate(
-            {
-                **step.model_dump(mode="python"),
-                "execution": terminal_payload.execution,
-                "terminal": terminal_payload.terminal,
-                "terminal_message_id": terminal_id,
-                "terminal_at": terminal_message.meta.at,
-            }
-        )
-        terminal_view = DashboardWorkActivityTerminal(
-            message_id=terminal_id,
-            source_seq=terminal_position,
-            recorded_at=terminal_message.meta.at,
-            kind=ObservedStepTerminalKind(terminal_payload.terminal.kind.value),
-            error=dashboard_step_error(terminal_payload.terminal.error),
-            waiting_for_approval=(
-                True
-                if isinstance(terminal_payload.transition, RunWait)
-                and terminal_payload.transition.reason is not None
-                and terminal_payload.transition.reason.kind
-                is RunWaitReasonKind.APPROVAL_PENDING
-                else None
-            ),
-            interrupted=(
-                True if terminal_payload.terminal.interrupted_before_code else None
-            ),
-        )
-        execution = terminal_payload.execution
-    return terminal_view, execution
 
 
 def _recorded_result(
@@ -545,15 +521,7 @@ def _recorded_result(
     )
 
 
-def _current_handling(
-    facts: ActivityFactReads, message_id: MessageId, run_id: RunId | None
-) -> InteractionRequestLifecycleState | None:
-    """Current request handling, or unavailable when this read cannot compute it."""
-
-    return facts.request_handling(message_id, run_id)
-
-
-async def _project_submission(
+def _project_submission(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -580,7 +548,9 @@ async def _project_submission(
         version=version,
         work_item_id=payload.work_item_id,
         source_context_id=context_id if payload.run_id is not None else None,
-        source_run_id=payload.run_id,
+        source_inference_id=None
+        if payload.run_id is None
+        else InferenceAddress(str(payload.run_id)),
         associations=_associations(
             context_id, work_ids=(payload.work_item_id,), result=reference
         ),
@@ -593,7 +563,7 @@ async def _project_submission(
     )
 
 
-async def _project_interaction(
+def _project_interaction(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -601,29 +571,32 @@ async def _project_interaction(
     associations: DashboardWorkActivityAssociations,
 ) -> DashboardWorkActivityItem | None:
     position, _, message = positioned
-    payload = message.data
-    if not isinstance(payload, MessagePosted):
-        raise ValueError("Interaction activity requires its typed Message payload")
-    content = payload.content
+    posted = facts.posted_message(message.meta.id)
+    if posted is None:
+        raise ValueError("Interaction activity requires its stored Message")
+    content = posted.content
     detail = DashboardWorkActivityMessageDetail(
         context_id=context_id,
-        channel_id=payload.channel_id,
+        channel_id=posted.channel_id,
         message_id=message.meta.id,
     )
     if isinstance(content, InteractionRequestContent):
         if content.context_id != context_id:
             return None
+        handling = facts.request_handling(message.meta.id, content)
+        error = None if handling is None else handling.error
         return DashboardWorkActivityInteractionRequest(
             context_id=context_id,
             message_id=message.meta.id,
             source_seq=position,
             recorded_at=message.meta.at,
             associations=associations,
-            channel_id=payload.channel_id,
+            channel_id=posted.channel_id,
             request_kind=content.request.intent,
             title=content.request.title,
             permissions=_request_permissions(content.request),
-            current_handling=_current_handling(facts, message.meta.id, content.run_id),
+            current_handling=None if handling is None else handling.state,
+            possibly_delivered=error is not None and error.possibly_delivered,
             detail=detail,
         )
     if not isinstance(content, InteractionResponseContent):
@@ -631,22 +604,17 @@ async def _project_interaction(
     request_id = message.meta.reply_to
     if request_id is None:
         raise ValueError("Interaction response requires its exact request identity")
-    parent = await _read(facts, context_id, request_id)
+    parent = _read(facts, context_id, request_id)
     if parent is None or parent[0] >= position:
         raise ValueError("Interaction response requires an earlier immutable request")
-    request_message = parent[2]
-    request_payload = request_message.data
-    if (
-        request_message.meta.name != MESSAGE_POSTED
-        or not isinstance(request_payload, MessagePosted)
-        or not isinstance(request_payload.content, InteractionRequestContent)
-    ):
+    request = facts.posted_message(request_id)
+    if request is None or not isinstance(request.content, InteractionRequestContent):
         raise ValueError("Interaction response parent must be a typed request")
-    request_content = request_payload.content
+    request_content = request.content
     if request_content.context_id != context_id:
         return None
     if (
-        request_payload.channel_id != payload.channel_id
+        request.channel_id != posted.channel_id
         or request_content.request.intent != content.response.intent
     ):
         raise ValueError(
@@ -658,7 +626,7 @@ async def _project_interaction(
         source_seq=position,
         recorded_at=message.meta.at,
         associations=associations,
-        channel_id=payload.channel_id,
+        channel_id=posted.channel_id,
         request_message_id=request_id,
         request_title=request_content.request.title,
         request_permissions=_request_permissions(request_content.request),
@@ -686,9 +654,12 @@ def _project_event_fired(
         recorded_at=message.meta.at,
         associations=associations,
         event_id=payload.subscription_id,
-        source_kind=payload.source.kind,
-        source=_event_source_of(facts, payload.subscription_id),
-        action_kind=payload.action.kind,
+        source_kind=facts.event_source_kind(message.meta.id, payload.subscription_id),
+        source=facts.event_source(payload.subscription_id),
+        command_summary=facts.command_summary(payload.subscription_id),
+        action_kind=EventExecutionKind.CODE
+        if payload.runs_code
+        else EventExecutionKind.WAKE,
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,
             event_id=payload.subscription_id,
@@ -715,8 +686,8 @@ def _project_event_rejected(
         recorded_at=message.meta.at,
         associations=associations,
         event_id=payload.subscription_id,
-        source_kind=payload.source.kind,
-        source=_event_source_of(facts, payload.subscription_id),
+        source_kind=facts.event_source_kind(message.meta.id, payload.subscription_id),
+        source=facts.event_source(payload.subscription_id),
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,
             event_id=payload.subscription_id,
@@ -725,14 +696,14 @@ def _project_event_rejected(
     )
 
 
-async def _read(
+def _read(
     facts: ActivityFactReads,
     context_id: ContextId,
     message_id: MessageId,
     *,
     high_water: LogPosition | None = None,
 ) -> PositionedMessage | None:
-    positioned = await facts.message(context_id, message_id)
+    positioned = facts.message(context_id, message_id)
     if positioned is not None:
         position, schema_version, message = positioned
         if high_water is not None and position > high_water:
@@ -749,7 +720,7 @@ async def _read(
     return positioned
 
 
-async def _project_work_change(
+def _project_work_change(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -758,11 +729,9 @@ async def _project_work_change(
 ) -> DashboardWorkActivityWorkChange:
     position, _, message = positioned
     payload = message.data
-    anchor = admission_wait_anchor(message.meta.id)
-    execution = None
+    step_id = None
     goal = None
     prerequisite_goal = None
-    wait = None
     cancellation_outcome = None
     note = None
     match payload:
@@ -771,70 +740,28 @@ async def _project_work_change(
                 raise ValueError("Work creation belongs to another Context")
             work_ids = (definition.work_item_id,)
             goal = definition.goal
-            if (
-                definition.created_by_run_id is not None
-                and definition.created_from_step_id is not None
-            ):
-                execution = DashboardWorkActivityStepDetail(
-                    context_id=context_id,
-                    run_id=definition.created_by_run_id,
-                    step_id=definition.created_from_step_id,
-                )
-        case (
-            WorkStarted()
-            | WorkUpdated()
-            | WorkCompleted()
-            | WorkCancelled()
-            | WorkWaitRegistered()
-            | WorkWaitResolved()
-            | WorkWaitWithdrawn()
-            | WorkWaitDeadlineNoticed()
-            | WorkWaitConditionFailed()
-        ):
+            if goal is None:
+                # The goal it was asked with; its owner may have changed it since.
+                goal = facts.requested_task(payload.initial_refs)
+            step_id = definition.created_from_step_id
+        case WorkStarted() | WorkUpdated() | WorkCompleted() | WorkCancelled():
             work_ids = (payload.work_item_id,)
         case _:
             raise ValueError("Unsupported Work activity payload")
-    if isinstance(payload, WorkExecutionTrace) and payload.run_id is not None:
-        if payload.step_id is None:
-            raise ValueError("Work execution provenance requires its exact Step")
-        execution = DashboardWorkActivityStepDetail(
-            context_id=context_id, run_id=payload.run_id, step_id=payload.step_id
-        )
+    if isinstance(payload, WorkExecutionTrace):
+        step_id = payload.step_id
+    source = (
+        facts.work_change_source(work_ids[0], message.meta.name, message.meta.at)
+        if step_id is None
+        else facts.code_run(str(step_id))
+    )
     if isinstance(payload, WorkUpdated):
         goal = payload.goal
     if goal is None:
         goal = facts.work_goal(work_ids[0])
-    if isinstance(payload, WorkWaitRegistered):
-        wait = await _wait_view(
-            payload.wait,
-            registered_at=message.meta.at,
-            context_id=context_id,
-            facts=facts,
-            high_water=high_water,
-        )
-    elif isinstance(
-        payload,
-        (
-            WorkWaitResolved
-            | WorkWaitWithdrawn
-            | WorkWaitDeadlineNoticed
-            | WorkWaitConditionFailed
-        ),
-    ):
-        wait = await _registered_wait_view(
-            payload.registration_id,
-            context_id=context_id,
-            facts=facts,
-            high_water=high_water,
-        )
     if isinstance(payload, WorkCancelled):
         cancellation_outcome = payload.result
         note = payload.note
-    if (
-        isinstance(payload, WorkWaitConditionFailed)
-        and payload.owner_context_id != context_id
-    ):
-        raise ValueError("Work condition failure belongs to another Context")
     return DashboardWorkActivityWorkChange(
         context_id=context_id,
         message_id=message.meta.id,
@@ -844,152 +771,15 @@ async def _project_work_change(
         work_item_ids=work_ids,
         goal=goal,
         prerequisite_goal=prerequisite_goal,
-        wait=wait,
-        resolution_message_ids=(
-            payload.resolution_ids if isinstance(payload, WorkWaitResolved) else None
-        ),
         cancellation_outcome=cancellation_outcome,
         note=note,
-        execution=execution,
+        execution=None if source is None else _code_run_detail(source),
         associations=_associations(context_id, work_ids=work_ids),
         detail=DashboardWorkActivityRawMessageDetail(
             context_id=context_id,
-            message_id=message.meta.id if anchor is None else anchor[0],
+            message_id=message.meta.id,
         ),
     )
-
-
-async def _registered_wait_view(
-    registration_id: MessageId,
-    *,
-    context_id: ContextId,
-    facts: ActivityFactReads,
-    high_water: LogPosition,
-) -> DashboardWorkActivityWait | None:
-    registered = await _read(facts, context_id, registration_id, high_water=high_water)
-    if registered is None or registered[2].meta.name != WORK_WAIT_REGISTERED:
-        return None
-    payload = registered[2].data
-    if not isinstance(payload, WorkWaitRegistered):
-        raise ValueError("Work wait registration requires its typed payload")
-    return await _wait_view(
-        payload.wait,
-        registered_at=registered[2].meta.at,
-        context_id=context_id,
-        facts=facts,
-        high_water=high_water,
-    )
-
-
-async def _wait_view(
-    wait: WorkWait,
-    *,
-    registered_at: OccurredAt,
-    context_id: ContextId,
-    facts: ActivityFactReads,
-    high_water: LogPosition,
-) -> DashboardWorkActivityWait:
-    subjects: tuple[DashboardWorkActivityWaitSubject, ...]
-    match wait:
-        case DeadlineWorkWait():
-            return DashboardWorkActivityWait(
-                subjects=(DashboardWorkActivityWaitTime(at=wait.due_at),),
-                registered_at=registered_at,
-            )
-        case OperationWorkWait():
-            names = (
-                facts.operation_tool_name(identity) for identity in wait.operation_ids
-            )
-            subjects = (
-                DashboardWorkActivityWaitOperation(
-                    tool_names=tuple(
-                        dict.fromkeys(name for name in names if name is not None)
-                    ),
-                    count=len(wait.operation_ids),
-                ),
-            )
-        case MessageWorkWait():
-            subjects = tuple(
-                [
-                    await _match_subject(
-                        match,
-                        context_id=context_id,
-                        facts=facts,
-                        high_water=high_water,
-                    )
-                    for match in wait.matches
-                ]
-            )
-    return DashboardWorkActivityWait(
-        subjects=subjects,
-        registered_at=registered_at,
-        deadline_at=wait.deadline_at,
-    )
-
-
-async def _match_subject(
-    match: MessageMatch,
-    *,
-    context_id: ContextId,
-    facts: ActivityFactReads,
-    high_water: LogPosition,
-) -> DashboardWorkActivityWaitSubject:
-    if match.reply_to is not None:
-        parent = await _read(facts, context_id, match.reply_to, high_water=high_water)
-        payload = None if parent is None else parent[2].data
-        if isinstance(payload, MessagePosted) and isinstance(
-            payload.content, InteractionRequestContent
-        ):
-            request = payload.content.request
-            return DashboardWorkActivityWaitAnswer(
-                request_kind=request.intent,
-                request_message_id=match.reply_to,
-                title=request.title,
-                permissions=_request_permissions(request),
-            )
-        return DashboardWorkActivityWaitReply()
-    subscription = awaited_subscription_id(match)
-    if subscription is not None:
-        identity = SubscriptionId(subscription)
-        source = facts.event_source(identity)
-        return DashboardWorkActivityWaitEvent(
-            event_id=identity,
-            source_kind=None if source is None else source[0],
-            source=None if source is None else source[1],
-        )
-    if match.awaited_identity is not None:
-        return DashboardWorkActivityWaitHandle(
-            handle_kind=match.awaited_identity.kind,
-            label=_handle_label(match.awaited_identity),
-        )
-    return DashboardWorkActivityWaitMessage()
-
-
-def _handle_label(identity: HandlePublicIdentity) -> str | None:
-    match identity:
-        case ShellInvocationIdentity():
-            return " ".join(identity.command)
-        case McpCallIdentity():
-            return f"{identity.server_name}.{identity.tool_name}"
-        case WebDownloadIdentity() | WebRequestIdentity():
-            return identity.url
-        case WebSearchIdentity():
-            return identity.query
-        case RuntimeInstallIdentity():
-            return ", ".join(identity.requirements)
-        case RuntimePackageIdentity():
-            return identity.spec
-        case CodeHandleIdentity() | EmailConnectIdentity() | IMSetupIdentity():
-            return identity.name
-        case _:
-            return None
-
-
-def _event_source_of(
-    facts: ActivityFactReads, event_id: SubscriptionId
-) -> TimerEventSource | FileEventSource | None:
-    source = facts.event_source(event_id)
-    return None if source is None else source[1]
 
 
 def _request_permissions(request: InteractionRequest) -> tuple[PermissionRequest, ...]:
@@ -1001,12 +791,11 @@ def _associations(
     *,
     work_ids: tuple[WorkItemId, ...] | None = None,
     result: DashboardWorkActivityResultReference | None = None,
-    complete_plans: bool = True,
 ) -> DashboardWorkActivityAssociations:
     return DashboardWorkActivityAssociations(
         plans=DashboardWorkActivityPlanAssociations(
             availability=DashboardWorkActivityAssociationAvailability.UNAVAILABLE
-            if work_ids is None or not complete_plans
+            if work_ids is None
             else DashboardWorkActivityAssociationAvailability.AVAILABLE,
             references=()
             if work_ids is None

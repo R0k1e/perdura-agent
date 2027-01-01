@@ -51,7 +51,7 @@ class _Lineage:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Web network fixture",
-                    goal="",
+                    instructions="",
                     declarations=ContextDeclarations(
                         permissions=PermissionConfiguration(rules=rules)
                     ),

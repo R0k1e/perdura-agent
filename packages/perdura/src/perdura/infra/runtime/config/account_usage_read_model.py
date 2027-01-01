@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from functools import partial
+
 from perdura.app.config.service import ConfigService
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
 from perdura.infra.runtime.config.account_usage import (
     AccountUsageAccessMode,
@@ -74,7 +77,11 @@ async def read_account_usage(
 
     api_key: str | None = None
     if capability.account_usage_access_mode is AccountUsageAccessMode.API_KEY:
-        api_key = settings.resolve_instance_secret(runtime, default_model.api_key_ref)
+        api_key = await with_secrets(
+            partial(
+                settings.resolve_instance_secret, runtime, default_model.api_key_ref
+            )
+        )
     if (
         capability.account_usage_access_mode is AccountUsageAccessMode.API_KEY
         and api_key is None

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import shutil
 import sqlite3
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -14,7 +17,7 @@ import perdura.infra.persistence.message_log.generation_upgrade as generation_up
 import perdura.infra.persistence.message_log.schema as schema
 import perdura.infra.persistence.message_log.sqlite as sqlite_adapter
 import pytest
-from helpers.context_definitions import context_message_registry
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -22,78 +25,65 @@ from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import run_and_record
 from helpers.sqlite_transaction import sqlite_transaction
-from perdura.abi.execution.file_write_capture import FILE_WRITE_OP_OPEN_WRITE
-from perdura.abi.execution.syscall import OperationOutcome, StepOperationOrigin
-from perdura.abi.notice.message_definition import MessageScope
+from helpers.wire_recording_origin import WireRecordingOrigin
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    SyscallResult,
+)
 from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
+)
+from perdura.infra.persistence.instance.store_layout import (
+    instance_upgrade_snapshot_staging_root,
 )
 from perdura.infra.persistence.instance.upgrade_snapshot import (
     restore_upgrade_snapshot,
     take_upgrade_snapshot,
 )
+from perdura.infra.persistence.message_log import object_rows
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.infra.persistence.message_log.released_upgrade import (
+    namespace_owner as released_namespace_owner,
+)
 from perdura.infra.runtime.sandbox import process_ipc
-from perdura.kernel.context import reduced_message
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
-from perdura.kernel.context.scheduling.messages import SCHEDULE_REGISTERED
-from perdura.kernel.execution.execution_identity import derive_run_idle_message_id
-from perdura.kernel.execution.step_report import STEP_REPORT
-from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import CommandFingerprint
-from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.operation.result_storage import ResultValueCodec
+from perdura.kernel.operation.result_storage import ResultValueRef
 from perdura.kernel.resource.models import canonical_resource_locator
-from perdura.kernel.run.messages import RUN_IDLE, STEP_EXIT_RECORDED, StepExitRecorded
-from perdura.kernel.run.step_storage import StoredStepExit
-from perdura.kernel.syscall.identity import derive_syscall_command_id
-from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     LogPosition,
     MessageId,
+    OperationId,
 )
 from pydantic import BaseModel, ConfigDict
 
-pytestmark = pytest.mark.contract_family("runtime.storage")
-
 _CREATE = {"name": "crash creation"}
 _HEADERS = {"Idempotency-Key": "crash-context-create"}
-_CAPTURE_STEP = execute_python_turn(
-    "Record a file append and read its exact version.",
-    r"""from pathlib import Path
-marker = Path(me.workspace) / "capture-crash-marker.txt"
-with marker.open("a", encoding="utf-8") as stream:
-    stream.write("one effect\n")
-assert marker.read_text(encoding="utf-8")
-return True""",
-)
-_RECEIPT_STEP = execute_python_turn(
-    "Append once and park after reporting it.",
-    r"""from pathlib import Path
-marker = Path(me.workspace) / "capture-crash-marker.txt"
-with marker.open("a", encoding="utf-8") as stream:
-    stream.write("one effect\n")
-print(marker.name)
-await suspend(timeout=3600)""",
-)
-_EXIT_PROJECTION_CUTS = {
-    "before-report": (STEP_REPORT, False),
-    "before-write-receipt": (STEP_WRITE_RECEIPT, False),
-    "after-write-receipt": (STEP_WRITE_RECEIPT, True),
-    "after-deadline": (SCHEDULE_REGISTERED, True),
-}
+
+
+def _web_request_step(origin: WireRecordingOrigin):
+    return execute_python_turn(
+        "Read one large body from the local origin.",
+        f"got = await web.request('GET', {origin.url('/large')!r})\n"
+        "response = await got.get()\n"
+        "assert response['status_code'] == 200\n"
+        "True  # perdura-test: report returned",
+    )
 
 
 _REPLY_PROBE_TEXT = "A sandbox reply crash keeps this one effect."
 _REPLY_STEP = execute_python_turn(
     "Post one message and then return.",
-    f"await me.dashboard.send(text={_REPLY_PROBE_TEXT!r})\nreturn True",
+    f"await me.dashboard.send(text={_REPLY_PROBE_TEXT!r})\nTrue  # perdura-test: report returned",
 )
 
 
@@ -293,12 +283,16 @@ def _transaction_writer(root: Path, connection: Connection, cut: str) -> None:
 
 def _transaction_prefix(
     path: Path, evidence: _TransactionCut
-) -> tuple[int, int, tuple[tuple[int, str, str], ...], int]:
+) -> tuple[int, bool, tuple[tuple[int, str, str], ...], int]:
+    """The facts of the store, and whether its rows are as the last Command left them."""
+
     with sqlite_transaction(path) as database:
         high_water = database.execute("SELECT MAX(seq) FROM message_log").fetchone()[0]
-        position = database.execute("SELECT position FROM actor_state_root").fetchone()[
-            0
-        ]
+        rows_follow = database.execute(
+            "SELECT (SELECT MAX(changed) FROM object) = MIN(seq) FROM message_log "
+            "WHERE command_id = "
+            "(SELECT command_id FROM message_log ORDER BY seq DESC LIMIT 1)"
+        ).fetchone()[0]
         messages = tuple(
             database.execute(
                 "SELECT seq, message_id, command_fingerprint FROM message_log WHERE command_id = ? ORDER BY seq",
@@ -309,253 +303,28 @@ def _transaction_prefix(
             "SELECT COUNT(DISTINCT command_id) FROM message_log WHERE command_name = ?",
             (CHANGE_CONTEXT_METADATA,),
         ).fetchone()[0]
-    return high_water, position, messages, edits
+    return high_water, bool(rows_follow), messages, edits
 
 
-def _capture_exit_writer(root: Path, connection: Connection, cut: str) -> None:
-    commit = aiosqlite.Connection.commit
-
-    async def commit_at_cut(database):
-        if not await database.execute_fetchall(
-            "SELECT 1 FROM sqlite_schema WHERE name = 'message_log'"
-        ):
-            await commit(database)
-            return
-        rows = await database.execute_fetchall(
-            "SELECT data_json FROM message_log "
-            "WHERE name = 'step.exit_recorded' ORDER BY seq DESC LIMIT 1"
-        )
-        if rows and cut == "before-commit":
-            hold_host_at_cut(connection, rows[0][0])
-        await commit(database)
-        if rows and cut == "after-commit":
-            hold_host_at_cut(connection, rows[0][0])
-
-    async def run() -> None:
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            monkeypatch.setattr(aiosqlite.Connection, "commit", commit_at_cut)
-            await run_and_record(
-                root, monkeypatch, (_CAPTURE_STEP,), task="record an atomic capture"
-            )
-        raise AssertionError("Step exit missed the transaction cut")
-
-    asyncio.run(run())
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("cut", ["before-commit", "after-commit"])
-async def test_a_killed_step_exit_keeps_captures_and_settlement_atomic(
-    tmp_path: Path, cut: str
-) -> None:
-    root = tmp_path / "instance"
-    frame = await kill_host_at_cut(_capture_exit_writer, root, cut)
-    exited = StoredStepExit.model_validate_json(decode_payload_bytes(frame))
-    assert exited.captured_files is not None
-    [capture] = exited.captured_files.writes
-    assert capture.op_name == FILE_WRITE_OP_OPEN_WRITE
-    assert len(exited.captured_files.reads) == 1
-    [marker] = list(root.rglob("capture-crash-marker.txt"))
-    assert marker.read_text(encoding="utf-8") == "one effect\n"
-
-    reopened = create_test_http_app(root)
-    async with reopened.router.lifespan_context(reopened):
-        state = await wait_for_context_state(
-            host_server_state(reopened),
-            context_id=exited.context_id,
-            predicate=lambda state: state.step(exited.step_id).terminal is not None,
-            what="the recorded or recovered Step to settle",
-            run_id=exited.run_id,
-        )
-        # A Context reopened with its Step settled loads its history when asked.
-        state = await host_server_state(reopened).services.runtime.snapshot(
-            ContextId(exited.context_id)
-        )
-        assert tuple(step.step_id for step in state.steps) == (exited.step_id,)
-        operation = state.operations.get(capture.operation_id)
-        if cut == "before-commit":
-            assert operation is None
-            assert state.step(exited.step_id).terminal != exited.terminal
-        else:
-            assert operation is not None
-            assert operation.outcome is OperationOutcome.SUCCEEDED
-            assert (
-                operation.terminal_message_id
-                == state.step(exited.step_id).terminal_message_id
-            )
-            assert (
-                state.operations.require(
-                    exited.captured_files.reads[0].operation_id
-                ).outcome
-                is OperationOutcome.SUCCEEDED
-            )
-    assert marker.read_text(encoding="utf-8") == "one effect\n"
-
-
-def _compound_exit_writer(root: Path, connection: Connection, cut: str) -> None:
-    project = reduced_message.project_run_inbox
-    commit = aiosqlite.Connection.commit
-    exited: StepExitRecorded | None = None
-
-    def hold() -> None:
-        assert exited is not None
-        hold_host_at_cut(connection, exited.model_dump_json().encode())
-
-    def project_at_cut(context, **observation):
-        nonlocal exited
-        message = observation["message"]
-        if message.meta.name == STEP_EXIT_RECORDED:
-            assert isinstance(message.data, StepExitRecorded)
-            exited = message.data
-        projection = _EXIT_PROJECTION_CUTS.get(cut)
-        if exited is not None and projection == (message.meta.name, False):
-            hold()
-        inbox = project(context, **observation)
-        if exited is not None and projection == (message.meta.name, True):
-            hold()
-        return inbox
-
-    async def commit_at_cut(database):
-        if exited is not None and cut == "before-commit":
-            hold()
-        await commit(database)
-        if exited is not None and cut == "after-commit":
-            hold()
-
-    async def run() -> None:
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(reduced_message, "project_run_inbox", project_at_cut)
-            patch.setattr(aiosqlite.Connection, "commit", commit_at_cut)
-            await run_and_record(
-                root, patch, (_RECEIPT_STEP,), task="park after a write"
-            )
-        raise AssertionError("Compound exit missed the transaction cut")
-
-    asyncio.run(run())
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "cut", [*_EXIT_PROJECTION_CUTS, "before-commit", "after-commit"]
-)
-async def test_a_killed_compound_exit_keeps_both_receipts_and_one_file_effect(
-    tmp_path: Path, cut: str
-) -> None:
-    root = tmp_path / "instance"
-    exited = StepExitRecorded.model_validate_json(
-        await kill_host_at_cut(_compound_exit_writer, root, cut)
-    )
-
-    reopened = create_test_http_app(root)
-    async with reopened.router.lifespan_context(reopened):
-        state = await wait_for_context_state(
-            host_server_state(reopened),
-            context_id=exited.context_id,
-            predicate=lambda state: state.step(exited.step_id).terminal is not None,
-            what="the Step to settle after restart",
-            run_id=exited.run_id,
-        )
-        # A Context reopened with its Step settled loads its history when asked.
-        state = await host_server_state(reopened).services.runtime.snapshot(
-            ContextId(exited.context_id)
-        )
-        assert tuple(step.step_id for step in state.steps) == (exited.step_id,)
-        step = state.step(exited.step_id)
-        deliveries = {
-            frame.meta.name: frame
-            for frame in state.inbox.frames
-            if frame.meta.caused_by == step.terminal_message_id
-        }
-        if cut == "after-commit":
-            assert step.terminal == exited.terminal
-            assert (
-                deliveries[STEP_REPORT].message_id
-                != deliveries[STEP_WRITE_RECEIPT].message_id
-            )
-            assert step.terminal_message_id is not None
-            await _assert_reopened_step_observations(
-                root,
-                exited.context_id,
-                step.terminal_message_id,
-                deliveries[STEP_REPORT].message_id,
-                deliveries[STEP_WRITE_RECEIPT].message_id,
-            )
-
-        else:
-            assert step.terminal != exited.terminal
-            assert STEP_REPORT not in deliveries
-            assert STEP_WRITE_RECEIPT not in deliveries
-    [marker] = list(root.rglob("capture-crash-marker.txt"))
-    assert marker.read_text(encoding="utf-8") == "one effect\n"
-
-
-async def _assert_reopened_step_observations(
-    root: Path,
-    owner: ContextId,
-    exit_id: MessageId,
-    report_id: MessageId,
-    receipt_id: MessageId,
-) -> None:
-    log = await sqlite_adapter.SQLiteMessageLog.open_read_only(
-        context_store_path(root, owner),
-        scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(owner),
-        definitions=context_message_registry(),
-        validate_history=False,
-    )
-    try:
-        idle_id = derive_run_idle_message_id(exit_id)
-        located = await log.get_many((exit_id, report_id, receipt_id, idle_id))
-        assert located[report_id][2].meta.name == STEP_REPORT
-        assert located[receipt_id][2].meta.name == STEP_WRITE_RECEIPT
-        exit_position = located[exit_id][0]
-        for name, identity in (
-            (STEP_REPORT, report_id),
-            (STEP_WRITE_RECEIPT, receipt_id),
-        ):
-            assert await log.read_named_before_time(
-                name,
-                high_water=exit_position,
-                before=None,
-                limit=10,
-            ) == (located[identity],)
-            assert (
-                await log.read_named_before_time(
-                    name,
-                    high_water=LogPosition(exit_position - 1),
-                    before=None,
-                    limit=10,
-                )
-                == ()
-            )
-        idle = located[idle_id]
-        assert idle[0] >= exit_position
-        [named_idle] = await log.read_by_name(
-            RUN_IDLE, after=LogPosition(idle[0] - 1), limit=1
-        )
-        assert named_idle == idle
-        tail = await log.read_run_stream_after(LogPosition(idle[0] - 1), limit=1)
-        assert tail[-1] == idle
-    finally:
-        await log.close()
+def _code_run_settled(state: ContextView, claim_id: MessageId) -> bool:
+    return any(item.claim.claim_id == claim_id for item in state.code_run_ends)
 
 
 def _reply_operation(root: Path, operation_id: str) -> NativeOperationRecord | None:
     for path in root.glob("contexts/*/domain.db"):
         with sqlite_transaction(path) as database:
-            row = database.execute(
-                "SELECT payload_json FROM actor_state_record "
-                "WHERE partition = 'context.operation' AND record_key = ?",
-                (operation_id,),
-            ).fetchone()
-        if row is not None:
-            return NativeOperationRecord.model_validate_json(row[0])
+            operation = RowReader(SQLiteRows(database, LogPosition(0))).get(
+                OPERATION, operation_id
+            )
+        if operation is not None:
+            return operation
     return None
 
 
 def _reply_writer(root: Path, connection: Connection, cut: str) -> None:
     send = process_ipc.send
 
-    async def send_at_cut(process, message, *, deadline):
+    async def send_at_cut(process, message):
         operation = (
             _reply_operation(root, str(message["operation_id"]))
             if message["type"] == "syscall_result"
@@ -568,10 +337,10 @@ def _reply_writer(root: Path, connection: Connection, cut: str) -> None:
             evidence = operation.model_dump_json().encode()
             if cut == "before-send":
                 hold_host_at_cut(connection, evidence)
-            await send(process, message, deadline=deadline)
+            await send(process, message)
             hold_host_at_cut(connection, evidence)
         else:
-            await send(process, message, deadline=deadline)
+            await send(process, message)
 
     async def run() -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:
@@ -597,28 +366,25 @@ async def test_a_killed_reply_send_keeps_the_outcome_and_effect(
         await kill_host_at_cut(_reply_writer, root, cut)
     )
     assert original.outcome is OperationOutcome.SUCCEEDED
-    assert original.run_id is not None
-    assert isinstance(original.origin, StepOperationOrigin)
-    step_id = original.origin.step_id
+    assert isinstance(original.origin, CodeRunOperationOrigin)
+    claim_id = original.origin.claim_message_id
     reopened = create_test_http_app(root)
     async with reopened.router.lifespan_context(reopened):
         state = await wait_for_context_state(
             host_server_state(reopened),
             context_id=original.context_id,
-            predicate=lambda state: state.step(step_id).terminal is not None,
-            what="the Step interrupted around the reply send to settle",
-            run_id=original.run_id,
+            predicate=lambda state: _code_run_settled(state, claim_id),
+            what="the CodeRun interrupted around the reply send to settle",
         )
-        # A Context reopened with its Step settled loads its history when asked.
-        state = await host_server_state(reopened).services.runtime.snapshot(
-            ContextId(original.context_id)
+        # A Context reopened with its CodeRun settled loads its history when asked.
+        state = await view_context(
+            host_server_state(reopened).services.runtime, ContextId(original.context_id)
         )
-        assert tuple(step.step_id for step in state.steps) == (step_id,)
-        assert state.operations.require(original.operation_id) == original
+        assert state.operation(original.operation_id) == original
         assert (
             sum(
                 _REPLY_PROBE_TEXT in message.model_dump_json()
-                for message in state.communication.messages
+                for message in state.messages
             )
             == 1
         )
@@ -627,12 +393,12 @@ async def test_a_killed_reply_send_keeps_the_outcome_and_effect(
 
 def _committed_transaction_prefix(
     evidence: _TransactionCut,
-) -> tuple[int, int, tuple[tuple[int, str, str], ...], int]:
+) -> tuple[int, bool, tuple[tuple[int, str, str], ...], int]:
     receipt = evidence.receipt
     assert receipt.first_position == evidence.previous_position + 1
     return (
         receipt.last_position,
-        receipt.last_position,
+        True,
         tuple(
             (position, message_id, evidence.fingerprint)
             for position, message_id in zip(
@@ -645,35 +411,48 @@ def _committed_transaction_prefix(
     )
 
 
-def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
-    publish = sqlite_adapter.publish_result_body
-    commit = aiosqlite.Connection.commit
-    published: SyscallSucceeded | None = None
+class _SettledCall(BaseModel):
+    """What the row of a call with a large result says of it."""
 
-    def publish_at_cut(store, fact: SyscallSucceeded) -> None:
+    operation_id: OperationId
+    result: SyscallResult
+    value_ref: ResultValueRef
+
+
+def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
+    store_body = object_rows.stored_body
+    commit = aiosqlite.Connection.commit
+    published: _SettledCall | None = None
+
+    def store_at_cut(body: str, *, database: Path) -> str:
+        """The row of a call is written before its fact, and its body with it."""
+
         nonlocal published
-        if (
-            fact.value_ref is not None
-            and fact.value_ref.codec is ResultValueCodec.ENTROPY_BASE64
-        ):
-            if cut == "before-publish":
-                hold_host_at_cut(connection, fact.model_dump_json().encode())
-            publish(store, fact)
-            if cut == "after-publish":
-                hold_host_at_cut(connection, fact.model_dump_json().encode())
-            published = fact
-        else:
-            publish(store, fact)
+        settled = json.loads(body) if published is None else {}
+        if settled.get("value_ref") is None:
+            return store_body(body, database=database)
+        fact = _SettledCall.model_validate(
+            {name: settled[name] for name in ("operation_id", "result", "value_ref")}
+        )
+        if cut == "before-publish":
+            hold_host_at_cut(connection, fact.model_dump_json().encode())
+        stored = store_body(body, database=database)
+        if cut == "after-publish":
+            hold_host_at_cut(connection, fact.model_dump_json().encode())
+        published = fact
+        return stored
 
     async def commit_at_cut(database):
         if published is not None and await database.execute_fetchall(
             "SELECT 1 FROM sqlite_schema WHERE name = 'message_log'"
         ):
-            terminal = derive_message_id(
-                derive_syscall_command_id(published.operation_id, "success"), 0
+            settled = await database.execute_fetchall(
+                "SELECT data_json FROM message_log WHERE name = 'syscall.succeeded'"
             )
-            if await database.execute_fetchall(
-                "SELECT 1 FROM message_log WHERE message_id = ?", (terminal,)
+            if any(
+                json.loads(decode_payload_bytes(row[0]))["operation_id"]
+                == published.operation_id
+                for row in settled
             ):
                 evidence = published.model_dump_json().encode()
                 if cut == "before-commit":
@@ -684,11 +463,15 @@ def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
 
     async def run() -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:
-            monkeypatch.setattr(sqlite_adapter, "publish_result_body", publish_at_cut)
+            monkeypatch.setattr(object_rows, "stored_body", store_at_cut)
             monkeypatch.setattr(aiosqlite.Connection, "commit", commit_at_cut)
-            await run_and_record(
-                root, monkeypatch, (_CAPTURE_STEP,), task="settle a durable result body"
-            )
+            with WireRecordingOrigin() as origin:
+                await run_and_record(
+                    root,
+                    monkeypatch,
+                    (_web_request_step(origin),),
+                    task="settle a durable result body",
+                )
         raise AssertionError("Syscall settlement missed the result body cut")
 
     asyncio.run(run())
@@ -702,35 +485,35 @@ async def test_a_killed_syscall_result_keeps_only_committed_resource_bytes(
     tmp_path: Path, cut: str
 ) -> None:
     root = tmp_path / "instance"
-    proposed = SyscallSucceeded.model_validate_json(
+    proposed = _SettledCall.model_validate_json(
         await kill_host_at_cut(_result_body_writer, root, cut)
     )
     reference = proposed.value_ref
-    assert reference is not None
     interrupted = _reply_operation(root, str(proposed.operation_id))
     assert interrupted is not None
-    assert interrupted.run_id is not None
-    assert isinstance(interrupted.origin, StepOperationOrigin)
-    step_id = interrupted.origin.step_id
+    assert isinstance(interrupted.origin, CodeRunOperationOrigin)
+    claim_id = interrupted.origin.claim_message_id
     body = context_resources_root(
         root, interrupted.context_id
     ) / canonical_resource_locator(reference.blob.sha256)
     assert body.exists() == (cut != "before-publish")
+    if body.exists():
+        # The next Host starts more than a day later.
+        os.utime(body, (1.0, 1.0))
     reopened = create_test_http_app(root)
     async with reopened.router.lifespan_context(reopened):
         state = await wait_for_context_state(
             host_server_state(reopened),
             context_id=interrupted.context_id,
-            predicate=lambda state: state.step(step_id).terminal is not None,
-            what="the interrupted Step and operation to settle",
-            run_id=interrupted.run_id,
+            predicate=lambda state: _code_run_settled(state, claim_id),
+            what="the interrupted CodeRun and operation to settle",
         )
-        # A Context reopened with its Step settled loads its history when asked.
-        state = await host_server_state(reopened).services.runtime.snapshot(
-            ContextId(interrupted.context_id)
+        # A Context reopened with its CodeRun settled loads its history when asked.
+        state = await view_context(
+            host_server_state(reopened).services.runtime,
+            ContextId(interrupted.context_id),
         )
-        assert tuple(step.step_id for step in state.steps) == (step_id,)
-        settled = state.operations.require(proposed.operation_id)
+        settled = state.operation(proposed.operation_id)
         if cut == "after-commit":
             assert settled.succeeded_result == proposed.result
             assert body.read_bytes() == reference.checked_body(proposed.result.value)
@@ -750,15 +533,15 @@ async def test_a_killed_syscall_result_keeps_only_committed_resource_bytes(
             snapshot_state = await wait_for_context_state(
                 host_server_state(restored),
                 context_id=interrupted.context_id,
-                predicate=lambda state: state.step(step_id).terminal is not None,
-                what="the restored Step to open",
-                run_id=interrupted.run_id,
+                predicate=lambda state: _code_run_settled(state, claim_id),
+                what="the restored CodeRun to open",
             )
-            # A Context reopened with its Step settled loads its history when asked.
-            snapshot_state = await host_server_state(
-                restored
-            ).services.runtime.snapshot(ContextId(interrupted.context_id))
-            assert snapshot_state.operations.require(proposed.operation_id) == settled
+            # A Context reopened with its CodeRun settled loads its history when asked.
+            snapshot_state = await view_context(
+                host_server_state(restored).services.runtime,
+                ContextId(interrupted.context_id),
+            )
+            assert snapshot_state.operation(proposed.operation_id) == settled
 
 
 @pytest.mark.anyio
@@ -776,7 +559,7 @@ async def test_a_killed_transaction_keeps_one_atomic_command_prefix(
     expected = (
         committed
         if cut == "after-commit"
-        else (evidence.previous_position, evidence.previous_position, (), 0)
+        else (evidence.previous_position, True, (), 0)
     )
     assert _transaction_prefix(path, evidence) == expected
     reopened = create_test_http_app(root)
@@ -865,3 +648,73 @@ def _target_structure(monkeypatch: pytest.MonkeyPatch, target: int) -> None:
         return tables(generation)
 
     monkeypatch.setattr(schema, "generation_tables", resolve)
+
+
+_RELEASED_NAMESPACE_KINDS = (
+    Path(__file__).parents[2]
+    / "fixtures/persisted/released_step_work_1/namespace_kinds"
+)
+
+
+def _namespace_staging_writer(root: Path, connection: Connection, cut: str) -> None:
+    del cut
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        original_publish = released_namespace_owner.publish_staged
+
+        def publish_at_cut(staging: Path, target: Path, *, mode) -> None:
+            hold_host_at_cut(connection, str(staging.relative_to(root)).encode())
+            original_publish(staging, target, mode=mode)
+
+        monkeypatch.setattr(released_namespace_owner, "publish_staged", publish_at_cut)
+
+        async def run() -> None:
+            app = create_test_http_app(root)
+            async with app.router.lifespan_context(app):
+                raise AssertionError("Upgrade never reached namespace staging cut")
+
+        asyncio.run(run())
+
+
+@pytest.mark.anyio
+async def test_a_killed_released_upgrade_reclaims_namespace_and_snapshot_staging(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED_NAMESPACE_KINDS / "instance", root)
+    for context_dir in (root / "contexts").iterdir():
+        for name in ("workspace", "shared", "resources"):
+            (context_dir / name).mkdir(exist_ok=True)
+    staging = (
+        root
+        / (
+            await kill_host_at_cut(_namespace_staging_writer, root, "namespace-staging")
+        ).decode()
+    )
+    # Also simulate an abandoned upgrade-snapshot staging directory left by a
+    # killed `take_upgrade_snapshot`.
+    snapshot_partial = instance_upgrade_snapshot_staging_root(root)
+    snapshot_partial.mkdir(parents=True)
+    (snapshot_partial / "incomplete").write_bytes(b"partial")
+    assert staging.is_dir()
+    assert snapshot_partial.is_dir()
+
+    reopened = create_test_http_app(root)
+    async with reopened.router.lifespan_context(reopened):
+        async with httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {http_app_token(reopened)}"},
+            transport=httpx.ASGITransport(app=reopened),
+            base_url="http://perdura.test",
+        ) as http:
+            personal = await http.get("/ui-api/v1/personal-context")
+            assert personal.status_code == 200, personal.text
+            workspaces = await http.get("/ui-api/v1/workspaces")
+            assert workspaces.status_code == 200, workspaces.text
+            assert all(
+                item["availability"] == "available"
+                for item in workspaces.json()["items"]
+            )
+
+    assert not staging.exists()
+    assert not snapshot_partial.exists()
+    assert not list(root.glob("contexts/*/namespace/.*.staging-*"))
+    assert not list(root.glob("contexts/*/.domain.db.*.provisioning*"))

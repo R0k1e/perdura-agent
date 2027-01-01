@@ -335,7 +335,7 @@ def test_a_context_config_is_inherited_without_leaking_its_sibling_override():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -363,7 +363,7 @@ def test_a_context_config_is_inherited_without_leaking_its_sibling_override():
             parent_context_id=parent.context_id,
             layer=AgentRole.WORKSPACE,
             title=identity,
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(
                 plugin_configurations=(
                     ContextPluginConfiguration(
@@ -425,7 +425,7 @@ def test_unbound_gateway_plugins_do_not_block_context_transport_projection() -> 
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Personal Context",
-        goal="",
+        instructions="",
         opened_message_id=MessageId("opened"),
     )
     configuration = resolve_context(ContextLineage(nodes=(record,)))
@@ -554,7 +554,7 @@ def test_native_context_configuration_uses_only_the_exact_selected_package():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             plugin_configurations=(
                 ContextPluginConfiguration(
@@ -573,7 +573,7 @@ def test_native_context_configuration_uses_only_the_exact_selected_package():
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
         revision=4,
         declarations=ContextDeclarations(
             plugin_bindings=(binding,),

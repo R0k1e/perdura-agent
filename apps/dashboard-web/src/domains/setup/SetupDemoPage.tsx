@@ -16,7 +16,7 @@ import {
 import { ModelConnectForm } from "@/domains/modelRegistry/ModelConnectForm";
 import type { ModelRegistryDraft } from "@/domains/modelRegistry/modelRegistryDraft";
 import {
-  draftFromModelEntry,
+  draftsFromModelEntries,
   modelSettingsPatchFromDrafts,
   providerDetailForName,
 } from "@/domains/modelRegistry/modelRegistryMappers";
@@ -46,10 +46,7 @@ type ConnectAttempt =
   | { kind: "form" };
 
 function savedDrafts(models: ModelSettingsViewOutput | null | undefined): ModelRegistryDraft[] {
-  return (models?.models ?? []).map((model, index) => draftFromModelEntry({
-    id: `setup-model-${index}-${model.model_id}`,
-    model: { ...model, reasoning_effort: model.reasoning_effort ?? null },
-  }));
+  return draftsFromModelEntries(models?.models, "setup-model");
 }
 
 // Each language names itself, so a reader who cannot read the current one can

@@ -11,6 +11,7 @@ import anyio
 import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.source_delays import record_source_delays
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, ProviderDeliveryError
 from perdura.abi.plugin.gateway import (
@@ -47,7 +48,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.im_delivery_use_cases import IMDeliveryUseCases
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import SendAttempt
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     IMAdapterRuntime,
 )
@@ -108,7 +109,7 @@ class _DeliveryLineage:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Send",
-            goal="Deliver the prepared message",
+            instructions="Deliver the prepared message",
             declarations=ContextDeclarations(
                 permissions=PermissionConfiguration(
                     rules=tuple(
@@ -226,7 +227,7 @@ async def _send_direct_delivery(runtime, lineage, account, interaction):
         context_id,
         selected_account,
         counterpart_id,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ):
         assert native_delivery is None
         await authority.authorize(
@@ -828,16 +829,7 @@ async def test_a_restore_and_a_setup_activation_start_one_receiver() -> None:
 async def test_an_explicit_connect_waits_for_a_starting_background_reconnect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class QuickBackoff:
-        @staticmethod
-        def delay(attempt: int) -> float:
-            del attempt
-            return 0.0
-
-    monkeypatch.setattr(
-        "perdura.infra.runtime.gateway.im_adapter_coordinator.SOURCE_RETRY_BACKOFF",
-        QuickBackoff,
-    )
+    record_source_delays(monkeypatch)
     receivers = _HeldReceivers(
         released_builds=frozenset({1}), failing_builds=frozenset({1})
     )
@@ -881,6 +873,44 @@ async def test_a_disconnect_during_startup_leaves_no_receiver_running() -> None:
 
     assert receivers.starts_entered == 1
     assert receivers.max_in_flight == 1
+
+
+class _SavedReceivers(_HeldReceivers):
+    """Receivers of an account whose saved settings a person can change."""
+
+    settings = "saved"
+
+    def saved_settings(self, profile: GatewayProfile) -> object:
+        del profile
+        return self.settings
+
+
+@pytest.mark.anyio
+async def test_a_restore_leaves_a_disconnected_account_alone() -> None:
+    receivers = _SavedReceivers(released_builds=frozenset(range(1, 5)))
+    runtime = _held_runtime(receivers)
+
+    async def disconnect() -> None:
+        await runtime.disconnect(platform="example", name="main")
+
+    async with runtime:
+        await runtime.restore(_HELD_PROFILE)
+        assert receivers.running == 1
+        # Its Context is visited while the disconnect holds the account.
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(disconnect)
+            await _settle_waiters()
+            tasks.start_soon(runtime.restore, _HELD_PROFILE)
+        assert receivers.running == 0
+        await runtime.restore(_HELD_PROFILE)
+        assert receivers.starts_entered == 1
+
+        await runtime.connect(_HELD_PROFILE)
+        assert receivers.running == 1
+        await disconnect()
+        receivers.settings = "changed"
+        await runtime.restore(_HELD_PROFILE)
+        assert receivers.running == 1
 
 
 @pytest.mark.anyio
@@ -1043,7 +1073,7 @@ async def test_prepared_delivery_requires_the_exact_connected_account_binding() 
                 update={"service_identity": "https://other.example.test"}
             ),
         ):
-            with pytest.raises(PermissionError):
+            with pytest.raises(ProviderDeliveryError) as refused:
                 await runtime.send_delivery(
                     IMSendRequest(chat_id="chat-1", text="Hello"),
                     context_id=lineage.record.context_id,
@@ -1056,6 +1086,9 @@ async def test_prepared_delivery_requires_the_exact_connected_account_binding() 
                     interaction=None,
                     request_message_id="message",
                 )
+            failure = refused.value.failure
+            assert failure.category is DeliveryErrorCategory.AUTHENTICATION
+            assert failure.possibly_delivered is False
         assert "send" not in adapter.calls
         result = await runtime.send_delivery(
             IMSendRequest(chat_id="chat-1", text="Hello"),

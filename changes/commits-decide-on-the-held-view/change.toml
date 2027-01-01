@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "commits-decide-on-the-held-view"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24 (section 8, the commit step the bounded message storage member left open): a Context commit decides on the state view its owner holds, so the time and the reads of a commit do not grow with the Context's Message history."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized deciding and committing Context Commands on the held Message view, reading Messages by id and the whole history only for a decision that needs it, as a member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "cbf2d807f48349b46a4e1fc2ccfa6a0a1b8b3393" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Context owner decides and commits a Command on a state that holds its history partitions and only the held Messages; it reads a Message it lacks by id and loads every Message only for a decision that walks them all."
+acceptance = ["Posting into a Context with at least 10,000 Messages loads no Message history: the owner reads at most the posted identity by id per commit.", "A decision that needs every Message still commits after the owner loads them."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A commit plans the Message records it posted or rewrote from the two states, without reading the Messages neither state holds, and the held view stays bounded while the owner keeps it."
+acceptance = ["The Message records written by a commit on the held view equal those written by the same commit on the complete state.", "Restarting after held-view commits reads back the state the commits installed."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The time of a single Message commit stays flat between a short history and one of at least 10,000 Messages."
+acceptance = ["A test asserts that per-commit reads do not grow with the history.", "Commit times at short and long histories are recorded in the change journal."]
+
+[change.contract.autonomy]
+allowed = ["Choose the state read, the retry order and module names", "Make minimal call-site changes in files owned by other members where the held-view commit path requires it, and report them", "Add derived columns to the rebuildable Message index inside the unreleased 5 to 6 step"]
+requires_confirmation = ["A new storage revision", "Any change to which Messages a reader can still read"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Let the Context owner load its history without the Message history, decide on that view with by-id reads and a complete load on demand, plan Message records directly and reselect the held view from the store."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Measure commit time and reads at short and long histories, add the bounded-read test and record the numbers."

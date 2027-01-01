@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "sandbox-talks-over-one-socketpair"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: the Host and each sandbox process talk over the one socketpair the sandbox inherits at its spawn instead of a ZMQ router every sandbox shares, and the need for the process broker is investigated without a product change."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized replacing the ZMQ transport between the Host and each sandbox with one inherited socketpair, with prompt dead-peer detection, large payloads and concurrent calls kept and no way for an unrelated process to connect."
+
+[change.contract]
+version = 1
+approved_base = "ff3099e119a4f1cf49a2e1bdb001497b333e9ba6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every command, reply and event between the Host and a sandbox process crosses one connected socketpair that only that sandbox inherits. No router, peer capability, heartbeat, filesystem socket address or pyzmq dependency remains."
+acceptance = ["Live sandbox tests settle code, large payloads and concurrent calls over the inherited channel.", "No address exists for an unrelated process to connect to, and the channel is not inherited by processes the sandbox starts.", "A sandbox process that ends, closes its channel or is stopped is reported promptly, with the exit status and core dump of a death kept.", "A busy sandbox is not reported as lost."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Sandbox start time, syscall round-trip latency and open descriptors are measured before and after, and a written spike states whether direct spawning with a small watchdog can replace the process broker."
+acceptance = ["The member report carries the measurements and names what the spike leaves untested on Linux."]
+
+[change.contract.autonomy]
+allowed = ["Choose the framing and the module boundaries", "Remove configuration, environment names and shutdown evidence that only served the shared router", "Update tests that name removed transport internals"]
+requires_confirmation = ["Any lost feature", "Replacing the process broker"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Keep the private spawn endpoint open as the sandbox's channel, remove the ZMQ transport, prove the behaviour with live sandboxes, measure, and report the broker spike."

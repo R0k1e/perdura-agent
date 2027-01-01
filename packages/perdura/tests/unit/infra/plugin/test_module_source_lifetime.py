@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -38,26 +39,20 @@ def test_a_shared_module_keeps_its_source_when_the_first_instance_closes(
     first_cache = tmp_path / "first-cache"
     with InstanceCache.open(first_cache) as cache:
         store = PluginPackageRootStore(cache)
-        with store.hold(package) as root:
+        with ExitStack() as holds:
+            held = store.open(package, holds=holds)
             first = PLUGIN_MODULE_LOADER.resolve(
-                store.module_package(
-                    name=package.manifest.name,
-                    content_digest=package.content_digest,
-                    root=root,
-                ),
+                held.module,
                 "service:read_payload",
             )
     with InstanceCache.open(first_cache):
         pass
     with InstanceCache.open(tmp_path / "second-cache") as cache:
         store = PluginPackageRootStore(cache)
-        with store.hold(package) as root:
+        with ExitStack() as holds:
+            held = store.open(package, holds=holds)
             second = PLUGIN_MODULE_LOADER.resolve(
-                store.module_package(
-                    name=package.manifest.name,
-                    content_digest=package.content_digest,
-                    root=root,
-                ),
+                held.module,
                 "service:read_payload",
             )
             assert first is second
@@ -80,13 +75,9 @@ def test_failed_first_use_releases_its_unused_source_lease(tmp_path: Path) -> No
     cache_path = tmp_path / "cache"
     with InstanceCache.open(cache_path) as cache:
         store = PluginPackageRootStore(cache)
-        with store.hold(package) as root:
-            identity = store.module_package(
-                name=package.manifest.name,
-                content_digest=package.content_digest,
-                root=root,
-            )
+        with ExitStack() as holds:
+            held = store.open(package, holds=holds)
             with pytest.raises(RuntimeError, match="first use failed"):
-                PLUGIN_MODULE_LOADER.load_module(identity, "broken")
+                PLUGIN_MODULE_LOADER.load_module(held.module, "broken")
     with InstanceCache.open(cache_path):
-        assert not root.exists()
+        assert not held.root.exists()

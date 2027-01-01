@@ -22,7 +22,6 @@ import {
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
 import type { ReplyQuoteView } from "./ReplyQuote";
 import { readComposerDraft, writeComposerDraft } from "./composerDrafts";
-import { t } from "@/infra/i18n/t";
 
 export function useChannelComposer({
   composer,
@@ -59,15 +58,7 @@ export function useChannelComposer({
   const sendOwnerRef = useRef({ key: resetKey, lifetime: {} });
   if (sendOwnerRef.current.key !== resetKey) sendOwnerRef.current = { key: resetKey, lifetime: {} };
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
-  // The composer's "+" menu also opens a structured request form, not a
-  // second Task-creation authority: submitting it assembles one readable
-  // message and sends it through the exact same path a hand-typed request
-  // would take, so the assistant remains the only thing that ever spawns a
-  // Task (docs/architecture/context-lifecycle-and-data-plane.md — the default
-  // Job assistant "is the sole owner of its orchestration").
   const [delegationFormOpen, setDelegationFormOpen] = useState(false);
-  const [delegationGoal, setDelegationGoal] = useState("");
-  const [delegationArgs, setDelegationArgs] = useState("");
   const [dragDepth, setDragDepth] = useState(0);
   const [pendingAttachments, setPendingAttachments] = useState<ComposerPendingAttachment[]>([]);
   const [dispatching, setDispatching] = useState(false);
@@ -80,10 +71,8 @@ export function useChannelComposer({
   const failedSendRef = useRef(failedSend);
   failedSendRef.current = failedSend;
   const dropActive = dragDepth > 0;
-  const previewAttachment =
-    pendingAttachments.find(
-      (attachment) => attachment.isPreviewOpen && attachment.previewUrl !== null,
-    ) ?? null;
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const previewAttachment = pendingAttachments.find((attachment) => attachment.id === previewId) ?? null;
 
   useEffect(() => {
     pendingAttachmentsRef.current = pendingAttachments;
@@ -145,25 +134,6 @@ export function useChannelComposer({
       pendingAttachmentsRef.current = nextAttachments;
       return nextAttachments;
     });
-  }
-
-  function openAttachmentPreview(attachmentId: string) {
-    setPendingAttachments((current) =>
-      current.map((attachment) => ({
-        ...attachment,
-        isPreviewOpen: attachment.id === attachmentId,
-      })),
-    );
-  }
-
-  function closeAttachmentPreview(attachmentId: string) {
-    setPendingAttachments((current) =>
-      current.map((attachment) =>
-        attachment.id === attachmentId
-          ? { ...attachment, isPreviewOpen: false }
-          : attachment,
-      ),
-    );
   }
 
   function handleFilesSelected(files: FileList | null) {
@@ -276,38 +246,16 @@ export function useChannelComposer({
     void dispatchSend(snapshot).catch(() => undefined);
   }
 
-  // A structured request over the same send path `handleSend` above uses —
-  // not a second way to reach the assistant, a more structured way to fill
-  // the first one. The assembled text is real, readable copy: what a reader
-  // typing the request by hand would have written.
-  function assembleDelegationRequestMessage(): string {
-    const goal = delegationGoal.trim();
-    const args = delegationArgs.trim();
-    return args === ""
-      ? t("chat.channelChatSurface.delegationRequestTemplate", { goal })
-      : t("chat.channelChatSurface.delegationRequestWithArgsTemplate", { args, goal });
-  }
-
-  function handleSubmitDelegationForm() {
-    if (composer.disabled || composer.sending || dispatching) {
-      return;
+  // A structured request over the same send path `handleSend` above uses, so
+  // the assistant remains the only thing that ever spawns a Task
+  // (docs/architecture/context-lifecycle-and-data-plane.md).
+  function sendDelegationRequest(message: string): boolean {
+    if (composer.disabled || composer.sending || dispatching || composer.target === null) {
+      return false;
     }
-    if (delegationGoal.trim() === "") {
-      return;
-    }
-    if (composer.target === null) {
-      return;
-    }
-    const snapshot: ChannelSendSnapshot = {
-      attachments: [],
-      message: assembleDelegationRequestMessage(),
-      replyAnchor: null,
-      target: composer.target,
-    };
-    void dispatchSend(snapshot).catch(() => undefined);
+    void dispatchSend({ attachments: [], message, replyAnchor: null, target: composer.target }).catch(() => undefined);
     setDelegationFormOpen(false);
-    setDelegationGoal("");
-    setDelegationArgs("");
+    return true;
   }
 
   useEffect(() => {
@@ -328,12 +276,9 @@ export function useChannelComposer({
   return {
     attachmentMenuAnchorRef,
     attachmentMenuOpen,
-    closeAttachmentPreview,
     composerTextareaRef,
     confirmedMessageId,
-    delegationArgs,
     delegationFormOpen,
-    delegationGoal,
     dispatching,
     dispatchSend,
     failedSend,
@@ -346,17 +291,15 @@ export function useChannelComposer({
     handleDragOver,
     handleDrop,
     handleSend,
-    handleSubmitDelegationForm,
     handleTextareaPaste,
-    openAttachmentPreview,
     pendingAttachments,
     previewAttachment,
     removePendingAttachment,
     setAttachmentMenuOpen,
-    setDelegationArgs,
     setDelegationFormOpen,
-    setDelegationGoal,
+    sendDelegationRequest,
     setDraft,
+    setPreviewId,
   };
 }
 

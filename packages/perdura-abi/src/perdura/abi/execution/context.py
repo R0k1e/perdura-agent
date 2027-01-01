@@ -22,9 +22,9 @@ from perdura.abi.execution.verified_route import (
     VerifiedRoute,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
-    FilesystemObjectExtent,
     FilesystemRefusalAliases,
     LivePermissionResolver,
     PermissionDisclosureContext,
@@ -41,7 +41,7 @@ from perdura.primitive.identities import (
     StepId,
     normalized_model_id,
 )
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 if TYPE_CHECKING:
     from perdura.abi.execution.agent_signal import AgentSignal
@@ -80,18 +80,23 @@ class ExecutionSettings(BaseModel):
 
     default_model_id: str | None = None
     user_timezone: str | None = None
+    # The default limit, in seconds, of one external operation this Agent's
+    # code calls, when the call states no `timeout=` of its own. It replaces
+    # the default a tool declares and never bounds a call that carries no wall
+    # clock. `operation_limit_seconds` reads it and raises it to its floor.
+    operation_timeout: float | None = Field(default=None, gt=0)
+    # The first interval, in seconds, of the reminder that this Agent's
+    # CodeRun still runs, when its `code` call states none; 0 turns it off.
+    progress_reminder: float | None = Field(default=None, ge=0)
     # Readable by execution code, and deliberately without a member on
     # ExecutionContextSettingsPatch. The pair is the instance setting unless a
     # run flag overrides it. An Agent cannot write it.
     sandbox: SandboxMode | None = None
     approval: ApprovalPolicy | None = None
     network: bool | None = None
-    # The effective deadline the runtime enforces on this Task's own
-    # `code.start` programs, read from the same configuration the enforcing
-    # port reads. Readable, but never patchable: it is instance configuration,
-    # not a Task-owned setting. There is no companion per-syscall number:
-    # what one syscall may run is `min(its declared class ceiling, what the
-    # Step has left)`, which is not a configured value.
+    # This historical name exposes the Instance's runtime_operation_timeout_seconds
+    # for reads. It bounds Host operations such as command admission. A CodeRun
+    # has no absolute deadline. The Agent sets operation_timeout separately.
     code_program_timeout_seconds: float | None = None
     # Whether a human is expected to answer this Job's requests. Stated at Job
     # scope only, by the operator's own command, and readable like the other
@@ -144,6 +149,8 @@ class ExecutionSettingField(StrEnum):
 
     DEFAULT_MODEL_ID = "default_model_id"
     USER_TIMEZONE = "user_timezone"
+    OPERATION_TIMEOUT = "operation_timeout"
+    PROGRESS_REMINDER = "progress_reminder"
 
 
 class ExecutionContextSettingsPatch(BaseModel):
@@ -160,6 +167,8 @@ class ExecutionContextSettingsPatch(BaseModel):
 
     default_model_id: str | None = None
     user_timezone: str | None = None
+    operation_timeout: float | None = Field(default=None, gt=0)
+    progress_reminder: float | None = Field(default=None, ge=0)
     reset_fields: tuple[ExecutionSettingField, ...] = ()
 
     @field_validator("default_model_id")
@@ -449,10 +458,24 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
         """Grant one verified route for the duration of one filesystem effect."""
         ...
 
+    def filesystem_target(
+        self,
+        path: str,
+        *,
+        required_access: FileAccess = FileAccess.READ_ONLY,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+        follow_final_symlink: bool = True,
+    ) -> AbstractAsyncContextManager[tuple[FilesystemTargetPort, VerifiedRoute]]:
+        """Prepare one target, hold its verified route, and close it at the end."""
+        ...
+
     async def python_value_fingerprint(self, reference: PythonValueRef) -> str: ...
 
     @property
-    def run_id(self) -> RunId: ...
+    def run_id(self) -> RunId | None:
+        """What submitted the code that makes the call, for an operation of a package:
+        the Inference, or the code itself without one. None outside code."""
+        ...
 
     @property
     def context_id(self) -> ContextId: ...
@@ -476,15 +499,6 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
 
     @property
     def private_root(self) -> Path: ...
-
-    def filesystem_target(
-        self,
-        path: str,
-        *,
-        required_access: FileAccess = FileAccess.READ_ONLY,
-        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
-        follow_final_symlink: bool = True,
-    ) -> AbstractAsyncContextManager[tuple[FilesystemTargetPort, VerifiedRoute]]: ...
 
     @property
     def runtime_root(self) -> Path: ...
@@ -547,10 +561,14 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     ) -> tuple[TaskSessionControlledEgressRoute, ...]: ...
 
     @property
-    def input_resource_ids(self) -> tuple[ResourceId, ...]: ...
+    def input_resource_ids(self) -> tuple[ResourceId, ...]:
+        """Always empty: no call has resources attached to it."""
+        ...
 
     @property
-    def readonly_resource_roots(self) -> tuple[Path, ...]: ...
+    def readonly_resource_roots(self) -> tuple[Path, ...]:
+        """The directories this call reads at most: Host storage and reference files."""
+        ...
 
     async def submit_outbound_email(
         self, intent: EmailOutboundIntent
@@ -586,10 +604,14 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     def operation_origin(self) -> OperationOrigin: ...
 
     @property
-    def step_id(self) -> StepId: ...
+    def step_id(self) -> StepId | None:
+        """The code that makes the call, for an operation of a package."""
+        ...
 
     @property
-    def effective_sandbox_profile(self) -> SandboxProfile: ...
+    def effective_sandbox_profile(self) -> SandboxProfile:
+        """The file and process authority a process of this call starts under."""
+        ...
 
     @property
     def process_boundary(self) -> ResolvedProcessBoundary: ...

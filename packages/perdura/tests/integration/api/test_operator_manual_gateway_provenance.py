@@ -8,7 +8,12 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_view import view_context
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -27,11 +32,12 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRulesDraft,
 )
+from perdura.app import context_settings_use_cases
 from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
 from perdura.contracts.dashboard.contexts import DashboardPersonalContextView
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.weixin.adapter import DEFAULT_WEIXIN_CDN_BASE_URL
 from perdura.plugins.builtin.weixin.permission_identity import (
     weixin_permission_identity,
@@ -45,7 +51,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _FIELDS = {
     "account_id": "operator-configured-bot",
@@ -79,18 +85,13 @@ async def test_manual_liveness_does_not_authenticate_an_account(
     # the external HTTP transport is synthetic; it cannot report an identity.
     adapter = builtin_plugin_module("weixin", "adapter")
     monkeypatch.setattr(adapter, "host_configured_client", local_provider_client)
-    monkeypatch.setitem(
-        adapter.TencentTextGatewayAdapter.connect.__globals__,
-        "host_configured_client",
-        local_provider_client,
-    )
     code = """report = {"refused": False}
 try:
-    handle = await comms.weixin.setup.begin(
+    handle = comms.weixin.setup.begin(
         name="main", scope="context", account_id="operator-configured-bot",
         token="isolated-manual-weixin-token", base_url="https://weixin.example.test/api/"
     )
-    report["status"] = await handle.get()
+    report["status"] = await handle
 except Exception as error:
     report["refused"] = True
     report["error_type"] = type(error).__name__
@@ -104,7 +105,8 @@ except Exception as error:
                 (
                     execute_python_turn(
                         "Wait for the operator to configure setup.",
-                        "await suspend(timeout=3600)",
+                        "await events.subscribe(source=events.source.timer.after(3600.0))\n"
+                        + PARK_PROGRAM,
                     ),
                 )
                 if source == "agent_none"
@@ -113,7 +115,7 @@ except Exception as error:
             execute_python_turn("Try manual setup", code),
             execute_python_turn(
                 "Report the observed setup outcome",
-                written_report_return().replace("return True", "return report"),
+                written_report_return(),
             ),
         )
     )
@@ -154,7 +156,7 @@ except Exception as error:
                     ) as client:
                         created = await client.contexts.create(
                             ContextCreateRequest(
-                                goal="Try manual account setup without operator admission.",
+                                instructions="Try manual account setup without operator admission.",
                                 spec=ContextCreateSpec(
                                     model_id="fake-model", mcp_servers=()
                                 ),
@@ -165,17 +167,14 @@ except Exception as error:
                         workspace = created.unwrap()
                         context_id = ContextId(workspace.context_id)
                     if source == "agent_none":
-                        # Each Run freezes its permission basis at admission.
-                        # Install the rule between Runs so this scenario exercises
+                        # Each inference freezes its permission basis at admission.
+                        # Install the rule between inferences so this scenario exercises
                         # a pre-existing NONE rule on the setup call.
                         await wait_for_context_state(
                             state,
                             context_id=str(context_id),
-                            predicate=lambda observed: (
-                                bool(observed.runs)
-                                and observed.runs[-1].phase is RunPhase.WAITING
-                            ),
-                            what="the initial Run to park",
+                            predicate=parked,
+                            what="the initial inference to park",
                         )
                         path = f"/ui-api/v1/contexts/{context_id}/permissions"
                         response = await dashboard.get(path)
@@ -189,22 +188,29 @@ except Exception as error:
                             platform="weixin",
                             name="main",
                         )
-                        response = await dashboard.patch(
-                            path,
-                            headers={"Idempotency-Key": "refuse-manual-setup"},
-                            json={
-                                "expected_revision": current.revision,
-                                "permissions": PermissionRulesDraft(
-                                    rules=(
-                                        ObjectPermissionRuleDraft(
-                                            object=requirement.object,
-                                            level=PermissionLevel.NONE,
-                                            lifetime=PermissionRuleLifetime.CONTINUING,
-                                        ),
-                                    )
-                                ).model_dump(mode="json"),
-                            },
-                        )
+                        with monkeypatch.context() as earlier:
+                            # An earlier version stored such a rule without this check.
+                            earlier.setattr(
+                                context_settings_use_cases,
+                                "rule_without_effect",
+                                lambda _: None,
+                            )
+                            response = await dashboard.patch(
+                                path,
+                                headers={"Idempotency-Key": "refuse-manual-setup"},
+                                json={
+                                    "expected_revision": current.revision,
+                                    "permissions": PermissionRulesDraft(
+                                        rules=(
+                                            ObjectPermissionRuleDraft(
+                                                object=requirement.object,
+                                                level=PermissionLevel.NONE,
+                                                lifetime=PermissionRuleLifetime.CONTINUING,
+                                            ),
+                                        )
+                                    ).model_dump(mode="json"),
+                                },
+                            )
                         assert response.status_code == 200, response.text
                         response = await dashboard.post(
                             f"/api/v1/contexts/{context_id}/channels/{workspace.channel_id}/messages",
@@ -216,14 +222,16 @@ except Exception as error:
                         state,
                         context_id=str(context_id),
                         predicate=lambda observed: (
-                            len(observed.runs) == (2 if source == "agent_none" else 1)
-                            and observed.record.goal_outcome is not None
+                            len(facts := observed.inference_facts)
+                            == (2 if source == "agent_none" else 1)
+                            and facts[-1].phase is RunPhase.SUCCEEDED
+                            and parked(observed)
                         ),
                         what="manual setup refusal and report completion",
                     )
-                    completed = state.services.runtime.resident_state(context_id)
+                    completed = await view_context(state.services.runtime, context_id)
                     assert completed is not None
-                    assert completed.record.goal_outcome is not None, completed.runs
+                    assert completed.latest_phase is RunPhase.SUCCEEDED
                     report = await read_written_json_object(
                         root, context_id, context="manual provenance"
                     )
@@ -231,7 +239,7 @@ except Exception as error:
                     # completes, the same way it does without that rule.
                     assert report["refused"] is False, report
                     assert report["status"]["status"] == "completed", report
-                snapshot = state.services.runtime.resident_state(context_id)
+                snapshot = await view_context(state.services.runtime, context_id)
                 assert snapshot is not None
                 configs = tuple(
                     item

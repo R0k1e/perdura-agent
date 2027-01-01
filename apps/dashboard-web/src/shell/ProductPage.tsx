@@ -11,7 +11,3 @@ export function ProductSection({ title, metadata, children }: { title: ReactNode
 }
 
 export { SectionHeading as ProductSectionHeading };
-
-export function ProductSubsectionHeading({ title }: { title: ReactNode }) {
-  return <h3 className="product-subsection-heading">{title}</h3>;
-}

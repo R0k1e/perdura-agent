@@ -1,173 +1,162 @@
-"""Run telemetry preserves measured duration and an empty Run's lack of it."""
+"""Telemetry of recorded work keeps its measured duration, or the lack of one."""
+
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
-from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
-from helpers.long_context_reads import (
-    LongContextObservabilityReads,
-    LongContextStepReads,
-    call_context,
+from helpers.histories_on_rows import (
+    DiagnosticReads,
+    WorkedContext,
+    open_released,
+    open_worked_context,
+    released_records,
 )
-from perdura.abi.execution.syscall import OperationState
-from perdura.app.context_step_queries import ContextStepQueries
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
-from perdura.kernel.execution.step_prompt_state import StepPromptState
-from perdura.primitive.identities import RunId
+from perdura.primitive.identities import InferenceAddress
+
+pytestmark = pytest.mark.anyio
 
 
-@pytest.mark.anyio
-async def test_run_usage_and_tools_sum_exact_step_rows_independently_of_paging() -> (
-    None
-):
-    fixture = long_context(
-        runs=2,
-        steps_per_run=4,
-        messages_per_run=0,
+def _usage(step: int) -> UsageMetrics:
+    return UsageMetrics(
+        input_tokens=1_000 + 37 * step,
+        cached_input_tokens=800 + 11 * step,
+        cache_write_input_tokens=5,
+        output_tokens=40 + step,
     )
-    run_id = RunId("run-0")
-    provider = ObservabilityQueryProvider(LongContextObservabilityReads(fixture))
-    series = await provider.run_series(LONG_CONTEXT_ID, run_id)
-    assert len(series.steps) == 4
-    assert (
-        tuple(step.step_id for step in series.steps)
-        == fixture.state.run(run_id).step_ids
-    )
-    for field in (
-        "input_tokens",
-        "cached_input_tokens",
-        "cache_write_input_tokens",
-        "uncached_input_tokens",
-        "output_tokens",
-    ):
-        assert getattr(series.summary.usage, field) == sum(
-            getattr(step.usage, field) for step in series.steps
+
+
+async def _worked(
+    path: Path, *, inferences: int, steps: int, thought: float, ran: tuple[float, ...]
+) -> WorkedContext:
+    context = await open_worked_context(path)
+    for number in range(inferences):
+        inference = await context.answers(
+            await context.hears(f"job-{number}"), inference_id=f"run-{number}"
         )
-    assert series.summary.usage.input_tokens == sum(
-        1_000 + 37 * index for index in range(4)
-    )
-    assert series.summary.usage.cached_input_tokens == sum(
-        800 + 11 * index for index in range(4)
-    )
-    assert series.summary.usage.cache_write_input_tokens == 20
-    assert series.summary.usage.output_tokens == sum(40 + index for index in range(4))
-    assert (
-        series.summary.tools.call_count
-        == sum(step.tools.call_count for step in series.steps)
-        == 4
-    )
-    page = (
-        await ContextStepQueries(LongContextStepReads(fixture)).list_steps(
-            call_context(), LONG_CONTEXT_ID, run_id, limit=1
-        )
-    ).unwrap()
-    assert len(page.items) == 1
-    assert page.next_after is not None
-    after_page = await provider.run_series(LONG_CONTEXT_ID, run_id)
-    assert after_page.summary == series.summary
-    context = await provider.context_summary(LONG_CONTEXT_ID)
-    assert next(run for run in context.runs if run.run_id == run_id) == series.summary
+        for step in range(steps):
+            await context.thinks_and_runs(
+                f"code-{number}-{step}",
+                inference,
+                _usage(step),
+                turn=step,
+                thought=thought,
+                ran=ran[step] if step < len(ran) else 0.0,
+                reads_a_file=True,
+            )
+        await context.concludes(inference, turn=steps)
+    return context
 
 
-@pytest.mark.anyio
-async def test_run_without_steps_spends_zero_and_has_no_compute_measurement() -> None:
-    fixture = long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=0,
+@pytest.fixture
+async def worked(tmp_path: Path) -> AsyncIterator[WorkedContext]:
+    context = await _worked(
+        tmp_path / "work.db", inferences=2, steps=4, thought=1.5, ran=(0.051,)
     )
-    run = fixture.state.runs[0].model_copy(update={"step_ids": ()})
-    state = fixture.state.model_copy(
-        update={
-            "runs": (run,),
-            "steps": (),
-            "operations": OperationState(),
-            "step_prompts": StepPromptState(),
-        }
-    )
-    reads = LongContextObservabilityReads(LongContext(state=state, log={}))
-    provider = ObservabilityQueryProvider(reads)
-    series = await provider.run_series(LONG_CONTEXT_ID, run.invocation.run_id)
-    assert series.steps == ()
-    assert series.summary.usage.input_tokens == 0
-    assert series.summary.usage.cached_input_tokens == 0
-    assert series.summary.usage.output_tokens == 0
-    assert series.summary.tools.call_count == 0
-    assert series.summary.compute_ms is None
-    context = await provider.context_summary(LONG_CONTEXT_ID)
-    assert context.runs == (series.summary,)
-    assert context.step_count == 0
-    assert reads.prompts == []
+    yield context
+    await context.close()
 
 
-@pytest.mark.anyio
-async def test_run_compute_sums_its_own_measured_decision_and_execution_durations() -> (
-    None
-):
-    fixture = long_context(
-        runs=2,
-        steps_per_run=2,
-        messages_per_run=0,
-    )
-    first, second = fixture.state.steps_of(RunId("run-0"))
-    assert first.execution is not None and second.execution is not None
-    steps = tuple(
-        step.model_copy(
-            update={
-                "execution": step.execution.model_copy(
-                    update={
-                        "execution_ms": 51.0 if step.step_id == first.step_id else 0.0
-                    }
-                )
-            }
-        )
-        if step.step_id in {first.step_id, second.step_id}
-        and step.execution is not None
-        else step
-        for step in fixture.state.steps
-    )
-    state = fixture.state.model_copy(update={"steps": steps})
-    provider = ObservabilityQueryProvider(
-        LongContextObservabilityReads(LongContext(state=state, log=fixture.log))
-    )
-    series = await provider.run_series(LONG_CONTEXT_ID, RunId("run-0"))
-    assert series.summary.compute_ms == 3051
-    assert (
-        sum(
-            (step.timing.inference_ms or 0) + (step.timing.execution_ms or 0)
-            for step in series.steps
-        )
-        == 3051
-    )
-    context = await provider.context_summary(LONG_CONTEXT_ID)
-    assert (
-        next(run for run in context.runs if run.run_id == RunId("run-0")).compute_ms
-        == 3051
-    )
+async def test_an_inference_sums_its_own_recorded_usage_and_operations(
+    worked: WorkedContext,
+) -> None:
+    provider = ObservabilityQueryProvider(DiagnosticReads(worked.store))
+    context_id = worked.store.context_id
+    address = InferenceAddress("run-0")
+
+    context = await provider.context_summary(context_id)
+    summary = next(item for item in context.inferences if item.inference_id == address)
+
+    # Its four turns, and the answer that concluded it with three and one.
+    assert summary.usage.input_tokens == sum(1_000 + 37 * i for i in range(4)) + 3
+    assert summary.usage.cached_input_tokens == sum(800 + 11 * i for i in range(4))
+    assert summary.usage.cache_write_input_tokens == 20
+    assert summary.usage.output_tokens == sum(40 + i for i in range(4)) + 1
+    assert summary.code_run_count == 4
+    assert summary.operations.call_count == 4
+    assert sum(row.call_count for row in summary.operations.by_name) == 4
+    # Four decisions of 1.5 s and the one CodeRun that took 51 ms.
+    assert summary.compute_ms == 4 * 1500 + 51
+    own = await provider.inference_series(context_id, address)
+    assert own.summary == summary
 
 
-@pytest.mark.anyio
-async def test_a_measured_zero_duration_remains_zero() -> None:
-    fixture = long_context(
-        runs=1,
-        steps_per_run=2,
-        messages_per_run=0,
+async def test_a_measured_zero_duration_remains_zero(tmp_path: Path) -> None:
+    context = await _worked(
+        tmp_path / "zero.db", inferences=1, steps=2, thought=0.0, ran=()
     )
-    first = fixture.state.steps[0]
-    assert first.execution is not None
-    step = first.model_copy(
-        update={"execution": first.execution.model_copy(update={"execution_ms": 0.0})}
-    )
-    run = fixture.state.runs[0].model_copy(update={"step_ids": (step.step_id,)})
-    state = fixture.state.model_copy(
-        update={
-            "steps": (step,),
-            "runs": (run,),
-            "operations": OperationState(),
-            "step_prompts": StepPromptState(),
-        }
-    )
+
     view = await ObservabilityQueryProvider(
-        LongContextObservabilityReads(LongContext(state=state, log={}))
-    ).run_series(LONG_CONTEXT_ID, run.invocation.run_id)
+        DiagnosticReads(context.store)
+    ).inference_series(context.store.context_id, InferenceAddress("run-0"))
+
     assert view.summary.compute_ms == 0
-    assert view.steps[0].timing.execution_ms == 0
-    assert view.steps[0].timing.inference_ms is None
+    await context.close()
+
+
+async def test_a_closed_context_still_shows_its_telemetry(
+    worked: WorkedContext,
+) -> None:
+    provider = ObservabilityQueryProvider(DiagnosticReads(worked.store))
+    open_view = await provider.context_summary(worked.store.context_id)
+
+    await worked.closes()
+
+    closed_view = await provider.context_summary(worked.store.context_id)
+    assert closed_view.code_run_count == 8
+    assert closed_view.inferences == open_view.inferences
+
+
+async def test_released_work_without_code_spends_zero_and_has_no_compute_measurement(
+    tmp_path: Path,
+) -> None:
+    released = await open_released("model_never_answered", tmp_path)
+    (context_id,) = released.context_ids()
+    provider = ObservabilityQueryProvider(DiagnosticReads(*released.stores.values()))
+
+    context = await provider.context_summary(context_id)
+    (summary,) = context.inferences
+
+    assert summary.usage.input_tokens == 0
+    assert summary.usage.cached_input_tokens == 0
+    assert summary.usage.output_tokens == 0
+    assert summary.operations.call_count == 0
+    assert summary.compute_ms is None
+    assert context.code_run_count == 1  # the Step, as v0.1.4 counted it
+    series = await provider.inference_series(context_id, summary.inference_id)
+    assert series.summary == summary
+    await released.close()
+
+
+async def test_released_compute_sums_its_own_measured_decision_and_execution_durations(
+    tmp_path: Path,
+) -> None:
+    decisions = [
+        operation
+        for operation in released_records("three_steps", "context.operation")
+        if operation["request"]["name"] == "model.infer"
+    ]
+    executions = [
+        step["execution"]["execution_ms"]
+        for step in released_records("three_steps", "context.step")
+    ]
+    assert len(decisions) == len(executions) == 3
+    released = await open_released("three_steps", tmp_path)
+    (context_id,) = released.context_ids()
+
+    context = await ObservabilityQueryProvider(
+        DiagnosticReads(*released.stores.values())
+    ).context_summary(context_id)
+
+    (summary,) = context.inferences
+    assert context.code_run_count == summary.code_run_count == 3
+    # Three recorded requests, each ten in and five out, none of them twice.
+    assert summary.usage.input_tokens == 30
+    assert summary.usage.output_tokens == 15
+    measured = sum(
+        (float(str(item["terminal_at"])) - float(str(item["requested_at"]))) * 1000
+        for item in decisions
+    ) + sum(executions)
+    assert summary.compute_ms == pytest.approx(measured, abs=len(decisions) * 2)
+    await released.close()

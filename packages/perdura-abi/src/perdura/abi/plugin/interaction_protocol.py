@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import StrEnum, unique
 from pathlib import PurePath
-from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
 from perdura.abi.execution.sandbox_policy import (
@@ -14,7 +12,10 @@ from perdura.abi.execution.sandbox_policy import (
     allow_covers,
 )
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.interaction_intent import InteractionIntent
+from perdura.abi.plugin.interaction_intent import (
+    INTERACTION_REQUEST_HANDLE_TYPES,
+    InteractionIntent,
+)
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
     AuthorizationBlock,
@@ -43,25 +44,6 @@ def require_context_scope(scope: OwnerScopeKind) -> OwnerScopeKind:
     return scope
 
 
-# The Handle type each interaction request returns. One type per intent, so the
-# type an Agent holds already says which answer its get() returns.
-INTERACTION_REQUEST_HANDLE_TYPES: Mapping[InteractionIntent, str] = MappingProxyType(
-    {
-        InteractionIntent.APPROVAL: "ApprovalRequestHandle",
-        InteractionIntent.CONFIRMATION: "ConfirmationRequestHandle",
-        InteractionIntent.COLLECT_INPUT: "InputRequestHandle",
-        InteractionIntent.COLLECT_SECRET: "SecretRequestHandle",  # pragma: allowlist secret
-        InteractionIntent.CHOOSE_ONE: "ChooseOneRequestHandle",
-        InteractionIntent.CHOOSE_MANY: "ChooseManyRequestHandle",
-    }
-)
-if INTERACTION_REQUEST_HANDLE_TYPES.keys() != set(InteractionIntent):
-    raise ValueError(
-        "interaction_protocol: every InteractionIntent needs a request Handle "
-        f"type; mapped={sorted(INTERACTION_REQUEST_HANDLE_TYPES)!r}"
-    )
-
-
 PERSON_PRESENT_TOOL_MODULE = "communication.person_present"
 """The withdrawable name for requests that need a person on a user channel.
 
@@ -81,8 +63,7 @@ PERSON_PRESENT_METHODS = frozenset(
 )
 PERSON_PRESENT_HANDLE_TYPES = frozenset(
     {
-        "UserChannelHandle",
-        "UserChannelReplyHandle",
+        "ChannelHandle",
         "IMSessionHandle",
     }
 )
@@ -176,7 +157,7 @@ class ApprovalRequest(BaseModel):
     # are not sandbox leavings.
     always_allow: tuple[AlwaysAllowEntry, ...] = ()
     # Wider grants the person may choose for this task or always. Each covers
-    # at least one item; none covers a command run as root.
+    # at least one item; none covers a `shell.sudo` command.
     scope_options: tuple[AlwaysAllowEntry, ...] = ()
     allow_task: bool = True
     allow_always: bool = True
@@ -209,7 +190,7 @@ class ApprovalRequest(BaseModel):
             item.command is not None and item.command.elevated
             for item in self.always_allow
         ) and (self.allow_task or self.allow_always or self.scope_options):
-            raise ValueError("A command run as root is allowed only once")
+            raise ValueError("A shell.sudo command is allowed only once")
         return self
 
     def sandbox_entries_for(
@@ -483,7 +464,7 @@ InteractionResponse = Annotated[
 
 @unique
 class InteractionAnswerStatus(StrEnum):
-    """What the person did with an interaction card, as ``get()`` states it.
+    """What the person did with an interaction card, as awaiting its Handle states it.
 
     ``answered`` is an explicit submit or yes. ``declined`` is the card's
     decline action: a declined form returns no values, and a confirmation
@@ -516,9 +497,9 @@ def interaction_answer(
     response_message_id: str,
     response: InteractionResponse,
 ) -> JsonObject:
-    """The value an answered interaction request Handle's ``get()`` returns.
+    """The value an answered interaction request Handle awaits to.
 
-    The one projection of an answer: the request Handle's ``get()`` reads it,
+    The one projection of an answer: awaiting the request Handle reads it,
     and the delivered reply states the answer in exactly this shape, once
     (INTERACTION-ANSWER-IS-ITS-RESULT). The reducer admits only a response whose intent
     matches its request's, so the response alone decides the shape.
@@ -583,6 +564,7 @@ def interaction_answer(
 
 
 __all__ = [
+    # Plugins of release 0.1.4 import it here.
     "INTERACTION_REQUEST_HANDLE_TYPES",
     "PERSON_PRESENT_HANDLE_TYPES",
     "PERSON_PRESENT_METHODS",

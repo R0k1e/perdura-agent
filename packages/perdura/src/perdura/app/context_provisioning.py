@@ -14,7 +14,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.instance.context_provisioning_definitions import PROVISION_CONTEXT
+from perdura.kernel.instance.context_provisioning_commands import PROVISION_CONTEXT
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_intent_digest,

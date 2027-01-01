@@ -247,6 +247,3 @@ async def test_managerless_daemon_keeps_a_private_log_after_installer_exit(
             await anyio.to_thread.run_sync(connection.recv, 4096)
             connection.close()
         listener.close()
-
-
-pytestmark = pytest.mark.contract_family("cli.public")

@@ -38,6 +38,3 @@ async def test_the_next_start_removes_a_discarded_tree_and_nothing_it_points_at(
         encoding="utf-8"
     ) == "kept"
     assert (outside / "hard-linked.bin").read_bytes() == b"kept"
-
-
-pytestmark = pytest.mark.contract_family("runtime.files")

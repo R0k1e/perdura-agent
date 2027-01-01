@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "contexts-run-on-their-rows"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the consolidation plan, the switch of a Context: its owner commits rows, every reader asks rows, and the old aggregate goes. It completes the change that declared the rows and their commands."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "2fe2a16b43598d864ad667aadae109ae3703fed0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The rows of a Context are its only truth. Its owner commits them, and every reader asks them."
+acceptance = ["No product module reads the aggregate of a Context, and its reducers and partitions are gone.", "Every entry of the feature list keeps its behaviour test."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Context is read without an owner, and a quiet owner can close without breaking an open event stream."
+acceptance = ["A closed, quiet or failed Context answers the same questions as an open one.", "A person's open stream hears the commit that opens a quiet Context again."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "What a commit costs does not grow with the history of its Context."
+acceptance = ["Commit times of the product are measured at 40 and at 4,000 rounds."]
+
+[change.contract.autonomy]
+allowed = ["Replace kernel, infra, app and bootstrap code of a Context, its tests and its architecture pages", "Choose the order of the commits"]
+requires_confirmation = ["A user-visible feature is lost or changes", "A decision constraint has to be reopened", "The third-party plugin interface changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Write the last commands on rows and let the owner and the supervisor run on them."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001"]
+action = "Move the callers in agreed groups, each in its own commits."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-003"]
+action = "Delete the aggregate, its reducers and its partitions, and measure the commits."

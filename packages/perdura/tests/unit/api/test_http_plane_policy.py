@@ -161,6 +161,10 @@ def _policy_app(
         ("/health", HttpPlane.HOST),
         ("/host/openapi.json", HttpPlane.HOST),
         ("/dashboard/unknown", HttpPlane.HOST),
+        ("/mcp/oauth/callback", HttpPlane.HOST),
+        ("/mcp/oauth/callback/", None),
+        ("/mcp/oauth", None),
+        ("/mcp/oauth/reviews/begin", None),
     ],
 )
 def test_dashboard_and_host_paths_have_exact_plane_ownership(

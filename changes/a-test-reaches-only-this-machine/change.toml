@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-test-reaches-only-this-machine"
+
+[change.source]
+kind = "human_direction"
+summary = "A test sent requests to a real service: the function it replaced was no longer the one the product used, and nothing noticed."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Directed that a fault is traced to its cause and repaired there. The coordinating Agent ordered this guard; the repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "40d1f38916f26f806a747566dab4e3a9555b0180" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test that tries to reach anything but this machine fails and names the address, whatever library asks and also when the product handles the refusal."
+acceptance = ["Connections, datagrams and name lookups of the test process are refused below every library.", "A Host, its process broker and a command line that a test starts are held as well.", "A refusal that the product handles still fails the test."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A test whose work is outside says so by the marker it already has."
+acceptance = ["The markers of network, installation and package manager tests let the test and its processes through.", "No list of files exists."]
+
+[change.contract.autonomy]
+allowed = ["Change the shared test setup and the environment of test subprocesses", "Give a test that reached outside a local stand-in"]
+requires_confirmation = ["Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Refuse and record each attempt in every Python process a test starts, then run the suite and repair each test that went outside."

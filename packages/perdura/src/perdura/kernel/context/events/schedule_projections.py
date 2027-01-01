@@ -1,18 +1,16 @@
-"""Read-only future timer schedules projected from canonical Job state."""
+"""The times the active timers of a Context will fire at."""
 
 from __future__ import annotations
 
 import math
 
 from perdura.abi.plugin.events import (
-    EventSubscriptionStatus,
     FireOrdinal,
     RecurringTimerEventSource,
-    TimerEventSource,
 )
 from perdura.kernel.context.events.commands import next_recurring_due, within_max_fires
-from perdura.kernel.context.events.projections import EventQueryAccess
-from perdura.kernel.context.scheduling.models import EventTimerTarget, SchedulePhase
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
+from perdura.kernel.context.reads import ContextReads
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -49,7 +47,7 @@ class EventScheduleRange(BaseModel, frozen=True):
 
 
 async def build_context_event_schedule(
-    access: EventQueryAccess,
+    access: ContextReads,
     context_id: ContextId,
     *,
     since: float,
@@ -57,44 +55,18 @@ async def build_context_event_schedule(
 ) -> list[EventScheduleOccurrenceRecord]:
     """Expand active pending timers into a bounded, read-only schedule view.
 
-    The first occurrence is the canonical pending schedule. Recurrence after it
+    The first occurrence is the time the timer waits for. Recurrence after it
     uses the same pure helper that the runtime uses when it re-arms a timer.
-    No future occurrence is appended to JobState or the MessageLog.
+    No future occurrence is recorded.
     """
     schedule_range = EventScheduleRange(since=since, until=until)
-    state = await access.context_snapshot(context_id)
+    records = await access.read(context_id, sound_subscriptions)
     occurrences: list[EventScheduleOccurrenceRecord] = []
-    for record in state.events.subscriptions:
-        subscription = record.subscription
-        if record.status is not EventSubscriptionStatus.ACTIVE:
+    for record in records:
+        subscription, source = record.subscription, record.subscription.source
+        if (scheduled_at := record.waits_until) is None:
             continue
-        source = subscription.source
-        if not isinstance(source, TimerEventSource):
-            continue
-        pending = tuple(
-            schedule
-            for schedule in state.schedules.schedules
-            if schedule.phase is SchedulePhase.PENDING
-            and isinstance(schedule.target, EventTimerTarget)
-            and schedule.target.subscription_id == subscription.subscription_id
-        )
-        if len(pending) > 1:
-            raise ValueError(
-                "event_schedule_projections.build_context_event_schedule: "
-                "subscription has multiple pending timer schedules; "
-                f"subscription_id={subscription.subscription_id!r}"
-            )
-        if not pending:
-            continue
-        schedule = pending[0]
-        if not isinstance(schedule.target, EventTimerTarget):
-            raise ValueError(
-                "event_schedule_projections.build_context_event_schedule: pending "
-                "schedule target is not an EventTimerTarget; "
-                f"schedule_id={schedule.schedule_id!r}"
-            )
-        scheduled_at = schedule.due_at
-        ordinal = schedule.target.fire_ordinal
+        ordinal = FireOrdinal(record.fire_count + 1)
         while scheduled_at < schedule_range.until:
             if scheduled_at >= schedule_range.since:
                 occurrences.append(

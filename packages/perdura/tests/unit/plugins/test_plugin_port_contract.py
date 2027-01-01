@@ -7,7 +7,7 @@ from perdura.abi.plugin.port import (
     PluginPortContext,
     PluginPortProvider,
 )
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress, MessageId
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 
@@ -47,6 +47,9 @@ def _context_data() -> dict[str, object]:
 def test_port_context_exposes_no_host_mutation_capability() -> None:
     context = PluginPortContext.model_validate(_context_data())
 
+    assert context.inference_id == InferenceAddress("run-1")
+    assert context.model_dump()["inference_id"] == "run-1"
+    assert "run_id" not in context.model_dump()
     assert context.request == {"value": "today"}
     assert not hasattr(context, "kernel")
     assert not hasattr(context, "actor")
@@ -88,15 +91,19 @@ def test_port_binding_fixes_native_target_and_activation_identity() -> None:
         instance_key=key,
         activation_message_id=MessageId("bound"),
         context_id=ContextId("research"),
-        run_id=RunId("run-1"),
+        inference_id=InferenceAddress("run-1"),
     )
     assert binding.context_id == ContextId("research")
-    assert binding.run_id == RunId("run-1")
+    assert binding.inference_id == InferenceAddress("run-1")
+    old_binding = binding.model_dump()
+    old_binding["run_id"] = old_binding.pop("inference_id")
+    assert PluginPortBinding.model_validate(old_binding) == binding
+    assert "run_id" not in binding.model_dump()
     other = PluginPortBinding.create(
         instance_key=key,
         activation_message_id=MessageId("bound-again"),
         context_id=ContextId("research"),
-        run_id=RunId("run-1"),
+        inference_id=InferenceAddress("run-1"),
     )
     assert binding.binding_id != other.binding_id
     with pytest.raises(ValueError, match="Context"):
@@ -104,7 +111,7 @@ def test_port_binding_fixes_native_target_and_activation_identity() -> None:
             instance_key=key,
             activation_message_id=MessageId("bound"),
             context_id=None,
-            run_id=RunId("run-1"),
+            inference_id=InferenceAddress("run-1"),
         )
 
 
@@ -117,9 +124,9 @@ def test_instance_port_context_has_no_fabricated_work_identity() -> None:
             plugin_version="1.0.0",
         ),
         context_id=None,
-        run_id=None,
+        inference_id=None,
         port_name="settings.read",
         request={},
     )
     assert context.context_id is None
-    assert context.run_id is None
+    assert context.inference_id is None

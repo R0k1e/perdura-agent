@@ -1,9 +1,10 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::plugin::TauriPlugin;
@@ -24,6 +25,9 @@ const TRANSLOCATION_COMPONENT: &str = "AppTranslocation";
 const MAX_OUTPUT_LINES: usize = 400;
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const ATTACH_INSPECTION_TIMEOUT: Duration = Duration::from_secs(10);
+const SYSTEM_COMMAND_LIMIT: Duration = Duration::from_secs(60);
+const SYSTEM_COMMAND_STOP_GRACE: Duration = Duration::from_secs(2);
+const SYSTEM_COMMAND_POLL: Duration = Duration::from_millis(50);
 
 fn runtime_origin() -> String {
     format!("http://{DESKTOP_RUNTIME_HOST}:{DESKTOP_RUNTIME_PORT}")
@@ -344,13 +348,11 @@ fn open_platform_notification_settings() -> Result<NotificationSettingsOutcome, 
     if !native_notification_settings_available() {
         return Ok(NotificationSettingsOutcome::Unsupported);
     }
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg("x-apple.systempreferences:com.apple.preference.notifications")
-        .status()
-        .map_err(|error| error.to_string())?;
-    if !status.success() {
-        return Err("System Settings did not accept the notification settings request".into());
-    }
+    run_system_command(
+        Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.notifications"),
+        SYSTEM_COMMAND_LIMIT,
+    )?;
     Ok(NotificationSettingsOutcome::Opened)
 }
 
@@ -390,24 +392,81 @@ fn desktop_runtime_status(state: tauri::State<'_, DesktopRuntime>) -> RuntimeSta
         .clone()
 }
 
+fn wait_at_most(child: &mut Child, limit: Duration) -> Result<Option<ExitStatus>, String> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(SYSTEM_COMMAND_POLL);
+    }
+}
+
+/// Run one system command to its end. At the limit it is asked to stop and
+/// then killed, so it cannot hold its caller.
+fn run_system_command(command: &mut Command, limit: Duration) -> Result<(), String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    if let Some(status) = wait_at_most(&mut child, limit)? {
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(format!("{program} failed: {status}"))
+        };
+    }
+    // SAFETY: the child was not collected yet, so its id still names it.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    if wait_at_most(&mut child, SYSTEM_COMMAND_STOP_GRACE)?.is_none() {
+        child.kill().map_err(|error| error.to_string())?;
+        wait_at_most(&mut child, SYSTEM_COMMAND_STOP_GRACE)?;
+    }
+    Err(format!(
+        "{program} did not finish within {} s and was stopped",
+        limit.as_secs()
+    ))
+}
+
+/// Why the app may still not be opened. The page states it in the person's
+/// language; `detail` is the system's own text.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AllowOpeningFailure {
+    NotInApplications,
+    CommandFailed { detail: String },
+}
+
+fn clear_quarantine_of(app: &Path) -> Result<(), AllowOpeningFailure> {
+    if !app.exists() {
+        return Err(AllowOpeningFailure::NotInApplications);
+    }
+    run_system_command(
+        Command::new("/usr/bin/xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(app),
+        SYSTEM_COMMAND_LIMIT,
+    )
+    .map_err(|detail| AllowOpeningFailure::CommandFailed { detail })
+}
+
+/// Async so that the commands do not hold the window's thread.
 #[tauri::command]
-fn clear_download_quarantine() -> Result<(), String> {
-    let path = Path::new(APPLICATIONS_APP);
-    if !path.exists() {
-        return Err("Move Perdura into Applications first.".into());
-    }
-    let status = std::process::Command::new("/usr/bin/xattr")
-        .args(["-dr", "com.apple.quarantine"])
-        .arg(path)
-        .status()
-        .map_err(|error| error.to_string())?;
-    if !status.success() {
-        return Err("Clearing the download quarantine failed.".into());
-    }
-    let _ = std::process::Command::new("/usr/bin/open")
-        .arg(path)
-        .status();
-    std::process::exit(0);
+async fn clear_download_quarantine() -> Result<(), AllowOpeningFailure> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = Path::new(APPLICATIONS_APP);
+        clear_quarantine_of(path)?;
+        let _ = run_system_command(
+            Command::new("/usr/bin/open").arg(path),
+            SYSTEM_COMMAND_LIMIT,
+        );
+        std::process::exit(0);
+    })
+    .await
+    .map_err(|error| AllowOpeningFailure::CommandFailed {
+        detail: error.to_string(),
+    })?
 }
 
 fn start_runtime<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -788,6 +847,40 @@ mod tests {
         assert!(result
             .expect_err("stalled inspection must fail")
             .starts_with("running Host inspection did not complete:"));
+    }
+
+    #[test]
+    fn a_system_command_that_ignores_the_request_to_stop_is_killed() {
+        let error = super::run_system_command(
+            std::process::Command::new("/bin/sh").args(["-c", "trap '' TERM; exec sleep 600"]),
+            std::time::Duration::from_secs(1),
+        )
+        .expect_err("a command that never ends must fail");
+        assert_eq!(error, "/bin/sh did not finish within 1 s and was stopped");
+    }
+
+    #[test]
+    fn a_system_command_reports_its_own_failure() {
+        let mut fails = std::process::Command::new("/bin/sh");
+        fails.args(["-c", "exit 3"]);
+        let error = super::run_system_command(&mut fails, super::SYSTEM_COMMAND_LIMIT)
+            .expect_err("a failed command must fail");
+        assert!(error.starts_with("/bin/sh failed:"), "{error}");
+        assert!(super::run_system_command(
+            &mut std::process::Command::new("/usr/bin/true"),
+            super::SYSTEM_COMMAND_LIMIT
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn an_app_outside_applications_is_named_as_the_reason() {
+        let failure = super::clear_quarantine_of(Path::new("/nonexistent/Perdura.app"))
+            .expect_err("an app that is not there cannot be allowed");
+        assert_eq!(
+            serde_json::to_value(failure).expect("a failure serializes"),
+            serde_json::json!({ "kind": "not_in_applications" })
+        );
     }
 
     #[test]

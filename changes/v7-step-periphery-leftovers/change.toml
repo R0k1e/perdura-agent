@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-step-periphery-leftovers"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Remove the remaining Step periphery from the codebase."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "165e0c2984d9ab7ee9f3574a3c3881d73992d116" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The execution inbox frames, per-execution audiences and lane, Step presentation catalog, run naming state and Handle directory layers listed in plan section 12.1 are removed or merged unless a historical decoder still uses them."
+acceptance = ["Static checks pass, the old-store upgrade tests pass, and a list names each kept piece with its caller."]
+
+[change.contract.autonomy]
+allowed = ["Change product code, docs and tests needed for this outcome"]
+requires_confirmation = ["Changing a decision listed in decision-constraints"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Delete or merge each item with no live or historical owner."

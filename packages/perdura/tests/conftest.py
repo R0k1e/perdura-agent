@@ -10,6 +10,7 @@ need the same bundle.
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -22,10 +23,29 @@ from perdura.infra.process.process_broker import ProcessBroker
 from perdura.infra.runtime.execution.task_environment_cache import (
     SharedTaskEnvironmentCache,
 )
+from tzlocal import reload_localzone
 
 _tests_dir = Path(__file__).parent
 if str(_tests_dir) not in sys.path:
     sys.path.insert(0, str(_tests_dir))
+
+
+# The zone of the machine the recordings were made on; the Host reads it at start.
+_RECORDED_ZONE = "Asia/Singapore"
+
+
+@pytest.fixture
+def recorded_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """This process runs in the recorded zone, whatever the machine is set to."""
+
+    with monkeypatch.context() as scoped:
+        scoped.setenv("TZ", _RECORDED_ZONE)
+        time.tzset()
+        # The zone's name is read once per process and kept.
+        reload_localzone()
+        yield
+    time.tzset()
+    reload_localzone()
 
 
 @pytest.fixture(scope="session")

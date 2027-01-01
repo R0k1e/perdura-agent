@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict
 
-_CALL_PREFIX = "await server.call("
+_CALL_PREFIX = "server.call("
 _CALL_SUFFIX = ") -> MCPCallHandle"
 
 

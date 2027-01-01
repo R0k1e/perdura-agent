@@ -11,18 +11,22 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
     derive_resource_id,
+    resource_id_forms,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.resource.commands import (
     RegisterResource,
     register_resource_command_name,
 )
-from perdura.kernel.resource.errors import ResourceAccessDenied
+from perdura.kernel.resource.errors import (
+    ResourceAccessDenied,
+    ResourceNotRegistered,
+)
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
     ResourceScope,
-    ResourceState,
     ResourceStoreLocator,
 )
 from perdura.primitive.idempotency import IdempotencyKey
@@ -30,9 +34,11 @@ from perdura.primitive.identities import OccurredAt, ResourceId
 
 
 class ResourceCommandAccess(Protocol):
-    def snapshot(self) -> ResourceState: ...
+    """The Context or the Instance that owns the Resources."""
 
-    def writable(self) -> bool: ...
+    async def find(self, resource_id: ResourceId) -> ResourceRecord | None: ...
+
+    async def writable(self) -> bool: ...
 
     async def submit(self, command: Command) -> AppendReceipt: ...
 
@@ -77,7 +83,7 @@ def prepare_resource(
 
 
 class ResourceApplicationService:
-    """Put bytes, commit their metadata, then resolve only through reducer state."""
+    """Put bytes, commit their metadata, then resolve only what their owner holds."""
 
     def __init__(
         self,
@@ -86,12 +92,6 @@ class ResourceApplicationService:
         store: ResourceContentStore,
         access: ResourceCommandAccess,
     ) -> None:
-        current = access.snapshot()
-        if current.scope is not scope:
-            raise ValueError(
-                "ResourceApplicationService scope does not match its state access; "
-                f"service_scope={scope.value!r} state_scope={current.scope.value!r}"
-            )
         self._scope = scope
         self._store = store
         self._access = access
@@ -104,12 +104,12 @@ class ResourceApplicationService:
         media_type: MediaType,
         occurred_at: OccurredAt,
     ) -> ResourceId:
-        if not self._access.writable():
+        if not await self._access.writable():
             raise ResourceAccessDenied(
                 scope=self._scope.value,
                 reason="the owning scope is archived or otherwise read-only",
             )
-        record = self.prepare(
+        record = await self.prepare(
             idempotency_key=idempotency_key,
             data=data,
             media_type=media_type,
@@ -127,13 +127,15 @@ class ResourceApplicationService:
                 data=command_data,
             )
         )
-        if receipt.message_ids != (message_id,):
+        if len(receipt.message_ids) != 1 or (
+            stored_message_id(command_id, receipt.message_ids) is None
+        ):
             raise ValueError(
                 "ResourceApplicationService.register received an invalid Actor receipt; "
                 f"resource_id={record.resource_id!r} expected={(message_id,)!r} "
                 f"actual={receipt.message_ids!r}"
             )
-        committed = self._access.snapshot().require(record.resource_id)
+        committed = await self._registered(record.resource_id)
         if committed != record:
             raise ValueError(
                 "ResourceApplicationService.register committed metadata differs from "
@@ -142,7 +144,7 @@ class ResourceApplicationService:
         self._store.verify(committed)
         return record.resource_id
 
-    def prepare(
+    async def prepare(
         self,
         *,
         idempotency_key: IdempotencyKey,
@@ -150,27 +152,38 @@ class ResourceApplicationService:
         media_type: MediaType,
     ) -> ResourceRecord:
         """Write immutable bytes without creating an owner-visible reference."""
-        self._access.snapshot()
-        return prepare_resource(
+        prepared = prepare_resource(
             self._store,
             idempotency_key=idempotency_key,
             data=data,
             media_type=media_type,
         )
+        # A Resource registered before the short form keeps its stored identity
+        # when the same key is retried.
+        legacy_id = resource_id_forms(idempotency_key)[1]
+        if await self._access.find(legacy_id) is not None:
+            return prepared.model_copy(update={"resource_id": legacy_id})
+        return prepared
 
-    def read(self, resource_id: ResourceId) -> bytes:
-        record = self._access.snapshot().require(resource_id)
+    async def read(self, resource_id: ResourceId) -> bytes:
+        return self.content(await self._registered(resource_id))
+
+    def content(self, record: ResourceRecord) -> bytes:
+        """The verified bytes of a record that its owner just answered with."""
         return self._store.read(record)
 
-    def resolve_record(self, resource_id: ResourceId) -> ResourceRecord:
-        record = self._access.snapshot().require(resource_id)
+    async def resolve_record(self, resource_id: ResourceId) -> ResourceRecord:
+        record = await self._registered(resource_id)
         self._store.verify(record)
         return record
 
-    def materialize_path(self, resource_id: ResourceId) -> str:
+    async def materialize_path(self, resource_id: ResourceId) -> str:
+        return self.content_path(await self._registered(resource_id))
+
+    def content_path(self, record: ResourceRecord) -> str:
         """Return the confined immutable store path for provider materialization."""
 
-        record = self.resolve_record(resource_id)
+        self._store.verify(record)
         resolver = getattr(self._store, "resolve_content_path", None)
         if resolver is None:
             raise ResourceAccessDenied(
@@ -179,6 +192,16 @@ class ResourceApplicationService:
             )
         path = resolver(record.locator)
         return str(path)
+
+    async def _registered(self, resource_id: ResourceId) -> ResourceRecord:
+        record = await self._access.find(resource_id)
+        if record is None:
+            raise ResourceNotRegistered(
+                resource_id=resource_id,
+                scope=self._scope.value,
+                location="ResourceApplicationService",
+            )
+        return record
 
 
 __all__ = [

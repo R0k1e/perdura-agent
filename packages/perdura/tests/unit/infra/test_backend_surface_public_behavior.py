@@ -42,6 +42,7 @@ _UNREACHABLE_LOGIN = RemoteLoginState(
     ),
 )
 _STALE_SERVE_FAILURE = TailscaleFunnelState(
+    has_history=True,
     mapping=FunnelMapping.UNKNOWN,
     failure=RemoteAccessReason(
         kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
@@ -67,6 +68,9 @@ class _Listener:
             self.current = self._observed
         return self.current
 
+    def want_open(self) -> None:
+        return None
+
     async def enable(self) -> TailscaleFunnelState:
         self.current = TailscaleFunnelState(
             mapping=FunnelMapping.OPEN,
@@ -90,12 +94,15 @@ class _Login:
     async def refresh(self) -> RemoteLoginState:
         return self.current
 
-    async def start_login(self) -> RemoteLoginState:
+    async def start_login(self, *, open_on_ready: bool = False) -> RemoteLoginState:
         self.current = RemoteLoginState(
             phase=RemoteLoginPhase.WAITING,
             login_url="https://login.tailscale.com/example",
         )
         return self.current
+
+    async def withdraw_open_wish(self) -> None:
+        return None
 
 
 @dataclass
@@ -319,6 +326,26 @@ def test_a_recorded_serve_failure_never_outranks_an_unreachable_daemon() -> None
     assert view.reason.kind is RemoteAccessReasonKind.DAEMON_NOT_RUNNING
     assert view.reason.detail == _DAEMON_EVIDENCE
     assert view.guide == ("perdura remote-access setup",)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_known_stop_outranks_a_stale_closing(installed: bool) -> None:
+    view = _view(
+        listener=TailscaleFunnelState(
+            mapping=FunnelMapping.OPEN,
+            failure=RemoteAccessReason(
+                kind=RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED
+            ),
+        ),
+        login=_UNREACHABLE_LOGIN,
+        client_installed=installed,
+    )
+    assert view.phase is DashboardRemoteAccessPhase.UNAVAILABLE
+    assert view.reason.kind is (
+        RemoteAccessReasonKind.DAEMON_NOT_RUNNING
+        if installed
+        else RemoteAccessReasonKind.CLIENT_NOT_INSTALLED
+    )
 
 
 @pytest.mark.parametrize(

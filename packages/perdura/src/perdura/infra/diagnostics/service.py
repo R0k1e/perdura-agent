@@ -12,40 +12,39 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
-from typing import Protocol
 
 from anyio import to_thread
 from omegaconf import DictConfig, OmegaConf
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.provider import (
     ProviderAuthReadiness,
     ProviderCredentialMode,
     ProviderErrorCode,
-)
-from perdura.abi.plugin.ui import (
-    PluginUiRegistration,
 )
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundaryError,
     boundary_result,
 )
-from perdura.app.config.provider_app_registry import ProviderAppConfigRegistry
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.health import (
     DiagnosticCode,
     HealthItem,
     HealthReport,
     dashboard_health_report,
 )
-from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import (
     PluginLoadPhase,
     PluginLoadStatus,
     PluginStatus,
 )
 from perdura.app.runtime_availability import InstanceRootUnavailableError
+from perdura.app.secret_reads import with_secrets
 from perdura.contracts.config.models import (
     ModelEntryPatch,
     ModelEntryView,
@@ -79,18 +78,10 @@ from perdura.infra.setup.runtime_checks import (
     sandbox_check,
 )
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.health import HealthProfile, HealthStatus
 from perdura.primitive.identities import PluginName
 from returns.result import Result
-
-
-class HealthPluginRegistryPort(Protocol):
-    def list_plugin_packages(self) -> tuple[PluginPackageRegistration, ...]: ...
-
-    def has_owner(self, owner: str) -> bool: ...
-
-    def list_plugin_ui_contributions(self) -> tuple[PluginUiRegistration, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -100,7 +91,7 @@ class ResolvedModelHealthConfig:
     provider: str
     model_name: str
     api_base: str | None
-    api_key: str | None
+    has_api_key: bool
     api_key_ref: str | None
     auth_mode: ProviderCredentialMode
     requires_api_key: bool
@@ -151,14 +142,6 @@ if _unmapped_provider_error_codes:
     )
 
 
-def _empty_provider_registry() -> ProviderAppConfigRegistry:
-    """A closed, empty registry: diagnostics validate shape, not provider payloads."""
-
-    registry = ProviderAppConfigRegistry()
-    registry.close()
-    return registry
-
-
 class HealthService:
     """Compute health reports without leaking unrelated runtime internals."""
 
@@ -168,21 +151,21 @@ class HealthService:
         storage: ConfigStore | None = None,
         setup_service: SetupService,
         dashboard_assets_dir: Path,
-        plugin_registry: HealthPluginRegistryPort | None = None,
-        runtime_state: Callable[[], InstanceState] | None = None,
+        unavailable_contexts: Callable[[], tuple[ContextRuntimeUnavailableError, ...]],
+        plugin_registry: PluginRegistry | None = None,
+        runtime_state: Callable[[], InstanceRows] | None = None,
         runtime_fault: Callable[[], BaseException | None] | None = None,
         process_boundary: ResolvedProcessBoundary | None = None,
-        provider_app_configs: ProviderAppConfigRegistry | None = None,
     ) -> None:
         self._storage = storage or ConfigStore()
         self._setup_service = setup_service
         self._dashboard_assets_dir = dashboard_assets_dir
+        self._unavailable_contexts = unavailable_contexts
         self._plugin_registry = plugin_registry
         self._runtime_state = runtime_state
         self._runtime_fault = runtime_fault
         self._process_boundary = process_boundary
         self._created_at = time.time()
-        self._provider_app_configs = provider_app_configs or _empty_provider_registry()
         # Stamped before this Host served, so it holds for the Host's lifetime.
         self._restart = host_restart_of(
             self._storage.paths.instance_dir, capture_process_identity(os.getpid())
@@ -218,30 +201,32 @@ class HealthService:
             and report.finished_at is not None
             and report.finished_at >= self._created_at
         ):
-            return self._stating_restart(report)
+            return self._stating_this_host(report)
         items = (
             *(item for item in report.items if item.id != "runtime.sandbox"),
             _runtime_check_item(sandbox_check(boundary)),
         )
-        return self._stating_restart(
+        return self._stating_this_host(
             report.model_copy(
                 update={"items": items, "status": _aggregate_status(list(items))}
             )
         )
 
-    def _stating_restart(self, report: HealthReport) -> HealthReport:
-        """Add, to this Host's answer only, why it was started again.
+    def _stating_this_host(self, report: HealthReport) -> HealthReport:
+        """Add, to this Host's answer only, its last restart and what cannot open.
 
-        A report is persisted without it, so a later Host never reads it back.
+        A report is persisted without them, so a later Host never reads them back.
+        They leave its status: the phone app opens only on `ok`, and one Context
+        that cannot open must not close it to the others.
         """
 
         restart = self._restart
-        if restart is None:
-            return report
-        items = (*report.items, _restart_item(restart))
-        return report.model_copy(
-            update={"items": items, "status": _aggregate_status(list(items))}
+        unavailable = self._unavailable_contexts()
+        stated = (
+            *(() if restart is None else (_restart_item(restart),)),
+            *(() if not unavailable else (_unavailable_contexts_item(unavailable),)),
         )
+        return report.model_copy(update={"items": (*report.items, *stated)})
 
     async def check(self, profile: HealthProfile) -> HealthReport:
         runtime_fault = self._runtime_fault
@@ -263,7 +248,7 @@ class HealthService:
         ):
             return self.latest()
         self._write_report(report)
-        return self._stating_restart(report)
+        return self._stating_this_host(report)
 
     async def dashboard_latest(
         self,
@@ -410,7 +395,7 @@ class HealthService:
                 guide="Restore the local subscription login or save the required auth artifact.",
                 details={"protocol": model.provider, "model": model.model_name},
             )
-        if model.requires_api_key and model.api_key is None:
+        if model.requires_api_key and not model.has_api_key:
             return HealthItem(
                 id="model.connectivity",
                 title="Model connectivity",
@@ -428,11 +413,16 @@ class HealthService:
                 message="Model configuration is present but has not been tested.",
                 guide="Run the model health check.",
             )
+        api_key = (
+            await with_secrets(
+                partial(self._setup_service.resolve_secret_value, model.api_key_ref)
+            )
+            if model.requires_api_key
+            else None
+        )
         result = await self._setup_service.test_provider(
             ProviderTestRequest(
-                model_entry=model.model_entry.model_copy(
-                    update={"api_key": model.api_key}
-                ),
+                model_entry=model.model_entry.model_copy(update={"api_key": api_key}),
                 auth_mode=model.auth_mode,
             )
         )
@@ -636,7 +626,6 @@ class HealthService:
             read_merged_final_bootstrap_config(
                 default_base_config_path(),
                 path,
-                providers=self._provider_app_configs,
             )
         except Exception as exc:
             return HealthItem(
@@ -646,9 +635,9 @@ class HealthService:
                 code=DiagnosticCode.CONFIG_INVALID,
                 message=f"Local user config file is invalid: {exc}",
                 guide=(
-                    f"Fix {path}. It accepts only strategy_kind, runtime, otel, "
-                    "public_base_url, and provider_app_config; models, secrets, "
-                    "and backend connections are runtime state, not file config."
+                    f"Fix {path}. It accepts only runtime, otel and "
+                    "public_base_url; models, secrets, and backend connections "
+                    "are runtime state, not file config."
                 ),
                 details={"path": str(path), "exception_type": type(exc).__name__},
             )
@@ -712,7 +701,7 @@ class HealthService:
                 message="No model is configured.",
                 guide="Choose a default model in Settings.",
             )
-        if model.requires_api_key and model.api_key is None:
+        if model.requires_api_key and not model.has_api_key:
             return HealthItem(
                 id="model.config",
                 title="Model configuration",
@@ -791,9 +780,6 @@ class HealthService:
             self._setup_service.plugin_registry,
         )
         api_key_ref = model_entry.api_key_ref.strip() or None
-        api_key = None
-        if requires_api_key:
-            api_key = self._resolve_secret_value(api_key_ref)
         auth_file = self._string_arg(model_entry.args.get("auth_file"))
         auth_state, auth_state_message = self._resolve_model_auth_state(
             provider=provider,
@@ -808,7 +794,8 @@ class HealthService:
             provider=provider,
             model_name=model_entry.model_name,
             api_base=model_entry.api_base.strip() or None,
-            api_key=api_key,
+            has_api_key=api_key_ref is not None
+            and self._setup_service.secret_configured(api_key_ref),
             api_key_ref=api_key_ref,
             auth_mode=auth_mode,
             requires_api_key=requires_api_key,
@@ -834,9 +821,6 @@ class HealthService:
             ProviderCredentialMode(capability.credential_mode.value),
             requires_api_key,
         )
-
-    def _resolve_secret_value(self, secret_name: str | None) -> str | None:
-        return self._setup_service.resolve_secret_value(secret_name)
 
     def _resolve_model_auth_state(
         self,
@@ -895,6 +879,41 @@ def _restart_item(restart: HostRestart) -> HealthItem:
         status=HealthStatus.OK,
         message=host_restart_text(restart),
         details=restart.model_dump(mode="json", exclude={"restarted_process"}),
+    )
+
+
+def _unavailable_contexts_item(
+    unavailable: tuple[ContextRuntimeUnavailableError, ...],
+) -> HealthItem:
+    failures = {item.failure for item in unavailable if item.failure is not None}
+    reasons = sorted(
+        {str(item.failure or item.cause or "unavailable") for item in unavailable}
+    )
+    if failures & {
+        ContextOwnerFailure.OPEN_FILES_EXHAUSTED,
+        ContextOwnerFailure.MEMORY_EXHAUSTED,
+        ContextOwnerFailure.DISK_FULL,
+    }:
+        guide = "Free the resource; Perdura opens them again by itself."
+    elif ContextOwnerFailure.STORE_NOT_OPENED in failures:
+        guide = "Perdura tries them again; the Host log has the full error."
+    else:
+        guide = "Open one to read its cause; the Host log has the full error."
+    return HealthItem(
+        id="runtime.contexts",
+        title="Workspaces and Agents",
+        status=HealthStatus.WARNING,
+        code=DiagnosticCode.RUNTIME_UNHEALTHY,
+        message=(
+            f"{len(unavailable)} cannot open: "
+            + ", ".join(reason.replace("_", " ") for reason in reasons)
+            + "."
+        ),
+        guide=guide,
+        details={
+            "context_ids": sorted(str(item.context_id) for item in unavailable),
+            "reasons": list(reasons),
+        },
     )
 
 
@@ -1005,4 +1024,4 @@ def _aggregate_status(items: list[HealthItem] | tuple[HealthItem, ...]) -> Healt
     return HealthStatus.OK
 
 
-__all__ = ["HealthPluginRegistryPort", "HealthService"]
+__all__ = ["HealthService"]

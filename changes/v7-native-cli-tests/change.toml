@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-cli-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 native Runtime CLI test migration and the approved workspace lifecycle in plan section 6.9."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized implementing the v7 native Runtime refactor and delivering the temporary branch."
+
+[change.contract]
+version = 1
+approved_base = "7aedc88b087c43d7c73f05b0f9ff3c7176605fa0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "CLI integration tests exercise native CodeRuns and retain observable CLI, execution, restart and session evidence."
+acceptance = ["Native subprocesses receive the selected runtime explicitly, and scripted terminal expressions use the shared helper.", "The run workspace retains its recorded result and remains open until explicitly archived, as specified by v7 section 6.9.", "CLI cache reuse, restart recovery, session protocol and prepared-folder observations remain covered."]
+
+[change.contract.autonomy]
+allowed = ["Migrate the four assigned CLI integration tests and adapt their fixtures to native execution."]
+requires_confirmation = ["Change product behavior or decisions in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Migrate CLI scripted execution and workspace lifecycle observations, then run focused validation."

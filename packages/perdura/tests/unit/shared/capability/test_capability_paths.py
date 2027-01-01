@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.plugin_acquisition_context import context
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.permission import FilesystemObjectExtent
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 
 
 async def test_a_prepared_workspace_file_reads_its_held_source(tmp_path: Path):

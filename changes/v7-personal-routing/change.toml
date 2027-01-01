@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "v7-personal-routing"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member is phase P3: Personal and routing."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "1eb8891cdd544b9f212d904a9d759e547d1bfcab" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Delegation is a cross-Agent WorkItem: delegate creates the receiver's WorkItem in the receiving transaction, the owner settles it, and the result flows back to an awaiting coroutine or wakes the delegator once, exactly once across a Host restart."
+acceptance = ["Two delegations that finish in reverse order each reach their original request once, including after a Host restart.", "AgentHandle.result is replaced by delegate; automatic reference attachment and the reference-count forwarding rule are deleted."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Routing has two deterministic layers: between Agents by explicit target, then reply chain, then Personal; inside an Agent one recorded consumer claims each input in the order awaiting coroutine, subscription, wake table."
+acceptance = ["A follow-up under a delegated request reaches its Workspace with zero Personal inferences.", "Twenty mails routed by a message-source subscription cause zero Personal inferences and one exception raises NeedsDecision to Personal."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Personal knows without being woken: a Workspace directory and a routed-since-last-inference record appear in its current-state segment, and Personal subscribes only to its own messages."
+acceptance = ["The Workspace directory renders from Workspace snapshots in the current-state segment.", "Each direct or routed delivery records its source, target and basis on the receipt fact."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A Context has instructions and no goal; WorkItem is the only settlement unit across the Agent surface, the Public API and the Dashboard."
+acceptance = ["Goal fields, contexts.result, contexts.completion and the goal views and generated schema are deleted.", "The Public API creates a Context, delegates a task returning a WorkItem id and reads the WorkItem result; an idle Agent with open owned WorkItems is reminded once."]
+
+[change.contract.autonomy]
+allowed = ["Delete the replaced routing, reference attachment, goal and result paths, their tests and their documentation within the plan's section 6 and the matching rows of sections 12 and 12.1"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-004"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002", "REQ-003"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

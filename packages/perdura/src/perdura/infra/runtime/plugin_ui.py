@@ -44,9 +44,10 @@ from perdura.infra.persistence.fs.path_guard import (
 )
 from perdura.infra.resource.dashboard_assets import DASHBOARD_ASSETS_DIR
 from perdura.infra.resource.plugin_ui_assets import plugin_ui_asset
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import BuiltContext
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     PluginName,
     PluginVersion,
     RequestId,
@@ -60,11 +61,11 @@ _AUTHORIZE = Callable[[ContextId, PluginName, PermissionLevel], Awaitable[None]]
 
 
 class ContextPluginConfiguration(Protocol):
-    def runtime_for(self, configuration: ResolvedContext) -> ContextRuntimeView: ...
+    def runtime_for(self, configuration: BuiltContext) -> ContextRuntimeView: ...
 
     async def plugin_configuration(
         self, context_id: ContextId, run_id: RunId | None
-    ) -> ResolvedContext: ...
+    ) -> BuiltContext: ...
 
 
 class DashboardPluginUi:
@@ -88,7 +89,7 @@ class DashboardPluginUi:
         self._assets = dashboard_assets
 
     def _applications(
-        self, context_id: ContextId, configuration: ResolvedContext
+        self, context_id: ContextId, configuration: BuiltContext
     ) -> tuple[ContextApplication, ...]:
         return effective_context_applications(
             self._query.runtime_for(configuration).registry,
@@ -126,6 +127,7 @@ class DashboardPluginUi:
                 for item in self._applications(context_id, configuration)
                 if item.binding.name == name and item.binding.version == version
             )
+            view = self._query.runtime_for(configuration)
             current = await self._query.plugin_configuration(context_id, None)
             if not any(
                 item.binding == app.binding
@@ -135,7 +137,7 @@ class DashboardPluginUi:
                 raise PluginUiUnavailable("Plugin UI binding has changed")
         except (ContextAccessDenied, LookupError, StopIteration, ValueError) as error:
             raise PluginUiUnavailable("The exact Plugin UI is unavailable") from error
-        return app, self._query.runtime_for(configuration)
+        return app, view
 
     @staticmethod
     def _identity(app: ContextApplication) -> PluginUiTarget:
@@ -160,7 +162,7 @@ class DashboardPluginUi:
         self,
         *,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         name: PluginName,
         version: PluginVersion,
         target: PluginUiTarget,
@@ -195,7 +197,9 @@ class DashboardPluginUi:
                     runtime.registry,
                     instance_key=app.key,
                     context_id=context_id,
-                    run_id=run_id,
+                    inference_id=None
+                    if run_id is None
+                    else InferenceAddress(str(run_id)),
                     port_name=port,
                     request=_PAYLOAD.validate_json(body),
                     data_dir=self._app_data_dir(context_id, app.key.name),
@@ -212,7 +216,7 @@ class DashboardPluginUi:
                 {
                     "id": f"context:{context_id}:plugin:{name}",
                     "context_id": context_id,
-                    "run_id": run_id,
+                    "inference_id": run_id,
                     "plugin_name": name,
                     "content_revision": int(str(target.digest)[:12], 16),
                     "src": f"/_app/assets/{quote(view.path, safe='/')}",
@@ -295,7 +299,7 @@ class DashboardPluginUi:
             binding=PluginPortBinding.create(
                 instance_key=app.key,
                 context_id=context_id,
-                run_id=None,
+                inference_id=None,
                 activation_message_id=target.activation,
             ),
             digest=target.digest,
