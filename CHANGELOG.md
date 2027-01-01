@@ -2,14 +2,75 @@
 
 ## [Unreleased]
 
-- Stored permission rules of level `none` on services, secret bindings, MCP
-  servers, channels, webhook endpoints, browser workspaces, the Plugin catalog
-  and Python environments now forbid their use, also rules stored by an earlier
-  version. A messaging account that a rule forbids disconnects, and connects
-  again once the rule is gone. Rules of level `none` from 0.1.4 that never
-  decided anything are dropped: those on files, network addresses, Plugins and
-  commands, which the sandbox mode and always-allow decide, and those on
-  workspaces and an Agent's running work.
+- You can ask the Agent another question in the same workspace while
+  it waits for your answer. To answer the original question in the
+  Dashboard, choose Reply on that message. The waiting code picks up
+  where it left off. A restart interrupts that code. If you need the
+  reply handled after a restart, ask the Agent to subscribe to it.
+- A subscription could call a tool when a timer fired, a file changed
+  or a webhook arrived. It can now run an async Python function and
+  can also listen for incoming messages. The Agent can use a rule to
+  handle routine messages without calling the model. When the rule
+  needs a decision, the model receives the message and the reason.
+- If Perdura stops while code is running, the Agent now sees the last
+  recorded line and the operation each interrupted coroutine was waiting
+  for. It can check which operations finished and which have an unknown
+  outcome before deciding what to do next. As in 0.1.5, Perdura leaves
+  interrupted code for the Agent to review.
+- If a saved workspace is waiting for its model credentials at startup,
+  you can use other workspaces while you supply them.
+- The Dashboard now lets you inspect each model request within an
+  inference. When the context fills up, the Agent continues the same
+  work in a new inference after maintenance.
+- A chat connection that ends without an error now reconnects in
+  the background. A mailbox waiting for credentials at startup no
+  longer holds up other accounts.
+- A long email header could hide the sender or break a reply chain.
+  Perdura now reads the fields it needs to identify the sender and
+  thread even when the complete header exceeds 1 MiB.
+- If an MCP server does not answer the request to delete its session,
+  Perdura now gives up waiting for that reply and releases local
+  resources.
+- On a narrow screen, the scroll controls could cover part of an
+  approval card. They now sit below the conversation.
+- The model temperature you set now applies to ordinary requests.
+  Usage includes model calls made during retries and shows when a
+  provider reported no token counts.
+- If a Plugin check fails or times out before a tool runs, Perdura
+  now refuses the call. A check that fails after the tool ran leaves
+  its result in place.
+- If a Host ignores a stop request, the supervisor now ends it
+  after the 75-second shutdown budget and reports the forced exit.
+- When a workspace has secret bindings and its secret store is
+  missing, Perdura now refuses to export diagnostics. Check old
+  errors before sharing a bundle if you have rotated or deleted a
+  secret. Older text can still contain the previous value.
+
+### Before upgrading from 0.1.5
+
+- The first start backs up the stores before converting them. Leave room
+  for the backup. Check `perdura status` for any gaps in it. For a
+  tracked source installation, `perdura update --rollback` restores the
+  previous version and its backed-up stores after a version switch.
+- The upgrade cancels subscriptions that used the old `code` action,
+  including any pending timer for that action. Perdura tells the Agent
+  what the subscription ran the next time it works in that workspace.
+  If you still need that automation, ask the Agent to set it up again.
+  Subscriptions that sent a message or ran a command are converted
+  automatically.
+- A stored permission rule of level `none` now blocks access to services,
+  secret bindings, MCP servers, channels, webhook endpoints, browser
+  workspaces, the Plugin catalog and Python environments. Check these
+  rules if an account disconnects after the upgrade. Removing the rule
+  lets the account reconnect. Old `none` rules from 0.1.4 on files,
+  network addresses, Plugins, commands, workspaces and running work
+  are dropped.
+
+### For scripts that call the CLI
+
+- `perdura run` no longer accepts `--goal` or `--args`. Pass the
+  instructions for a new Agent as the task argument. With `--in`,
+  that argument sends a message to an existing Agent.
 
 ## [0.1.5] - 2026-12-28
 
