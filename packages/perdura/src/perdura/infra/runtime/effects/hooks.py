@@ -13,6 +13,7 @@ from perdura.abi.execution.syscall import (
     RecordedSyscallSuccess,
     SandboxSyscallReply,
     SandboxSyscallRequest,
+    SyscallErrorCode,
 )
 from perdura.abi.execution.syscall_budget import HOOK_TIMEOUT_SECONDS
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
@@ -65,11 +66,21 @@ class ToolCallHooks:
                 result = await entry.hook.run(hook_input)
         except Exception as error:
             self._note_error(entry, hook_input, "exception", type(error).__name__)
-            return HookResult()
-        if scope.cancelled_caught:
+            failure = "failed"
+        else:
+            if not scope.cancel_called:
+                return result
             self._note_error(entry, hook_input, "timeout", None)
+            failure = "timed out"
+        if hook_input.phase is HookPhase.TOOL_POST_USE:
             return HookResult()
-        return result
+        return HookResult(
+            refusal=HookRefusal(
+                code=SyscallErrorCode("pre_use_hook_failed"),
+                summary=f"A plugin check {failure} before the tool could run.",
+                details={"plugin": entry.plugin, "hook": entry.hook.name},
+            )
+        )
 
     async def before(self) -> HookRefusal | None:
         """Run the pre-use hooks; the first refusal ends the call unstarted."""

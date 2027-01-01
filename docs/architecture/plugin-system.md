@@ -509,8 +509,10 @@ starts when the hook is invoked. Scope exit finishes cancellation before the
 next hook or tool continues. A timeout or exception emits `plugin.hook_error`
 in the existing Host log diagnostic path, naming plugin, hook, phase, failure
 classification and Context/CodeRun/Operation identities; hook inputs and raw
-exception text are excluded. The remaining hooks and the ordinary tool call
-or reply proceed. Caller cancellation still propagates. Only an explicit
+exception text are excluded. A failed pre-use hook records a policy refusal
+with code `pre_use_hook_failed`. The tool and remaining hooks do not run.
+A failed post-use hook leaves the recorded outcome in place and the remaining
+post-use hooks run. Caller cancellation still propagates. Only an explicit
 post-use refusal is a contract violation. Calls without selected hooks create
 no hook cancellation scope or diagnostic record.
 

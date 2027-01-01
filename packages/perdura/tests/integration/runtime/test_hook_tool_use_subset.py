@@ -256,7 +256,7 @@ def _hook_diagnostics() -> Iterator[list[LogMessage]]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", tuple(HookPhase))
 @pytest.mark.parametrize("never_returns", (False, True), ids=("raises", "times-out"))
-async def test_failing_hook_preserves_the_tool_outcome(
+async def test_failing_hook_refuses_before_use_and_preserves_the_result_after_use(
     tmp_path: Path, phase: HookPhase, never_returns: bool
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -294,14 +294,32 @@ async def test_failing_hook_preserves_the_tool_outcome(
                     text="alpha",
                 )
             )
-        assert isinstance(reply.outcome, RecordedSyscallSuccess)
-        assert (workspace / "target.txt").read_text() == "alpha"
-        assert (
-            await access.held.call(reply.operation_id)
-        ).outcome is OperationOutcome.SUCCEEDED
-        assert executor.executed == [reply.operation_id]
-        assert continuation_states == [True]
-        assert len(later_hook.entries) == 1
+        operation = await access.held.call(reply.operation_id)
+        if phase is HookPhase.TOOL_PRE_USE:
+            assert isinstance(reply.outcome, RecordedSyscallFailure)
+            assert reply.outcome.error.category is SyscallErrorCategory.POLICY
+            assert reply.outcome.error.code == "pre_use_hook_failed"
+            assert operation.outcome is OperationOutcome.FAILED
+            assert not (workspace / "target.txt").exists()
+            assert executor.executed == []
+            assert later_hook.entries == []
+            assert "private hook failure" not in await _committed_json(log)
+            assert await _committed_message_names(log) == (
+                "syscall.requested",
+                "syscall.failed",
+            )
+        else:
+            assert isinstance(reply.outcome, RecordedSyscallSuccess)
+            assert (workspace / "target.txt").read_text() == "alpha"
+            assert operation.outcome is OperationOutcome.SUCCEEDED
+            assert executor.executed == [reply.operation_id]
+            assert continuation_states == [True]
+            assert len(later_hook.entries) == 1
+            assert await _committed_message_names(log) == (
+                "syscall.requested",
+                "syscall.execution_started",
+                "syscall.succeeded",
+            )
         assert len(diagnostics) == 1
         diagnostic = diagnostics[0].record
         assert diagnostic["level"].name == "ERROR"
@@ -320,11 +338,7 @@ async def test_failing_hook_preserves_the_tool_outcome(
         assert {
             key: diagnostic["extra"][key] for key in expected_hook_fields
         } == expected_hook_fields
-        assert await _committed_message_names(log) == (
-            "syscall.requested",
-            "syscall.execution_started",
-            "syscall.succeeded",
-        )
+        assert "private hook failure" not in diagnostic["message"]
     finally:
         await log.close()
 
