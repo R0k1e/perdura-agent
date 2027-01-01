@@ -390,6 +390,9 @@ async def test_a_stalled_host_is_reaped_after_a_stop(
                 if stop == "signal":
                     os.kill(supervisor.pid, signal.SIGTERM)
                 else:
+                    # Close the writer after the supervisor has entered its
+                    # wait with unread data still in the pipe.
+                    await anyio.sleep(0.1)
                     await supervisor.stdin.aclose()
                 assert await supervisor.wait() == 128 + signal.SIGKILL
                 assert supervisor.stdout is not None

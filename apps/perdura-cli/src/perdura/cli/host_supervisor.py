@@ -40,6 +40,9 @@ from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 # Bytes on a lifeline are not a request; only its end of file is.
 _LIFELINE_READ_BYTES = 4096
+# On macOS a pipe with unread bytes may report POLLHUP only on the next
+# poll. Keep the child's input intact and recheck only a handed-on lifeline.
+_LIFELINE_RECHECK_MS = 250
 
 
 class HostLaunch(StrEnum):
@@ -135,8 +138,10 @@ class _StopRequest:
         """Watch for stop requests without reading the child's standard input."""
         events = select.poll()
         events.register(self._wake_read, select.POLLIN)
+        timeout = None
         if self._lifeline is not None:
             events.register(self._lifeline, select.POLLHUP)
+            timeout = _LIFELINE_RECHECK_MS
         # Install before polling the child so an early exit cannot be missed.
         previous = signal.signal(signal.SIGCHLD, self._wake)
         try:
@@ -144,7 +149,7 @@ class _StopRequest:
                 status = child.poll()
                 if status is not None:
                     return status
-                for fd, flags in events.poll():
+                for fd, flags in events.poll(timeout):
                     if fd == self._wake_read:
                         os.read(fd, _LIFELINE_READ_BYTES)
                     elif flags & select.POLLHUP:
