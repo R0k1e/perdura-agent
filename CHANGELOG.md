@@ -26,13 +26,21 @@
   the background. A mailbox waiting for credentials at startup no
   longer holds up other accounts.
 - A long email header could hide the sender or break a reply chain.
-  Perdura now reads the fields it needs to identify the sender and
-  thread even when the complete header exceeds 1 MiB.
+  When the first 1 MiB cuts off the header, Perdura asks the mail
+  server for the sender and threading fields separately. This second
+  read also has a 1 MiB limit and can still fail.
 - If an MCP server does not answer the request to delete its session,
   Perdura now gives up waiting for that reply and releases local
   resources.
 - On a narrow screen, the scroll controls could cover part of an
   approval card. They now sit below the conversation.
+- An open approval card can still carry out the requested action
+  after the Agent's code has ended. The card shows when the code
+  is no longer waiting. Check the action before approving it.
+- After three consecutive failures a subscription pauses. Check the
+  reason and ask the Agent to resume it once the problem is fixed.
+- A failed model request is visible in the Dashboard. If a task ends
+  in failure, the original chat may receive no reply.
 - The model temperature you set now applies to ordinary requests.
   Usage includes model calls made during retries and shows when a
   provider reported no token counts.
@@ -61,16 +69,32 @@
 - A stored permission rule of level `none` now blocks access to services,
   secret bindings, MCP servers, channels, webhook endpoints, browser
   workspaces, the Plugin catalog and Python environments. Check these
-  rules if an account disconnects after the upgrade. Removing the rule
-  lets the account reconnect. Old `none` rules from 0.1.4 on files,
-  network addresses, Plugins, commands, workspaces and running work
-  are dropped.
+  rules if an account disconnects after the upgrade. Workspace settings
+  show the rule and its source. To lift a block, change the permissions
+  at that source. Removing the rule lets the account reconnect.
+  Old `none` rules from 0.1.4 and 0.1.5 on files, network addresses,
+  Plugins, commands, workspaces and running work are dropped.
+- Creating or editing `AGENTS.md` in a workspace now wakes its Agent
+  even while the workspace is idle. This includes edits by the Agent.
+- The `--code-context-keep-steps` setting for keeping recent code in
+  full has been removed. Check scripts that set it before upgrading.
 
 ### For scripts that call the CLI
 
 - `perdura run` no longer accepts `--goal` or `--args`. Pass the
-  instructions for a new Agent as the task argument. With `--in`,
-  that argument sends a message to an existing Agent.
+  instructions for a new Agent as the task argument. With `--in personal`,
+  that argument sends a message to Personal.
+- A completed `perdura run` now reports `outcome` and `answer` in
+  its JSON output. With `--non-interactive`, an open approval ends
+  the run with `awaiting_answer` and exit status 3.
+- For `session.start`, put instructions in `task` and remove `goal`
+  and `args` from `spec`. To use Personal, attach to the existing
+  Agent instead of creating another one. Read `result.stop` instead
+  of `result.status` in `session.finished`.
+- Trajectory archives now use format 3. Readers of format 1 should
+  look for `canonical/inferences.jsonl`, `canonical/code_runs.jsonl`
+  and `canonical/work_items.jsonl`. The former `steps.jsonl`,
+  `completions.jsonl` and `result.json` files are gone.
 
 ## [0.1.5] - 2026-12-28
 
