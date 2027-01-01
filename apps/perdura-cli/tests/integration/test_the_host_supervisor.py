@@ -99,6 +99,35 @@ print(json.dumps({"end": supervised.end.value, "restarts": supervised.restarts})
 sys.exit(supervised.exit_status)
 """
 
+_STALLED_HOST = """
+import os
+import signal
+import sys
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if sys.argv[2] == "ready":
+    os.write(int(sys.argv[4]), b"ready")
+Path(sys.argv[1]).write_text(str(os.getpid()), encoding="utf-8")
+signal.pause()
+"""
+
+_STALL_SUPERVISOR = """
+import json
+import sys
+
+from perdura.cli import host_supervisor
+
+host_supervisor.HOST_STOP_DEADLINE_SECONDS = 0.5
+child = json.loads(sys.argv[1])
+result = host_supervisor.supervise_host(
+    lambda launch, ready: [*child, launch.value, str(ready)],
+    hand_on_stdin=True,
+)
+print(json.dumps({"end": result.end.value, "restarts": result.restarts}))
+sys.exit(result.exit_status)
+"""
+
 # Fails before it is ready, as a Host whose port is held does.
 _UNSTARTABLE_HOST = """
 import sys
@@ -330,6 +359,50 @@ async def test_sigterm_stops_the_host_and_does_not_start_another(
     assert supervisor.returncode == 0
     assert ended == {"end": SupervisionEnd.STOPPED.value, "restarts": 0}
     assert _launches(launches) == [HostLaunch.INITIAL.value]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="A supervisor and its stand-in child use a test-owned PID file and a private pipe.",
+)
+@pytest.mark.anyio
+@pytest.mark.parametrize("readiness", ["starting", "ready"])
+@pytest.mark.parametrize("stop", ["signal", "eof"])
+async def test_a_stalled_host_is_reaped_after_a_stop(
+    tmp_path: Path, readiness: str, stop: str
+) -> None:
+    pid_file = tmp_path / "child"
+    child = [sys.executable, "-c", _STALLED_HOST, str(pid_file), readiness]
+    async with await anyio.open_process(
+        [sys.executable, "-c", _STALL_SUPERVISOR, json.dumps(child)],
+        env=host_subprocess_environment(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as supervisor:
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not pid_file.exists() or not pid_file.read_text(encoding="utf-8"):
+                    await anyio.sleep(0.05)
+                pid = int(pid_file.read_text(encoding="utf-8"))
+                assert supervisor.stdin is not None
+                await supervisor.stdin.send(b"still connected")
+                if stop == "signal":
+                    os.kill(supervisor.pid, signal.SIGTERM)
+                else:
+                    await supervisor.stdin.aclose()
+                assert await supervisor.wait() == 128 + signal.SIGKILL
+                assert supervisor.stdout is not None
+                assert json.loads(await supervisor.stdout.receive()) == {
+                    "end": SupervisionEnd.STOPPED.value,
+                    "restarts": 0,
+                }
+                with pytest.raises(ProcessLookupError):
+                    os.kill(pid, 0)
+        finally:
+            if supervisor.returncode is None:
+                supervisor.kill()
+                await supervisor.wait()
 
 
 @local_launch_effect(

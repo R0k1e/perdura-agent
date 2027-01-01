@@ -47,7 +47,11 @@ lifeline: a supervisor given `--stop-on-stdin-eof` hands its own on,
 otherwise it holds a pipe's write end, so the Host stops however its
 supervisor ends. The end of a lifeline handed on is also a stop asked of the
 supervisor: it starts no other Host, whatever the child reported, also during
-a wait before a restart. Only the child writes the Host log; it holds the Instance
+a wait before a restart. On the first stop request the supervisor gives the
+child the full Host shutdown budget, even before readiness. If the child is
+still running at the deadline, the supervisor reports this, kills only that
+child and waits for its exit. A slow start alone does not start the stop clock.
+Only the child writes the Host log; it holds the Instance
 lock, so the lock holder's pid is the Host's. Only the first start opens a
 browser.
 

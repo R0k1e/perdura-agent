@@ -35,10 +35,12 @@ from time import monotonic
 from types import FrameType
 
 from perdura.infra.runtime.host_restart import HOST_RESTART_EXIT_STATUS
+from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 # Bytes on a lifeline are not a request; only its end of file is.
 _LIFELINE_READ_BYTES = 4096
+_CHILD_CHECK_MILLISECONDS = 250
 
 
 class HostLaunch(StrEnum):
@@ -107,12 +109,16 @@ class _StopRequest:
 
     def __init__(self, lifeline: int | None) -> None:
         self.requested = False
+        self._deadline: float | None = None
         self.child: subprocess.Popen[bytes] | None = None
         self._lifeline = lifeline
         self._wake_read, self._wake_write = os.pipe()
         os.set_blocking(self._wake_write, False)
 
     def handle(self, _signum: int, _frame: FrameType | None) -> None:
+        if self.requested:
+            return
+        self._deadline = monotonic() + HOST_STOP_DEADLINE_SECONDS
         self.requested = True
         child = self.child
         if child is not None:
@@ -121,6 +127,30 @@ class _StopRequest:
             os.write(self._wake_write, b"\0")
         except BlockingIOError:
             return
+
+    def wait_for_child(self, child: subprocess.Popen[bytes]) -> int:
+        """Watch for stop requests without reading the child's standard input."""
+        events = select.poll()
+        events.register(self._wake_read, select.POLLIN)
+        if self._lifeline is not None:
+            events.register(self._lifeline, select.POLLHUP)
+        while not self.requested:
+            status = child.poll()
+            if status is not None:
+                return status
+            for fd, flags in events.poll(_CHILD_CHECK_MILLISECONDS):
+                if fd == self._lifeline and flags & select.POLLHUP:
+                    self.handle(signal.SIGTERM, None)
+
+        deadline = self._deadline
+        if deadline is None:
+            raise RuntimeError("A running Host received a stop without a deadline.")
+        try:
+            return child.wait(timeout=max(0.0, deadline - monotonic()))
+        except subprocess.TimeoutExpired:
+            print("Host exceeded its shutdown deadline. Ending it.", file=sys.stderr)
+            child.kill()
+            return child.wait()
 
     def pause(self, seconds: float) -> bool:
         """Wait ``seconds`` unless a stop arrives; return whether one did.
@@ -257,7 +287,7 @@ def _run_once(
         stop.child = child
         if stop.requested:
             child.send_signal(signal.SIGTERM)
-        returncode = child.wait()
+        returncode = stop.wait_for_child(child)
     finally:
         stop.child = None
         if lifeline_write is not None:
