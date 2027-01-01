@@ -86,6 +86,9 @@ class _SetupServiceStub:
     def resolve_secret_value(self, name: str | None) -> str | None:
         return self._secret_values.get(name or "")
 
+    def secret_configured(self, name: str) -> bool:
+        return name in self._secret_values
+
     async def test_provider(self, request: ProviderTestRequest) -> ProviderTestResponse:
         self.last_test_request = request
         if self._test_response is None:
@@ -111,6 +114,7 @@ def test_health_quick_model_config_uses_provider_capability_not_api_key_enum(
         args={"auth_file": str(auth_file)},
     )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(model_settings=model_settings),
@@ -149,6 +153,7 @@ def test_health_model_test_passes_the_complete_configured_model_and_resolved_key
         secret_values={"OPENAI_TEST_CREDENTIAL": "test-only-value"},
     )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=ConfigStore(
             build_instance_paths(
                 repo_root=tmp_path,
@@ -188,6 +193,7 @@ def test_health_quick_model_config_fails_for_missing_codex_auth_artifact(
     )
     model_settings = _model_settings("codex-model", provider="openai-codex")
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(model_settings=model_settings),
@@ -211,6 +217,7 @@ def test_health_quick_model_config_accepts_codex_env_auth_token(
     )
     model_settings = _model_settings("codex-model", provider="openai-codex")
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(model_settings=model_settings),
@@ -237,6 +244,7 @@ def test_health_quick_model_config_marks_missing_claude_auth_artifact_as_failed(
         args={"auth_file": str(tmp_path / "missing-claude-token")},
     )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(model_settings=model_settings),
@@ -263,6 +271,7 @@ def _model_profile_report(
         build_instance_paths(repo_root=tmp_path, instance_dir=instance_dir)
     )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(
@@ -386,6 +395,7 @@ def test_health_startup_profile_requires_resident_runtime_state(
         build_instance_paths(repo_root=tmp_path, instance_dir=instance_dir)
     )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(),
@@ -398,6 +408,7 @@ def test_health_startup_profile_requires_resident_runtime_state(
     assert item_by_id["runtime.phase"].status.value == "failed"
 
     resident_service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(),
@@ -416,7 +427,7 @@ def test_health_startup_profile_reports_a_faulted_control_plane(
 
     `runtime_state` alone cannot tell a faulted control plane apart from a
     healthy one with no committed state yet: both are ordinary
-    ``InstanceState`` values. This proves the health item actually reads a
+    ``InstanceRows`` values. This proves the health item actually reads a
     distinct fault-observing source, and that a fault there overrides an
     otherwise-successful ``runtime_state()`` read rather than being ignored.
     """
@@ -427,6 +438,7 @@ def test_health_startup_profile_reports_a_faulted_control_plane(
     )
     cause = RuntimeError("InstanceActor faulted: injected commit_batch failure")
     faulted_service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(),
@@ -441,6 +453,7 @@ def test_health_startup_profile_reports_a_faulted_control_plane(
     assert "RuntimeError" in item_by_id["runtime.phase"].message
 
     healthy_service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(),
@@ -467,6 +480,7 @@ def test_health_consumes_direct_dashboard_assets_directory(tmp_path: Path) -> No
         )
     )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=dashboard_assets_dir,
         setup_service=_SetupServiceStub(),
@@ -489,6 +503,7 @@ def _config_item(service: HealthService):
 def _health_service(tmp_path: Path) -> tuple[HealthService, Path]:
     paths = build_instance_paths(repo_root=tmp_path, instance_dir=tmp_path / "instance")
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=ConfigStore(paths),
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(),
@@ -500,7 +515,7 @@ def test_health_accepts_a_legal_overlay(tmp_path: Path) -> None:
     service, config_path = _health_service(tmp_path)
     config_path.write_text(
         "runtime:\n"
-        "  step_execution:\n"
+        "  execution:\n"
         "    runtime_operation_timeout_seconds: 30\n"
         "  security:\n"
         "    max_var_value_len: 45\n",
@@ -555,6 +570,7 @@ def test_latest_health_shows_the_in_force_sandbox_before_recheck(
             encoding="utf-8",
         )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(),
@@ -581,6 +597,7 @@ def test_current_host_recheck_remains_the_latest_sandbox_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=ConfigStore(
             build_instance_paths(repo_root=tmp_path, instance_dir=tmp_path / "instance")
         ),

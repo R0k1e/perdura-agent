@@ -14,12 +14,18 @@ Checked-in package metadata, `uv.lock`, generated schemas/clients, the
 packaged Dashboard resource, and the source-keyed Builtin declaration
 documents define the artifact inputs. The declaration documents are a
 gitignored build output of checkout preparation, source install, and Runtime
-packaging, force-included into the Runtime wheel and sdist. A validation receipt is
+packaging, force-included into the Runtime wheel and sdist. A document written
+while an optional package its Plugin declares was missing serves only until the
+package is installed; a complete one also serves without it. A validation receipt is
 evidence for one exact tree and toolchain, not a release artifact authority.
 The tracked root `uv.lock` is the exact Python dependency-resolution authority.
 Playwright package metadata declares compatibility, while the lock selects the
-installed package version; the repository does not own a separate Chromium
-revision.
+package version; the repository does not own a separate Chromium revision.
+Playwright and the Feishu SDK are not part of the production closure: they are
+extras of `perdura` (`browser`, `feishu`) that development environments sync
+(`--all-extras`), and the Plugins that need them install them on demand (see
+[Plugin system](plugin-system.md#external-prerequisites)). The release verifier
+and the sealed desktop runtime therefore carry neither.
 
 ## Composition and implementation entrypoints
 
@@ -74,7 +80,8 @@ revision.
   where the user-namespace restriction is enforced, its repository-owned
   AppArmor profile. Only preparation elevates, and failure preserves the old launcher.
   After core validation and atomic launcher selection, `--with-browser` asks the
-  installed Playwright CLI to install Chromium and runs its bounded launch
+  `perdura plugin-deps install tool-browser` to install the Playwright
+  package into the Instance and Chromium, and runs its bounded launch
   probe. Browser failure exits 1 with usable core retained. Omitted optional
   capabilities do not fail installation and are reported independently from
   core success. The installer prints `sandbox=available` or
@@ -169,6 +176,13 @@ revision.
 - [`.github/ci/release/verify_installed_release.py`](../../.github/ci/release/verify_installed_release.py)
   verifies installed identity and public behavior, including canonical regular
   LICENSE bytes for every first-party wheel in the isolated tool environment.
+- `packages/perdura/pyproject.toml` states the release version.
+  `desktop_release.py sync-version` carries it to the other workspace packages,
+  to the exact versions the packages require of each other, and to the Cargo
+  and Tauri manifests; `verify-version` refuses and names each place that
+  differs. Both find the packages through the uv workspace. A checkout installs
+  the workspace members whatever version they require of each other, so only
+  this check or an installation from wheels shows a requirement left behind.
 - [`apps/dashboard-desktop/scripts/build-desktop-release.mjs`](../../apps/dashboard-desktop/scripts/build-desktop-release.mjs)
   is the one desktop release build. It refuses a dirty tree or disagreeing
   versions (through `desktop_release.py verify-version`), reuses the Python
@@ -269,9 +283,9 @@ It also removes the Host sandbox
 and restart records beside the Instance (`<instance>.sandbox.json` and
 `<instance>.restart.json`, kept with `--keep-data` like the lock), the installer's cache directory `~/.cache/perdura-install`
 (the installer points the uv and npm caches of its own commands there, so a
-shared cache is neither filled nor removed), the user-level Plugin declaration
-cache `~/.local/share/perdura/plugin-declarations` that every Host of the user
-shares (with its `perdura` directory once empty) and the install record
+shared cache is neither filled nor removed), the Plugin declaration
+cache `~/.local/share/perdura/plugin-declarations` that releases up to 0.1.4
+wrote (with its `perdura` directory once empty) and the install record
 `~/.perdura.install`. The installer writes into that key=value record what it
 creates outside the checkout and the Instance, each fact before it creates
 what the fact names: the home directories it creates (the launcher directory,
@@ -361,8 +375,10 @@ Releases use the accepted public commit.
 
 1. In the public repository, prepare the release on `main`. Update
    [CHANGELOG.md](../../CHANGELOG.md), including the intended publication date
-   before the final candidate is validated. Confirm the four Python
-   distribution versions, Cargo version, Tauri version, and intended tag agree:
+   before the final candidate is validated. Set the version in
+   `packages/perdura/pyproject.toml`, carry it on with
+   `desktop_release.py sync-version`, and confirm that every manifest, the
+   packages' requirements of each other, and the intended tag agree:
 
    ```bash
    mise install
@@ -458,8 +474,9 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
 1. It begins only while no Host holds the Instance. Under the Instance lock it
    takes the upgrade snapshot owned by
    [`upgrade_snapshot`](../../packages/perdura/src/perdura/infra/persistence/instance/upgrade_snapshot.py):
-   every canonical Instance and Context store and the observation database,
-   copied through the SQLite backup API, with the commit to return to.
+   every canonical Instance and Context store,
+   copied through the SQLite backup API, with the commit to return to. A store
+   SQLite cannot read is copied as its bytes lie.
 2. It moves the checkout, a fast-forward pull for an update or a keeping reset
    to the recorded previous commit for a rollback, and reruns the source
    installer. When the pull leaves the commit unchanged, the Dashboard bundle
@@ -479,8 +496,25 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
    whole-Instance inspection, every registered store upgrade and the
    validation of every Instance and Context store, it opens every ready
    Context owner, prints the opened and refused Contexts as one JSON object
-   and stops; it exits 1 when a Context cannot open. The switch is confirmed
-   only when it exits 0. Every later version keeps this option, because the
+   and stops; it exits 1 when a Context cannot open. A Context that was already
+   unreadable before the switch does not fail the check: the report lists it as
+   `already_unreadable`, and the command prints a warning with its identity and
+   cause.
+   [`damage_before_switch`](../../packages/perdura/src/perdura/infra/persistence/instance/damage_before_switch.py)
+   reads this from the snapshot, which names a store the version before
+   could not read and holds a copy of every one: the bytes that refuse the
+   Context, a record that does not match its digest or a corrupt SQLite page,
+   are damaged there too. A Context store the installed version could not
+   upgrade keeps its older format; it passes when its copy holds such damage
+   anywhere, because the upgrade may read every record. Every other refusal
+   fails the check, also a record the installed version does not understand
+   and an upgrade step that fails on a store without damage. This relief starts
+   with the version that brought it: an earlier version that runs the switch
+   refuses to take the snapshot of an Instance with a damaged Context store. The switch is confirmed
+   only when it exits 0. The command shows marked conversion progress. Each progress
+   report or ten seconds of Host CPU time starts a new ten-minute wait. If neither
+   arrives before the wait expires, the command stops the Host and fails the step.
+   Every later version keeps this option, because the
    version that runs a switch confirms the version it installs through it.
 4. When a step fails or the person interrupts it, the snapshot is restored
    (journal sidecars removed, each store atomically replaced), the checkout
@@ -489,18 +523,71 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
    failed step's exit code is returned. A restore that cannot finish keeps the
    snapshot; `perdura update` refuses to begin until
    `perdura update --rollback` finishes that restore.
-5. A confirmed switch removes the snapshot and records the commit it left as
+5. A confirmed switch removes the snapshot, keeps the backup when the installed
+   version converted the stores, and records the commit it left as
    `refs/perdura/previous-version` in the checkout, replacing any earlier
-   record. `--rollback` returns to that commit on the current data and needs no
+   record. Without a backup to return to, `--rollback` returns to that commit on
+   the current data and needs no
    release lookup; when that version cannot open the current stores, its start
    fails and the transaction restores and stays.
 
 The installer itself does not roll back; the transaction around it does.
 
+The snapshot ends with its switch. What stays is the
+[`upgrade_backup`](../../packages/perdura/src/perdura/infra/persistence/instance/upgrade_backup.py),
+which every start takes before it converts stores of an older format, whichever
+way the version was installed:
+
+- **When.** The start holds the Instance lock and has inspected every store. The
+  upgrade publishes the Instance store first, so a start begins a conversion
+  exactly when that store is of an older format. Only then it takes a backup; a
+  start that goes on with a conversion a kill cut off keeps the one it began
+  with. When the start runs inside a version switch, the backup links to the
+  stores of the snapshot and copies none again, unless one was written since.
+- **What.** Every store, a damaged one as its bytes lie; and links to the files a
+  converted Instance may remove or replace while the older version reads them:
+  stored content, `python-values`, namespaces and the secrets directory. The
+  manifest names the version, the commit if a switch knows it, the damaged stores,
+  the Contexts whose store was missing, and every file or folder that could not be
+  read; it says so when the list of Contexts itself did not read. The announcement,
+  `perdura status` and the question before a return state these gaps. An incomplete
+  backup does not stop the start. Files in workspaces, `config.yml`,
+  the API token, MCP sign-ins and `remote-access.json` are not part of it: the
+  conversion does not change them, and the older version reads or ignores them.
+  With the system keyring as secret backend the values are in the keyring, and one
+  replaced since has to be entered again; the manifest records this, and the texts
+  for a person say it instead of naming secrets as part of the backup.
+- **Where.** `_instance/superseded/upgrade-backup`, readable by the owner only and
+  closed to Task code like the rest of `_instance`. It holds the stored
+  conversations, settings, values and secrets of the Instance, also of workspaces
+  deleted since, and deserves the same care.
+- **Failure.** A backup that cannot be completed, also for want of disk space,
+  ends the start with one sentence and leaves every store as it was.
+- **How long.** Until the next conversion has completed its own, or
+  `perdura update --remove-backup`. It is never removed for its age. The start
+  that took it, or the update, names it once; `perdura status` names it always.
+
+`perdura update --rollback` returns to the backup when the last conversion is what
+separates the Instance from the version before; after a later update that
+converted nothing it first returns to the version that update left. It says what
+is lost and asks, or needs `--yes` without a terminal. The present stores, changed
+secrets and the workspaces created since move to
+`_instance/superseded/set-aside-<time>`, the stores of the backup take their
+place, the Instance store last, and the checkout returns to the recorded commit.
+`restore.json` beside them records the return. While its stores are not all back
+no Host of this version starts, and the older one refuses the newer Instance
+store; the next `--rollback` goes on from there. Once the stores and the version
+are back the return is complete, whatever the check of that version finds: a
+workspace the backup names as damaged is a warning, any other failure is
+reported with its cause and exit code. A backup from a direct start
+knows no commit: the command restores the stores and names the version to
+install, and starts nothing. `--remove-backup` removes what was set aside too.
+
 A desktop app upgrades only by replacement with the next release's app. Its
 Runtime upgrades `~/.perdura` forward like any other Runtime, so after a newer
 app or source checkout has opened the store, an older app is refused by the
-storage generation gate rather than rolled back.
+storage generation gate rather than rolled back. The backup is taken there too;
+`perdura update --rollback` restores it, and the older app then opens it.
 
 The Runtime answers product update-summary queries from its last successful
 GitHub release lookup for six hours and from its last failed lookup for at
@@ -519,13 +606,14 @@ Storage formats carry revisions owned by their code declarations. A release
 ships the format of its exported tree. The first release uses fresh Instances
 for operators who ran pre-release builds. After publication, an incompatible
 change requires an explicit decision with a migration. Storage admission and
-registered adjacent upgrades belong to
+registered upgrades belong to
 [Event log and storage](event-log-and-storage.md#release-format-and-migrations).
 Unsupported revisions are refused unchanged.
 
-For source-install browser-runtime repair, run
-`./scripts/install.sh --with-browser` to synchronize dependencies from `uv.lock`,
-install Chromium and launch the runtime probe in `.venv-production`.
+For browser-runtime repair, run `perdura plugin-deps install tool-browser`, or for
+a source install `./scripts/install.sh --with-browser`: either installs the
+Playwright package into the Instance, installs Chromium and (for the script)
+launches the runtime probe.
 A probe failure reports the resolved
 Playwright package and launch context and leaves runtime readiness unsatisfied.
 

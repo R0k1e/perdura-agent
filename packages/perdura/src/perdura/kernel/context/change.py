@@ -10,12 +10,7 @@ only happen where the facts are minted: each Job command decision that commits
 one of those facts also commits the `job.changed` summarising it, in the same
 atomic batch.
 
-Audience and wake are per line and are answered by the mechanism that already
-exists: `MessageVisibility.admit` and `WakeWhen` are both read-only predicates
-over one Message and one Task, evaluated once per pair by
-`resolve_run_delivery`. That is what lets one fact carry three wake polarities
-at once -- two of which are exact opposites over the same relation -- without
-minting one Message per audience.
+A change is told where it is shown; it is no input of its own.
 """
 
 from __future__ import annotations
@@ -30,36 +25,17 @@ from perdura.abi.notice.message import (
     MessageMeta,
     MessageSourceKind,
     RuntimeMessageSource,
-    require_closed_frozen_model_instance,
-)
-from perdura.abi.notice.message_definition import (
-    MessageDefinition,
-    MessageReducer,
-    MessageScope,
 )
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_visibility import (
-    ContextBroadcastAudience,
-    MessageVisibility,
-    MessageVisibilityCondition,
-    MessageVisibilityContext,
-    WakeWhen,
-)
-from perdura.kernel.context.message_visibility_state import context_visibility_state
-from perdura.kernel.context.work.wait import WorkWaitWakeReason
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     PluginName,
     RuntimeComponentId,
-    SchemaVersion,
-    WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTEXT_CHANGED = parse_message_name("context.changed")
-CONTEXT_CHANGED_SCHEMA_VERSION = SchemaVersion(1)
-"""The one version `ContextChanged` is the payload shape of."""
 
 
 @unique
@@ -86,24 +62,12 @@ class WorkChangeTransition(StrEnum):
     CREATED, STARTED, COMPLETED, and CANCELLED are lifecycle transitions; none
     wakes its owner through this fact. A Task that completes an item and parks
     in the same block is resumed by the unread-at-park rule, not by a line.
-    WAIT_RESOLVED and WAIT_DEADLINE_NOTICED are wait outcomes that
-    exist to unblock exactly that owner and always wake it.
     """
 
     CREATED = "created"
     STARTED = "started"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
-    WAIT_RESOLVED = "wait_resolved"
-    WAIT_DEADLINE_NOTICED = "wait_deadline_noticed"
-
-
-_WORK_WAKING_TRANSITIONS: frozenset[WorkChangeTransition] = frozenset(
-    {
-        WorkChangeTransition.WAIT_RESOLVED,
-        WorkChangeTransition.WAIT_DEADLINE_NOTICED,
-    }
-)
 
 
 @unique
@@ -115,7 +79,7 @@ class WorkChangeCause(StrEnum):
     tool_result row, so the line is committed for every reader that does not
     consult Task visibility (the opening summary, the Dashboard) and is
     admitted to no Task. RUNTIME is everything else: a WorkItem the runtime
-    created for itself, and every wait outcome. It is also what a line recorded
+    created for itself. It is also what a line recorded
     before this field existed decodes as, which is what such a line meant when
     it was recorded.
     """
@@ -161,106 +125,24 @@ class PluginChangeLine(BaseModel):
 
 
 class WorkChangeLine(BaseModel):
-    """One WorkItem moved, named by its goal rather than by its id."""
+    """One WorkItem moved. The fact that states the line names the item."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal[ContextChangeKind.WORK] = ContextChangeKind.WORK
     transition: WorkChangeTransition
-    goal: str = Field(min_length=1)
-    # Wake input, never projected: the Task whose WorkItem this is about.
+    # Admission input, never projected: the Task whose WorkItem this is about.
     owner_context_id: ContextId
-    # Structured wake reason for wait outcomes. None on lifecycle lines and
-    # on facts recorded before this field existed.
-    wake_reason: WorkWaitWakeReason | None = None
     # Admission input, never projected: whose call made this transition. Derived
     # once, where the line is minted (`work_change_lines`), from the batch's own
     # canonical facts.
     cause: WorkChangeCause = WorkChangeCause.RUNTIME
-    # Delivery inputs, never projected: which WorkItem and which wait
-    # registration a wait outcome is about, copied from the wait fact that
-    # produced the line. Set on WAIT_RESOLVED and WAIT_DEADLINE_NOTICED only;
-    # None on every lifecycle line and on a line recorded before these fields
-    # existed, which is never read as stale.
-    work_item_id: WorkItemId | None = None
-    registration_id: MessageId | None = None
-    resolution_ids: tuple[MessageId, ...] = ()
-
-    @model_validator(mode="after")
-    def _require_a_whole_wait_identity(self) -> Self:
-        """The pair is either the whole identity of a wait, or absent.
-
-        Half an identity cannot answer the question the pair exists for --
-        which registration this notice is about -- so a line carrying one of
-        the two, or carrying either on a transition that is not a wait
-        outcome, is refused rather than read as a line from before the fields
-        existed.
-        """
-
-        identity = (self.work_item_id, self.registration_id)
-        if (self.work_item_id is None) != (self.registration_id is None):
-            raise ValueError(
-                "WorkChangeLine: a wait identity is whole or absent; "
-                f"transition={self.transition!r} identity={identity!r}"
-            )
-        if self.work_item_id is not None and self.transition not in (
-            _WORK_WAKING_TRANSITIONS
-        ):
-            raise ValueError(
-                "WorkChangeLine: only a wait outcome names a wait; "
-                f"transition={self.transition!r} identity={identity!r}"
-            )
-        return self
 
 
 ContextChangeLine = Annotated[
     ContextMetadataChangeLine | PluginChangeLine | WorkChangeLine,
     Field(discriminator="kind"),
 ]
-
-
-def line_addresses_context(line: ContextChangeLine, context_id: ContextId) -> bool:
-    """Whether one change line belongs in one Task's inbox."""
-
-    match line:
-        case ContextMetadataChangeLine():
-            return True
-        case WorkChangeLine():
-            return (
-                line.cause is WorkChangeCause.RUNTIME
-                and line.owner_context_id == context_id
-            )
-        case PluginChangeLine():
-            return line.context_id is None or line.context_id == context_id
-        case _:
-            assert_never(line)
-
-
-def line_is_a_wait_outcome(line: ContextChangeLine) -> bool:
-    """Whether one change line states the outcome of a registered wait.
-
-    The one reading of that class: both the wake polarity below and the
-    read-time deliverability check ask it rather than re-listing the two
-    transitions.
-    """
-
-    return (
-        isinstance(line, WorkChangeLine) and line.transition in _WORK_WAKING_TRANSITIONS
-    )
-
-
-def line_wakes_context(line: ContextChangeLine, context_id: ContextId) -> bool:
-    """Whether one change line, already addressed to one Task, wakes it."""
-
-    match line:
-        case ContextMetadataChangeLine() | PluginChangeLine():
-            return False
-        case WorkChangeLine():
-            if line_is_a_wait_outcome(line):
-                return line.owner_context_id == context_id
-            return False
-        case _:
-            assert_never(line)
 
 
 def _line_audience_key(line: ContextChangeLine) -> ContextId | None:
@@ -323,70 +205,6 @@ class ContextChanged(BaseModel):
         return self
 
 
-def _context_changed_payload(message: Message, *, location: str) -> ContextChanged:
-    return require_closed_frozen_model_instance(
-        message.data,
-        model_type=ContextChanged,
-        location=location,
-    )
-
-
-def _addresses_task(message: Message, context: MessageVisibilityContext) -> bool:
-    payload = _context_changed_payload(message, location="job.job_change.admit")
-    if not _context_has_started(context):
-        return False
-    return any(
-        line_addresses_context(line, context.context_id) for line in payload.lines
-    )
-
-
-def _context_has_started(context: MessageVisibilityContext) -> bool:
-    """Suppress opening declarations only before the Context's first Step."""
-
-    state = context_visibility_state(context, location="job.job_change.admit")
-    return context.run_id is not None and state.conversation.head is not None
-
-
-def _wakes_task(message: Message, context: MessageVisibilityContext) -> bool:
-    payload = _context_changed_payload(message, location="job.job_change.wake")
-    return any(
-        line_addresses_context(line, context.context_id)
-        and line_wakes_context(line, context.context_id)
-        for line in payload.lines
-    )
-
-
-CONTEXT_CHANGED_VISIBILITY = MessageVisibility(
-    audience=ContextBroadcastAudience(),
-    admit=MessageVisibilityCondition(
-        predicate=_addresses_task,
-        rule=(
-            "Admits an execution, once its Context's first Step has started, when any line of "
-            "this fact addresses it. A "
-            "metadata or Job-scope Plugin line addresses every Task in "
-            "the Job; a Work line addresses only the Task that owns the "
-            "WorkItem, and only when the runtime caused the transition -- a "
-            "line the owner's own tool call caused is committed but "
-            "addressed to no Task, because the call's tool_result is the "
-            "owner's acknowledgement; a Task-scope Plugin line addresses the "
-            "one Task it activated for."
-        ),
-    ),
-    wake=WakeWhen(
-        condition=MessageVisibilityCondition(
-            predicate=_wakes_task,
-            rule=(
-                "Job metadata and Plugin changes are visible on the "
-                "next Step without waking a Task. A Work line addressed to its "
-                "owner wakes it for a registered wait outcome or a bounded "
-                "wait's deadline only; CREATED, STARTED, COMPLETED, and "
-                "CANCELLED do not wake it."
-            ),
-        )
-    ),
-)
-
-
 def derive_context_changed_message_id(caused_by: MessageId) -> MessageId:
     """One id per summarising batch, seeded off the fact it summarises.
 
@@ -400,16 +218,6 @@ def derive_context_changed_message_id(caused_by: MessageId) -> MessageId:
         bytes(f"perdura.context-change.v1\x00{caused_by}", encoding="utf-8")
     ).hexdigest()
     return MessageId(f"context-change:{digest}")
-
-
-def context_changed_message_definition(reducer: MessageReducer) -> MessageDefinition:
-    return MessageDefinition(
-        name=CONTEXT_CHANGED,
-        scope=MessageScope.CONTEXT,
-        payload=ContextChanged,
-        schema_version=CONTEXT_CHANGED_SCHEMA_VERSION,
-        reducer=reducer,
-    )
 
 
 def context_changed_messages(
@@ -451,8 +259,6 @@ def context_changed_messages(
 
 __all__ = [
     "CONTEXT_CHANGED",
-    "CONTEXT_CHANGED_SCHEMA_VERSION",
-    "CONTEXT_CHANGED_VISIBILITY",
     "ContextChangeKind",
     "ContextChangeLine",
     "ContextChanged",
@@ -462,10 +268,6 @@ __all__ = [
     "WorkChangeCause",
     "WorkChangeLine",
     "WorkChangeTransition",
-    "context_changed_message_definition",
     "context_changed_messages",
     "derive_context_changed_message_id",
-    "line_addresses_context",
-    "line_is_a_wait_outcome",
-    "line_wakes_context",
 ]

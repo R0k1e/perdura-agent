@@ -8,6 +8,8 @@ their single authority.
 from __future__ import annotations
 
 import datetime
+from functools import partial
+from typing import NamedTuple
 
 import psutil
 from perdura.abi.context import ContextLifecycle
@@ -16,20 +18,22 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
     resolve_run_file_enforcement_strength,
 )
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.observability import (
+    RuntimeCodeRunCountersView,
     RuntimeContextCountersView,
+    RuntimeInferenceCountersView,
     RuntimeProcessBoundaryView,
     RuntimeProcessView,
-    RuntimeRunCountersView,
     RuntimeStartupView,
     RuntimeStatsView,
-    RuntimeStepCountersView,
     RuntimeStorageView,
 )
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
-from perdura.kernel.context.state import ContextState
+from perdura.infra.process.process_memory import read_process_memory
+from perdura.kernel.context.code_run_state import CodeRunFigures, InferencePhase
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE
 
 
 async def build_runtime_stats_view(
@@ -46,47 +50,26 @@ async def build_runtime_stats_view(
     """
     now = datetime.datetime.now(datetime.UTC)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    open_contexts = 0
-    closed_contexts = 0
-    tasks_running = 0
-    tasks_suspended = 0
-    tasks_total = 0
-    steps_total = 0
-    steps_active_today = 0
-    context_total = 0
-    for context_id in runtime.context_ids():
-        state = await runtime.snapshot(context_id)
-        context_total += 1
-        if state.record.lifecycle is ContextLifecycle.OPEN:
-            open_contexts += 1
-        else:
-            closed_contexts += 1
-        for run in state.runs:
-            tasks_total += 1
-            if run.phase in {
-                RunPhase.RUNNING,
-                RunPhase.PAUSING,
-                RunPhase.CANCELLING,
-            }:
-                tasks_running += 1
-            if run.phase is RunPhase.WAITING:
-                tasks_suspended += 1
-        steps_total += len(state.steps)
-        steps_active_today += _steps_active_since(state, day_start)
+    counted = [
+        await runtime.read(context_id, partial(_counted, day_start=day_start))
+        for context_id in runtime.context_ids()
+    ]
+    total = _ContextCount(*map(sum, zip(*counted, strict=True))) if counted else _NONE
     return RuntimeStatsView(
         contexts=RuntimeContextCountersView(
-            total=context_total,
-            open=open_contexts,
-            closed=closed_contexts,
+            total=len(counted),
+            open=total.open,
+            closed=len(counted) - total.open,
         ),
-        runs=RuntimeRunCountersView(
-            running=tasks_running,
-            suspended=tasks_suspended,
-            total=tasks_total,
+        inferences=RuntimeInferenceCountersView(
+            running=total.inferences_running,
+            suspended=total.inferences_suspended,
+            total=total.inferences,
         ),
-        steps=RuntimeStepCountersView(
-            total=steps_total,
-            active_today=steps_active_today,
+        code_runs=RuntimeCodeRunCountersView(
+            total=total.code_runs,
+            running=total.code_runs_running,
+            settled_today=total.code_runs_settled_today,
         ),
         process=_read_process_view(),
         process_boundary=_dashboard_process_boundary_view(process_boundary),
@@ -94,6 +77,42 @@ async def build_runtime_stats_view(
         startup=startup,
         uptime_seconds=max(0.0, now.timestamp() - _process().create_time()),
         timestamp=render_iso_timestamp(now.timestamp(), timezone_name="UTC"),
+    )
+
+
+class _ContextCount(NamedTuple):
+    open: int = 0
+    inferences: int = 0
+    inferences_running: int = 0
+    inferences_suspended: int = 0
+    code_runs: int = 0
+    code_runs_running: int = 0
+    code_runs_settled_today: int = 0
+
+
+_NONE = _ContextCount()
+
+
+def _counted(rows: ContextRows, *, day_start: float) -> _ContextCount:
+    """What one Context holds, counted without reading what it did."""
+
+    phases = {
+        phase: rows.count(INFERENCE, "phase", phase.value) for phase in InferencePhase
+    }
+    code_runs = rows.figures(CODE_RUN_RECORD, CodeRunFigures)
+    return _ContextCount(
+        open=int(rows.context.lifecycle is ContextLifecycle.OPEN),
+        inferences=sum(phases.values()),
+        inferences_running=phases[InferencePhase.QUEUED],
+        inferences_suspended=phases[InferencePhase.PAUSED],
+        code_runs=len(code_runs),
+        code_runs_running=sum(
+            run.started_at is not None and run.settled_at is None for run in code_runs
+        ),
+        code_runs_settled_today=sum(
+            run.settled_at is not None and run.settled_at >= day_start
+            for run in code_runs
+        ),
     )
 
 
@@ -115,46 +134,19 @@ def _dashboard_process_boundary_view(
     )
 
 
-def _steps_active_since(state: ContextState, since: float) -> int:
-    """Count Steps whose syscalls terminated at or after the given instant.
-
-    Step lifecycle clocks are propagated from the Message that enabled the
-    Step, so they date the cause rather than the work. Only syscall clocks are
-    stamped when the work actually happened.
-    """
-    active: set[str] = set()
-    for operation in state.operations.operations:
-        if operation.terminal_at is None:
-            continue
-        if float(operation.terminal_at) < since:
-            continue
-        active.add(str(state.operations.origin_step_id(operation)))
-    return len(active)
-
-
 def _read_process_view() -> RuntimeProcessView:
     """Read this process and its sandbox children as the OS reports them now."""
     process = _process()
     memory = process.memory_info()
+    _own, children_rss_bytes = read_process_memory()
     return RuntimeProcessView(
         pid=process.pid,
         rss_bytes=memory.rss,
         vms_bytes=memory.vms,
         cpu_percent=process.cpu_percent(),
-        agents_rss_bytes=_children_rss_bytes(process),
+        agents_rss_bytes=children_rss_bytes,
         system_total_bytes=psutil.virtual_memory().total,
     )
-
-
-def _children_rss_bytes(process: psutil.Process) -> int:
-    total = 0
-    for child in process.children(recursive=True):
-        # A child that exits mid-walk contributes nothing; it is not an error.
-        try:
-            total += child.memory_info().rss
-        except psutil.Error:
-            continue
-    return total
 
 
 def _process() -> psutil.Process:

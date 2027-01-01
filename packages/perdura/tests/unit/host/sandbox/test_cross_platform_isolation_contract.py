@@ -23,8 +23,7 @@ from perdura.abi.execution.sandbox import (
     sandbox_profile_allows,
 )
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.capability import AccessScope
-from perdura.abi.plugin.permission import FilesystemObjectExtent
+from perdura.abi.plugin.access_level import AccessScope, FilesystemObjectExtent
 from perdura.infra.persistence.context.layout import (
     context_runtime_root,
 )

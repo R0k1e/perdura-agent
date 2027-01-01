@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from helpers.plugin_acquisition_context import context
+from helpers.plugin_authoring import write_plugin_source
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
@@ -22,7 +23,6 @@ from perdura.abi.plugin.permission import (
     NetworkEndpointPermissionObject,
     PermissionDeniedError,
 )
-from perdura.app.plugin_scaffold import PluginScaffoldRequest, render_plugin_scaffold
 from perdura.infra.plugin.external_catalog.candidate_signing import (
     SignedExternalPluginCandidateAuthority,
 )
@@ -115,14 +115,10 @@ def manifest():
 
 
 def archive_bytes(prefix="plugins-main/plugins/weather/"):
-    scaffold = render_plugin_scaffold(
-        PluginScaffoldRequest(name="weather", version="1.0.0")
-    )
     # Canonical scaffold bytes are the same source shape used by local creation.
     adapter = CanonicalPluginArchiveAdapter(process_scratch_for_tests())
     root = process_scratch_for_tests().directory("external-source-")
-    initialized = adapter.initialize(private_root=root, scaffold=scaffold)
-    source = Path(initialized["path"])
+    source = write_plugin_source(root, name="weather")
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path in source.rglob("*"):
@@ -344,13 +340,7 @@ async def test_cli_discovered_root_none_refuses_before_package_bytes(
 ):
     async with context(tmp_path / "native") as (ctx, policy):
         archive = CanonicalPluginArchiveAdapter(process_scratch_for_tests())
-        initialized = archive.initialize(
-            private_root=ctx.workdir / "private",
-            scaffold=render_plugin_scaffold(
-                PluginScaffoldRequest(name="weather", version="1.0.0")
-            ),
-        )
-        root = Path(initialized["path"])
+        root = write_plugin_source(ctx.workdir / "private", name="weather")
         executable = ctx.workdir / "vendor-cli"
         executable.write_bytes(b"fake transport executable identity")
         cli = ScriptedCli(executable, root)
@@ -452,13 +442,7 @@ async def test_signed_installed_package_digest_change_is_refused_at_same_source(
 ):
     async with context(tmp_path / "native") as (ctx, policy):
         archive = CanonicalPluginArchiveAdapter(process_scratch_for_tests())
-        initialized = archive.initialize(
-            private_root=ctx.workdir / "private",
-            scaffold=render_plugin_scaffold(
-                PluginScaffoldRequest(name="weather", version="1.0.0")
-            ),
-        )
-        root = Path(initialized["path"])
+        root = write_plugin_source(ctx.workdir / "private", name="weather")
         before = archive.build(root)
         executable = ctx.workdir / "vendor-cli"
         executable.write_bytes(b"fake transport executable identity")

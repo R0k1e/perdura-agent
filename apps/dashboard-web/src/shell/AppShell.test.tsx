@@ -24,7 +24,7 @@ let root: ReturnType<typeof createRoot> | null = null;
 function NavigationProbe() {
   const { openContext, openCenter, closePreview, goBack, goForward } = useWorkspaceNavigation();
   const shell = useWorkspaceShellStore();
-  return <><output data-setup-open={String(shell.setupOverlayOpen)} data-conversation={JSON.stringify(shell.conversationRequest)} /><button data-preview onClick={() => openContext({ connectionId: "remote", contextId: "artifact-owner", runId: null }, "progress", { kind: "submission", submissionId: "report" })}>Preview</button><button data-close-preview onClick={closePreview}>Close preview</button><button data-move onClick={() => openContext({ connectionId: "remote", contextId: "second", runId: "second-run" }, "files")}>Move</button><button data-settings onClick={() => openCenter("settings")}>Settings</button><button data-back onClick={goBack}>Back</button><button data-forward onClick={goForward}>Forward</button></>;
+  return <><output data-setup-open={String(shell.setupOverlayOpen)} data-conversation={JSON.stringify(shell.conversationRequest)} /><button data-preview onClick={() => openContext({ connectionId: "remote", contextId: "artifact-owner", inferenceId: null }, "progress", { kind: "submission", submissionId: "report" })}>Preview</button><button data-close-preview onClick={closePreview}>Close preview</button><button data-move onClick={() => openContext({ connectionId: "remote", contextId: "second", inferenceId: "second-run" }, "files")}>Move</button><button data-settings onClick={() => openCenter("settings")}>Settings</button><button data-back onClick={goBack}>Back</button><button data-forward onClick={goForward}>Forward</button></>;
 }
 async function mount(search = "") {
   window.history.replaceState(null, "", `/dashboard/app/${search}`);
@@ -43,7 +43,7 @@ describe("native AppShell navigation and startup", () => {
     const container = await mount("?center=results&search=1&q=report");
     const origin = window.location.search;
     await act(async () => container.querySelector<HTMLButtonElement>("[data-preview]")?.click());
-    const preview = { target: { connectionId: "remote", contextId: "artifact-owner", runId: null }, focus: { kind: "submission", submissionId: "report" } };
+    const preview = { target: { connectionId: "remote", contextId: "artifact-owner", inferenceId: null }, focus: { kind: "submission", submissionId: "report" } };
     expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "work", contextTarget: preview.target, contextPage: "progress", preview, searchOpen: false });
     const traverse = async (selector: string) => act(async () => {
       const restored = new Promise<void>(resolve => window.addEventListener("popstate", () => resolve(), { once: true }));
@@ -61,19 +61,19 @@ describe("native AppShell navigation and startup", () => {
     expect(useWorkspaceStore.getState().selectedContextTarget).toBeNull();
   });
   it("restores an old workspace Conversation URL as its overview with the thread in the chat column", async () => {
-    const search = "?center=work&connection=remote&context=first&run=first-run&page=conversation&item=%7B%22kind%22%3A%22thread%22%2C%22channelId%22%3A%22opaque-channel%22%2C%22messageId%22%3A%22opaque-thread%22%7D";
+    const search = "?center=work&connection=remote&context=first&inference=first-run&page=conversation&item=%7B%22kind%22%3A%22thread%22%2C%22channelId%22%3A%22opaque-channel%22%2C%22messageId%22%3A%22opaque-thread%22%7D";
     const container = await mount(search);
-    expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "work", contextTarget: { connectionId: "remote", contextId: "first", runId: null }, contextPage: "progress", contextFocus: null });
-    expect(JSON.parse(container.querySelector("output")?.getAttribute("data-conversation") ?? "null")).toMatchObject({ target: { connectionId: "remote", contextId: "first", runId: null }, focus: { kind: "thread", channelId: "opaque-channel", messageId: "opaque-thread" } });
+    expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "work", contextTarget: { connectionId: "remote", contextId: "first", inferenceId: null }, contextPage: "progress", contextFocus: null });
+    expect(JSON.parse(container.querySelector("output")?.getAttribute("data-conversation") ?? "null")).toMatchObject({ target: { connectionId: "remote", contextId: "first", inferenceId: null }, focus: { kind: "thread", channelId: "opaque-channel", messageId: "opaque-thread" } });
   });
-  it("hydrates an exact Step focus into the one Context detail layer", async () => {
-    const container = await mount("?center=work&connection=remote&context=owner&run=run&page=records&item=%7B%22kind%22%3A%22step%22%2C%22stepId%22%3A%22opaque-step%22%7D");
+  it("hydrates an exact CodeRun focus into the one Context detail layer", async () => {
+    const container = await mount("?center=work&connection=remote&context=owner&inference=run&page=records&item=%7B%22kind%22%3A%22code_run%22%2C%22codeRunId%22%3A%22opaque-code-run%22%7D");
     const detail = container.querySelector<HTMLElement>("[data-detail]");
-    expect(JSON.parse(detail?.dataset.detail ?? "null")).toEqual({ target: { connectionId: "remote", contextId: "owner", runId: "run" }, focus: { kind: "step", stepId: "opaque-step" } });
+    expect(JSON.parse(detail?.dataset.detail ?? "null")).toEqual({ target: { connectionId: "remote", contextId: "owner", inferenceId: "run" }, focus: { kind: "code_run", codeRunId: "opaque-code-run" } });
     expect(container.querySelectorAll("[data-shell]")).toHaveLength(1);
   });
   it("clears Context detail ownership when navigating to global Settings", async () => {
-    const container = await mount("?center=work&connection=remote&context=owner&run=run&page=records&item=%7B%22kind%22%3A%22step%22%2C%22stepId%22%3A%22opaque-step%22%7D");
+    const container = await mount("?center=work&connection=remote&context=owner&inference=run&page=records&item=%7B%22kind%22%3A%22code_run%22%2C%22codeRunId%22%3A%22opaque-code-run%22%7D");
     await act(async () => container.querySelector<HTMLButtonElement>("[data-settings]")?.click());
     expect(container.querySelector("[data-detail]")).toBeNull();
     expect(readWorkspaceUrlSnapshot(window.location.search).contextTarget).toBeNull();
@@ -93,6 +93,15 @@ describe("native AppShell navigation and startup", () => {
     state.update = { status: "available", current_product_version: "0.0.1", current_backend_version: "0.0.1", latest_product_version: "0.0.2", detail: "Perdura 0.0.2 is available.", guided_upgrade: { title: "Upgrade", summary: "Follow the guide.", steps: ["Upgrade."], primary_command: null, primary_url: null } };
     const container = await mount();
     await act(async () => container.querySelector<HTMLButtonElement>("[data-move]")?.click());
+    expect(state.pushNotice).toHaveBeenCalledTimes(1);
+  });
+  it("defers the startup upgrade notice until the restored event dialog closes", async () => {
+    state.update = { status: "available", current_product_version: "0.0.1", current_backend_version: "0.0.1", latest_product_version: "0.0.2", detail: "Perdura 0.0.2 is available." };
+    const item = encodeURIComponent(JSON.stringify({ kind: "event", eventId: "continuation", activityId: null }));
+    const container = await mount(`?center=work&connection=local&context=owner&page=records&item=${item}`);
+    expect(container.querySelector("[data-detail]")).not.toBeNull();
+    expect(state.pushNotice).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-settings]")?.click());
     expect(state.pushNotice).toHaveBeenCalledTimes(1);
   });
 });

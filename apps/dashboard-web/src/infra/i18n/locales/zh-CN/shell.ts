@@ -2,10 +2,6 @@ import type { CatalogShape } from "@/infra/i18n/catalog";
 import { shell } from "@/infra/i18n/domains/shell";
 
 export const zhCNShell = {
-  "panelColumn": {
-    "valuesEmpty": "这个 Run 还没有任何 Variable。",
-    "functionsEmpty": "这个 Run 还没有任何函数。",
-  },
   "noticeOverlay": {
     "dismissNotice": "关闭通知"
   },
@@ -19,7 +15,6 @@ export const zhCNShell = {
     "enableWithSudo": "此机器上的任务未在沙箱中运行。在 Perdura 目录运行以下命令（需要 sudo），然后重启 Perdura 即可启用：",
     "enable": "此机器上的任务未在沙箱中运行。在 Perdura 目录运行以下命令，然后重启 Perdura 即可启用：",
     "fullAccess": "完全访问不使用操作系统沙箱。",
-    "degraded": "无系统沙箱",
     "noSystemSandbox": "无系统沙箱",
     "copy": "复制",
     "copied": "已复制"

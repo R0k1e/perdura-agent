@@ -19,8 +19,6 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.telegram import adapter as telegram_module
 from perdura.plugins.gateway.common.typing_heartbeat import TypingHeartbeat
 
-pytestmark = pytest.mark.contract_family("runtime.shell")
-
 
 @pytest.mark.asyncio
 async def test_telegram_disconnect_joins_typing_before_closing_egress(

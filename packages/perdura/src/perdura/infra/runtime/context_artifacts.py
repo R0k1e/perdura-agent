@@ -3,142 +3,54 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 
-from anyio.to_thread import run_sync
-from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_transform import MessagePresentationRegistration
-from perdura.infra.plugin.message_definition_package import (
-    BuiltinPluginPackageIdentity,
-    PinnedPluginMessageDefinitionPublicationLoader,
-    PluginMessageDeclarationReader,
-    ScopedPluginPackageReader,
-)
+from perdura.infra.runtime.context_packages import require_context_packages
 from perdura.infra.runtime.context_supervisor import ContextActorArtifacts
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.definitions import (
-    context_command_definitions,
-    context_message_definitions,
-)
-from perdura.kernel.context.presentation_catalog import (
-    install_context_message_presentations,
+from perdura.kernel.context.command_table import context_commands
+from perdura.kernel.context.definitions import context_message_definitions
+from perdura.kernel.context.interrupted_request import (
+    OpenRequestReader,
+    no_open_request,
 )
 from perdura.kernel.context.skill.commands import SkillAvailability
-from perdura.kernel.delivery.definitions import DeliveryPolicyResolver
-from perdura.kernel.messaging.command import CommandDefinitionRegistry
+from perdura.kernel.execution.file_shown_messages import file_shown_message_definition
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.definition_installation import (
-    CommittedMessageDefinitionInstaller,
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    StartupMessageDefinitionLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.delivery_wake import (
-    DeliveryWakeRule,
-    keep_declared_wake,
-)
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
-from perdura.kernel.resource.definitions import (
-    ResourceCommandDependencies,
-    resource_command_definitions,
-)
-from perdura.kernel.resource.models import ResourceScope
+from perdura.kernel.resource.models import ResourceRecord
+from perdura.primitive.identities import ContextId, PluginName
 
 
-@dataclass(frozen=True)
-class ContextMessageArtifacts:
-    message_definitions: EffectiveMessageDefinitionRegistry
-    guides: MessageGuideContributionRegistry
-    publication_loader: StartupMessageDefinitionLoader
-    publication_installer: CommittedMessageDefinitionInstaller
+def build_context_message_definitions() -> EffectiveMessageDefinitionRegistry:
+    """Every Message a Context log holds; the core owns all of them."""
 
-
-def build_context_message_artifacts(
-    *,
-    instance_state: Callable[[], InstanceState],
-    instance_package_reader: ScopedPluginPackageReader,
-    message_declarations: PluginMessageDeclarationReader,
-    builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
-    builtin_definitions: tuple[MessageDefinition, ...],
-    builtin_presentations: tuple[MessagePresentationRegistration, ...],
-    wake_rule: DeliveryWakeRule = keep_declared_wake,
-) -> ContextMessageArtifacts:
     registry = MessageDefinitionRegistry()
-    for definition in (*context_message_definitions(), *builtin_definitions):
-        if definition.scope is not MessageScope.CONTEXT:
-            raise ValueError(
-                "Context bootstrap definitions require native Context scope"
-            )
+    for definition in (*context_message_definitions(), file_shown_message_definition()):
         registry.register(definition)
-    guides = MessageGuideContributionRegistry()
-    install_context_message_presentations(
-        registry=registry,
-        guide_registry=guides,
-        additional_presentations=builtin_presentations,
-    )
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(
-        registry, wake_rule=wake_rule
+    return EffectiveMessageDefinitionRegistry(registry)
+
+
+def context_actor_artifacts(
+    *,
+    instance_state: Callable[[], InstanceRows],
+    builtin_names: frozenset[PluginName],
+    skill_is_effective: SkillAvailability,
+    bytes_match: Callable[[ContextId, ResourceRecord], bool],
+    open_request: OpenRequestReader = no_open_request,
+) -> ContextActorArtifacts:
+    """What every Context owner of one Host works with."""
+
+    return ContextActorArtifacts(
+        commands=context_commands(
+            skill_is_effective=skill_is_effective,
+            bytes_match=bytes_match,
+        ),
+        message_definitions=build_context_message_definitions(),
+        require_packages=lambda rows: require_context_packages(
+            rows, instance_state().plugins, builtin_names=builtin_names
+        ),
+        open_request=open_request,
     )
-    publications = PinnedPluginMessageDefinitionPublicationLoader(
-        instance_package_reader,
-        builtin_package_identities,
-        instance_catalog=instance_state,
-        declarations=message_declarations,
-    )
-    return ContextMessageArtifacts(definitions, guides, publications, installer)
-
-
-@dataclass(frozen=True)
-class NativeContextArtifactsFactory:
-    instance_state: Callable[[], InstanceState]
-    instance_package_reader: ScopedPluginPackageReader
-    message_declarations: PluginMessageDeclarationReader
-    builtin_package_identities: frozenset[BuiltinPluginPackageIdentity]
-    builtin_definitions: tuple[MessageDefinition, ...]
-    builtin_presentations: tuple[MessagePresentationRegistration, ...]
-    resource_dependencies: ResourceCommandDependencies
-    execution_config: StepExecutionConfig
-    skill_is_effective: SkillAvailability
-    delivery_policies: DeliveryPolicyResolver
-    wake_rule: DeliveryWakeRule = keep_declared_wake
-
-    async def build(self) -> ContextActorArtifacts:
-        return await run_sync(self._build)
-
-    def _build(self) -> ContextActorArtifacts:
-        messages = build_context_message_artifacts(
-            instance_state=self.instance_state,
-            instance_package_reader=self.instance_package_reader,
-            message_declarations=self.message_declarations,
-            builtin_package_identities=self.builtin_package_identities,
-            builtin_definitions=self.builtin_definitions,
-            builtin_presentations=self.builtin_presentations,
-            wake_rule=self.wake_rule,
-        )
-        commands = CommandDefinitionRegistry()
-        for definition in (
-            *context_command_definitions(
-                self.execution_config,
-                message_definitions=messages.message_definitions,
-                skill_is_effective=self.skill_is_effective,
-                delivery_policies=self.delivery_policies,
-            ),
-            *resource_command_definitions(
-                ResourceScope.CONTEXT, self.resource_dependencies
-            ),
-        ):
-            commands.register(definition)
-        commands.close()
-        return ContextActorArtifacts(
-            commands=commands,
-            guides=messages.guides,
-            message_definitions=messages.message_definitions,
-            publication_loader=messages.publication_loader,
-            publication_installer=messages.publication_installer,
-        )

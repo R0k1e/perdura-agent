@@ -2,9 +2,9 @@
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from types import TracebackType
-from typing import Protocol, Self, runtime_checkable
-from urllib.parse import urlencode
+from typing import Final, NamedTuple, Protocol, Self, runtime_checkable
 from uuid import uuid4
 
 import anyio
@@ -30,7 +30,6 @@ from perdura.abi.plugin.gateway import (
     GatewaySession,
     GatewaySessionId,
     GatewaySessionLifecyclePort,
-    GatewaySpecSource,
     IMAccountIdentityAdapter,
     IMAccountPermissionIdentity,
     IMAdapter,
@@ -53,6 +52,7 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.gateway_catalog import build_restored_im_adapter
 from perdura.abi.plugin.gateway_profile_generation import (
+    GatewayProfileFailureKind,
     GatewayProfileFailureStage,
     GatewayProfileRuntimeFailure,
     GatewayProfileRuntimeReady,
@@ -63,10 +63,12 @@ from perdura.abi.plugin.gateway_profile_generation import (
 from perdura.abi.plugin.im_presence import (
     BotIdentityAdapter,
     IMConnectionPresence,
+    IMInboundActivity,
     IMInboundActivityRecorder,
     InboundActivityAdapter,
 )
 from perdura.abi.plugin.im_profile import IMPluginConfig, IMPluginProfileConfig
+from perdura.abi.plugin.implementation import PluginImplementationLoadError
 from perdura.abi.plugin.interaction import (
     ApprovalInteraction,
     ApprovalKind,
@@ -74,16 +76,35 @@ from perdura.abi.plugin.interaction import (
 )
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
+from perdura.abi.plugin.provider_stream_liveness import (
+    HostIsStopping,
+    ends_with_provider_stop,
+    provider_stop_marked,
+    wait_for_provider_stop,
+)
 from perdura.abi.plugin.security import SecretResolverPort
 from perdura.app.gateway_session_use_cases import GatewayProfileActivationCancelled
 from perdura.app.im_delivery_use_cases import IMDeliveryAuthorizer
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.im_ingress_envelope import AnswerNotTaken
+from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.prepared_communication_targets import (
+    approval_location,
+    approval_review_notice,
+)
+from perdura.app.provider_request import SendAttempt
+from perdura.app.secret_reads import with_secrets
+from perdura.app.source_retries import SourceNotices
+from perdura.app.source_supervision import SupervisedSource
+from perdura.infra.plugin.validation_rules import check_python_dependencies
+from perdura.infra.runtime.gateway.account_connection import (
+    open_account,
+    received_until_stop,
+)
 from perdura.infra.runtime.gateway.im_connection_retry import (
     INITIAL_CONNECT_ATTEMPTS,
     transient_connection_failure,
 )
 from perdura.infra.runtime.gateway.im_operation_port import IMTransportControlPort
-from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.kernel.instance.im_discovery_models import IMDiscoveryRecord
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import (
@@ -97,10 +118,6 @@ from perdura.primitive.text_redaction import sanitize_diagnostic_text
 from transitions import Machine
 
 
-class IMProviderRegistry(GatewaySpecSource, Protocol):
-    def resolve_delivery_policy(self, provider: str) -> DeliveryPolicy: ...
-
-
 class IMAdapterConfigPort(Protocol):
     def restored_config(self, profile: GatewayProfile) -> dict[str, object]: ...
 
@@ -110,6 +127,8 @@ class IMAdapterConfigPort(Protocol):
 
     def missing_configuration(self, profile: GatewayProfile) -> str | None: ...
 
+    def prohibition(self, profile: GatewayProfile) -> str | None: ...
+
     def is_profile_enabled(self, profile: GatewayProfile) -> bool: ...
 
     def credential_fingerprint(self, profile: GatewayProfile) -> str: ...
@@ -118,8 +137,12 @@ class IMAdapterConfigPort(Protocol):
     def secret_resolver(self) -> SecretResolverPort: ...
 
 
-class IMAccountNotConfigured(ValueError):
-    """An account is recorded, but no accepted configuration connects it."""
+class IMAccountCannotConnect(ValueError):
+    """An account is recorded, but only a person's change can connect it."""
+
+
+class IMAccountLacksDependencies(RuntimeError):
+    """The Plugin of an account needs packages that are not installed."""
 
 
 class IMIngressPort(Protocol):
@@ -163,10 +186,10 @@ class GatewayProfileCredentialPort(Protocol):
 
 
 @runtime_checkable
-class GatewayProfileConfigurationPort(Protocol):
-    """Optional builder capability: why a profile has nothing to connect with."""
+class GatewayProfileRefusalPort(Protocol):
+    """Optional builder capability: why only a person can let a profile connect."""
 
-    def missing_configuration(self, profile: GatewayProfile) -> str | None: ...
+    def refusal(self, profile: GatewayProfile) -> str | None: ...
 
 
 @runtime_checkable
@@ -198,19 +221,7 @@ class IMSourceFailurePort(Protocol):
     reconnect, that it is restored.
     """
 
-    async def source_contexts(
-        self, profile: GatewayProfile
-    ) -> tuple[ContextId, ...]: ...
-
-    async def state_source(
-        self,
-        profile: GatewayProfile,
-        context_ids: tuple[ContextId, ...],
-        *,
-        handling: SourceHandling,
-        occurrence: str,
-        reason: str = "",
-    ) -> None: ...
+    def source(self, profile: GatewayProfile) -> SupervisedSource: ...
 
 
 class GatewayProfileFailureReporter(Protocol):
@@ -278,24 +289,37 @@ class _ProfileLifecycle:
 
 @dataclass(frozen=True)
 class RestoredIMAdapterBuilder(IMAdapterBuilder):
-    registry: GatewaySpecSource
+    registry: PluginRegistry
     config: IMAdapterConfigPort
     ingress_queues: IngressQueuesConfig
     public_base_url: str
 
     def build(self, profile: GatewayProfile) -> IMAdapter:
-        return build_restored_im_adapter(
-            self.registry,
-            profile.platform,
-            self.config.restored_config(profile),
-            secret_resolver=self.config.secret_resolver,
-            ingress_queues=self.ingress_queues,
-            public_base_url=self.public_base_url,
-            connection_name=profile.connection_name,
-        )
+        try:
+            return build_restored_im_adapter(
+                self.registry,
+                profile.platform,
+                self.config.restored_config(profile),
+                secret_resolver=self.config.secret_resolver,
+                ingress_queues=self.ingress_queues,
+                public_base_url=self.public_base_url,
+                connection_name=profile.connection_name,
+            )
+        except (ImportError, PluginImplementationLoadError) as error:
+            if any(
+                check_python_dependencies(package.manifest)
+                for package in self.registry.list_plugin_packages()
+                if package.manifest.name == profile.platform
+            ):
+                raise IMAccountLacksDependencies(str(error)) from error
+            raise
 
-    def missing_configuration(self, profile: GatewayProfile) -> str | None:
-        return self.config.missing_configuration(profile)
+    def refusal(self, profile: GatewayProfile) -> str | None:
+        """It has no configuration, or a stored rule forbids it."""
+
+        return self.config.missing_configuration(profile) or self.config.prohibition(
+            profile
+        )
 
     def saved_settings(self, profile: GatewayProfile) -> object:
         if self.config.missing_configuration(profile) is not None:
@@ -317,13 +341,23 @@ class RestoredIMAdapterBuilder(IMAdapterBuilder):
         return self.config.credential_fingerprint(profile)
 
 
+# How long the Host or a Context opens with a saved account before it goes on.
+_OPENER_WAIT_SECONDS: Final = 5.0
+
+
 @dataclass(frozen=True)
 class _Reconnect:
-    """One background reconnect of a connection that failed as a whole."""
+    """One start of a saved connection, or its reconnect after it failed as a whole."""
 
     profile: GatewayProfile
     settings: object
     cancel_scope: anyio.CancelScope
+    waiters: dict[ContextId, Callable[[], None]] = field(default_factory=dict)
+
+    def wake_senders(self) -> None:
+        for wake in self.waiters.values():
+            wake()
+        self.waiters.clear()
 
 
 @dataclass(frozen=True)
@@ -338,6 +372,19 @@ class _LiveAdapter:
     activity: IMInboundActivityRecorder
     permission_identity: IMAccountPermissionIdentity | None
     credentials: str | None = None
+
+
+# How many notices about untaken answers a Host remembers as told.
+_TOLD_UNTAKEN_KEPT = 1_024
+
+
+class _UntakenNotice(NamedTuple):
+    """What a chat is told of the answers to one card that had no effect."""
+
+    profile_id: GatewayProfileId
+    chat_id: str
+    card: str
+    told: str
 
 
 class IMAdapterRuntime(IMTransportControlPort):
@@ -358,7 +405,16 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._failure_reporter = failure_reporter
         self._source_failures = source_failures
         self._dashboard_base_url = dashboard_base_url.rstrip("/")
+        self._told_untaken: dict[_UntakenNotice, None] = {}
         self._reconnects: dict[GatewayProfileId, _Reconnect] = {}
+        # Kept from one reconnect of a connection to the next. A person who
+        # connects or disconnects one starts its retries afresh.
+        self._source_notices: dict[GatewayProfileId, SourceNotices] = {}
+        # The accounts a person disconnected, with the settings each had.
+        self._disconnected: dict[GatewayProfileId, object] = {}
+        # Accounts whose optional SDK was absent in this Host process; only a
+        # restarted Host loads newly installed Plugin dependencies.
+        self._missing_dependency: set[GatewayProfileId] = set()
         self._profile_locks: dict[tuple[str, str], anyio.Lock] = {}
         self._closing = False
         self._task_group_manager = anyio.create_task_group()
@@ -366,6 +422,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._owns_task_group = task_group is None
         self._live: dict[GatewayProfileId, _LiveAdapter] = {}
         self._statuses: dict[GatewayProfileId, GatewayProfileRuntimeStatus] = {}
+        # Why an account may not connect until a person changes something.
+        self._refused: dict[GatewayProfileId, tuple[GatewayProfile, str]] = {}
 
     def replace_builder_for_future_connections(self, builder: IMAdapterBuilder) -> None:
         """Use fresh configuration when this runtime connects another profile.
@@ -380,6 +438,7 @@ class IMAdapterRuntime(IMTransportControlPort):
         live = self._live.get(profile_id)
         ready = status is GatewayProfileRuntimeStatus.READY
         failed = status is GatewayProfileRuntimeStatus.FAILED
+        _, refused = self._refused.get(profile_id, (None, ""))
         return {
             "status": im_profile_status(
                 failed=failed,
@@ -389,10 +448,12 @@ class IMAdapterRuntime(IMTransportControlPort):
             "generation_id": "" if live is None else str(live.generation_id),
             "failure_stage": "",
             "last_error_type": "",
-            "last_error": "",
+            "last_error": refused,
             "guide": (
                 (
-                    "It reconnects in the background; correct the reported cause, "
+                    "It connects again by itself once that is changed."
+                    if refused
+                    else "It reconnects in the background; correct the reported cause, "
                     "or disconnect it to stop reconnecting."
                     if profile_id in self._reconnects
                     else "Correct the reported cause and explicitly reconnect this profile."
@@ -430,38 +491,122 @@ class IMAdapterRuntime(IMTransportControlPort):
         """Connect a profile now; an explicit connect replaces a background one."""
 
         self._stop_reconnect(profile.profile_id)
-        await self._connect(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
+        self._notices(profile).start_afresh()
+        self._missing_dependency.discard(profile.profile_id)
+        async with self._profile_lock(profile.platform, profile.connection_name):
+            self._disconnected.pop(profile.profile_id, None)
+            await self._connect_serialized(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
+            if (refused := self._refused.get(profile.profile_id)) is not None:
+                raise IMAccountCannotConnect(refused[1])
+        self._tell_the_end(profile)
+
+    def _tell_the_end(self, profile: GatewayProfile) -> None:
+        """Tell who was told of an outage, by an earlier Host too, that it is over."""
+
+        if profile.profile_id in self._live:
+            self._start_reconnect(profile, "")
 
     async def restore(self, profile: GatewayProfile) -> None:
         """Start a saved account that the Host or its Context opens with.
 
         A failure is stated on the account and left to the background
-        reconnect, so it holds back neither the opener nor other accounts.
+        reconnect, so it holds back neither the opener nor other accounts. One
+        that takes longer than ``_OPENER_WAIT_SECONDS``, as when its credential
+        is in a store that asks a person, goes on without the opener. An
+        account that was disconnected stays so while its settings are the same.
         """
 
+        if profile.profile_id in self._missing_dependency:
+            return
         pending = self._reconnects.get(profile.profile_id)
         if pending is not None:
             if pending.settings == self._saved_settings(profile):
                 return
             # A person changed what is saved; it is tried without the delay.
             self._stop_reconnect(profile.profile_id)
+        started = _Reconnect(
+            profile=profile,
+            settings=self._saved_settings(profile),
+            cancel_scope=anyio.CancelScope(),
+        )
+        self._reconnects[profile.profile_id] = started
+        ended = anyio.Event()
+        errors: list[Exception] = []
+        opener_left = False
+
+        async def go_on() -> None:
+            try:
+                with started.cancel_scope, ends_with_provider_stop():
+                    await self._restore_now(profile)
+            except Exception as error:
+                errors.append(error)
+                if opener_left:
+                    logger.exception(
+                        "[gateway-runtime] account not restored platform={!r} "
+                        "profile={!r}",
+                        profile.platform,
+                        profile.connection_name,
+                    )
+            finally:
+                if self._reconnects.get(profile.profile_id) is started:
+                    del self._reconnects[profile.profile_id]
+                    started.wake_senders()
+                ended.set()
+
+        self._require_task_group().start_soon(go_on)
         try:
-            await self._connect(profile)
+            with anyio.move_on_after(_OPENER_WAIT_SECONDS):
+                await ended.wait()
+        except anyio.get_cancelled_exc_class():
+            started.cancel_scope.cancel()
+            with anyio.CancelScope(shield=True):
+                await ended.wait()
+            raise
+        opener_left = not ended.is_set()
+        if errors:
+            raise errors[0]
+
+    async def _restore_now(self, profile: GatewayProfile) -> None:
+        try:
+            async with self._profile_lock(profile.platform, profile.connection_name):
+                if profile.profile_id in self._disconnected:
+                    settings = self._disconnected[profile.profile_id]
+                    if settings == self._saved_settings(profile):
+                        return
+                    del self._disconnected[profile.profile_id]
+                was_live = profile.profile_id in self._live
+                await self._connect_serialized(profile, attempts=1)
+            if not was_live:
+                self._tell_the_end(profile)
+        except HostIsStopping:
+            return
         except Exception as error:
             if self.profile_status(profile.profile_id) is not (
                 GatewayProfileRuntimeStatus.FAILED
             ):
                 raise
-            logger.warning(
-                "[gateway-runtime] account not restored; reconnecting in the "
-                "background platform={!r} profile={!r} exception_type={!r}",
-                profile.platform,
-                profile.connection_name,
-                type(error).__qualname__,
-            )
-            self._start_reconnect(
-                profile, f"connecting it failed ({type(error).__name__})"
-            )
+            if isinstance(error, IMAccountLacksDependencies):
+                self._missing_dependency.add(profile.profile_id)
+                logger.warning(
+                    "[gateway-runtime] account not restored because an optional "
+                    "dependency is missing; platform={!r} profile={!r} "
+                    "exception_type={!r} detail={}",
+                    profile.platform,
+                    profile.connection_name,
+                    type(error).__qualname__,
+                    error,
+                )
+                reason = "packages that its Plugin needs are not installed"
+            else:
+                logger.warning(
+                    "[gateway-runtime] account not restored; reconnecting in the "
+                    "background platform={!r} profile={!r} exception_type={!r}",
+                    profile.platform,
+                    profile.connection_name,
+                    type(error).__qualname__,
+                )
+                reason = f"connecting it failed ({type(error).__name__})"
+            self._start_reconnect(profile, reason)
 
     def _saved_settings(self, profile: GatewayProfile) -> object:
         return (
@@ -469,10 +614,6 @@ class IMAdapterRuntime(IMTransportControlPort):
             if isinstance(self._builder, GatewayProfileSettingsPort)
             else None
         )
-
-    async def _connect(self, profile: GatewayProfile, *, attempts: int = 1) -> None:
-        async with self._profile_lock(profile.platform, profile.connection_name):
-            await self._connect_serialized(profile, attempts=attempts)
 
     def _profile_lock(self, platform: str, name: str) -> anyio.Lock:
         # One lock per connection for this runtime lifetime: a released one may
@@ -482,16 +623,17 @@ class IMAdapterRuntime(IMTransportControlPort):
     async def _connect_serialized(
         self, profile: GatewayProfile, *, attempts: int
     ) -> None:
-        missing = (
-            self._builder.missing_configuration(profile)
-            if isinstance(self._builder, GatewayProfileConfigurationPort)
+        refusal = (
+            self._builder.refusal(profile)
+            if isinstance(self._builder, GatewayProfileRefusalPort)
             else None
         )
-        if missing is not None:
-            # Only a person can configure the account again, so this is stated
-            # on the account and holds back neither the Host nor other accounts.
-            await self._state_not_configured(profile, missing)
+        if refusal is not None:
+            # Only a person can change this, so it is stated on the account
+            # and holds back neither the Host nor other accounts.
+            await self._state_refused(profile, refusal)
             return
+        self._refused.pop(profile.profile_id, None)
         credentials = (
             self._builder.credential_fingerprint(profile)
             if isinstance(self._builder, GatewayProfileCredentialPort)
@@ -540,18 +682,15 @@ class IMAdapterRuntime(IMTransportControlPort):
             )
             activity = IMInboundActivityRecorder()
             for attempt in range(1, attempts + 1):
-                adapter = self._builder.build(profile)
-                if isinstance(adapter, InboundActivityAdapter):
-                    adapter.record_inbound_activity(activity)
+                built = await with_secrets(partial(self._builder.build, profile))
+                if isinstance(built, InboundActivityAdapter):
+                    built.record_inbound_activity(activity)
                 try:
-                    await adapter.connect()
+                    adapter = await open_account(built)
                 except Exception as error:
                     if attempt == attempts or not transient_connection_failure(error):
                         raise
-                    # Release partial acquisition before building the next transport.
-                    await adapter.disconnect()
-                    adapter = None
-                    await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(attempt))
+                    await wait_for_provider_stop(SOURCE_RETRY_BACKOFF.delay(attempt))
                 else:
                     break
             if adapter is None:
@@ -590,6 +729,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                 credentials=credentials,
             )
             self._live[profile.profile_id] = live
+            if (pending := self._reconnects.get(profile.profile_id)) is not None:
+                pending.wake_senders()
             task_group.start_soon(self._consume, live)
             await live.started.wait()
         except BaseException as error:
@@ -598,7 +739,10 @@ class IMAdapterRuntime(IMTransportControlPort):
                     live.cancel_scope.cancel()
                     await live.finished.wait()
                     self._live.pop(profile.profile_id, None)
-                if lifecycle.status in {
+                if provider_stop_marked():
+                    lifecycle.stop()
+                    lifecycle.close()
+                elif lifecycle.status in {
                     GatewayProfileRuntimeStatus.STARTING,
                     GatewayProfileRuntimeStatus.READY,
                 }:
@@ -612,6 +756,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                         "IM adapter acquisition and cleanup failed",
                         [error, cleanup_error],
                     ) from None
+                if lifecycle.status is GatewayProfileRuntimeStatus.CLOSED:
+                    raise
                 await self._report_failure_safely(
                     profile=profile,
                     generation_id=generation_id,
@@ -624,25 +770,27 @@ class IMAdapterRuntime(IMTransportControlPort):
                 )
             raise
 
-    async def _state_not_configured(
-        self, profile: GatewayProfile, missing: str
-    ) -> None:
+    async def _state_refused(self, profile: GatewayProfile, refusal: str) -> None:
+        # Every visit of an open Context asks again; the same answer is known.
+        if self._refused.get(profile.profile_id) == (profile, refusal):
+            return
         running = self._live.get(profile.profile_id)
         if running is not None:
             await self._close_live(running)
         self._statuses[profile.profile_id] = GatewayProfileRuntimeStatus.FAILED
+        self._refused[profile.profile_id] = (profile, refusal)
         logger.warning(
-            "[gateway-runtime] profile not configured; skip connect "
+            "[gateway-runtime] profile may not connect "
             "platform={!r} profile={!r} cause={!r}",
             profile.platform,
             profile.connection_name,
-            missing,
+            refusal,
         )
         await self._report_failure_safely(
             profile=profile,
             generation_id=RuntimeGenerationId(uuid4().hex),
             stage=GatewayProfileFailureStage.CONNECT,
-            error=IMAccountNotConfigured(missing),
+            error=IMAccountCannotConnect(refusal),
         )
 
     async def disconnect(self, *, platform: str, name: str) -> JsonObject:
@@ -658,6 +806,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         )
         for profile_id in reconnecting:
             # A person's disconnect ends the background reconnect.
+            self._disconnected[profile_id] = self._reconnects[profile_id].settings
+            self._notices(self._reconnects[profile_id].profile).start_afresh()
             self._stop_reconnect(profile_id)
             if profile_id not in self._live:
                 self._statuses.pop(profile_id, None)
@@ -675,6 +825,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                 f"platform={platform!r} name={name!r} matches={len(matches)}"
             )
         live = matches[0]
+        self._disconnected[live.profile.profile_id] = self._saved_settings(live.profile)
+        self._notices(live.profile).start_afresh()
         await self._close_live(live)
         return {"platform": platform, "name": name, "status": "disconnected"}
 
@@ -689,9 +841,21 @@ class IMAdapterRuntime(IMTransportControlPort):
     def presence(
         self, awaiting_first_message: Callable[[GatewayProfile], bool]
     ) -> tuple[IMConnectionPresence, ...]:
-        """Each live connection as a person needs to see it."""
+        """Each live connection, and each refused one with the reason."""
 
-        return tuple(
+        refused = tuple(
+            IMConnectionPresence(
+                platform=profile.platform,
+                name=profile.connection_name,
+                owner=profile.owner,
+                identity=None,
+                awaiting_first_message=False,
+                activity=IMInboundActivity(),
+                refusal=refusal,
+            )
+            for profile, refusal in self._refused.values()
+        )
+        return refused + tuple(
             IMConnectionPresence(
                 platform=live.profile.platform,
                 name=live.profile.connection_name,
@@ -730,16 +894,6 @@ class IMAdapterRuntime(IMTransportControlPort):
             )
         return live.permission_identity
 
-    def _approval_location(self, context_id: ContextId) -> str:
-        return (
-            f"{self._dashboard_base_url}/dashboard/ui?"
-            + urlencode(
-                {"center": "work", "connection": "local", "context": str(context_id)}
-            )
-            if self._dashboard_base_url
-            else f"Dashboard workspace {context_id}"
-        )
-
     def _approval_notice(
         self,
         interaction: ApprovalInteraction,
@@ -748,10 +902,38 @@ class IMAdapterRuntime(IMTransportControlPort):
     ) -> str:
         return (
             f"{interaction.title}\n\n{interaction.body}\n\n"
-            f"Review this request on its Dashboard card: {self._approval_location(context_id)}\n"
-            f"Request: {request_message_id}\n"
-            "This carrier has no approval buttons. A chat reply does not grant authority."
+            + approval_review_notice(
+                approval_location(self._dashboard_base_url, context_id),
+                request_message_id,
+            )
+            + "This carrier has no approval buttons. A chat reply does not grant authority."
         )
+
+    def defer_delivery(
+        self,
+        profile_id: GatewayProfileId,
+        context_id: ContextId,
+        wake: Callable[[], None],
+    ) -> bool:
+        """Join the connection in progress without starting a provider attempt."""
+        pending = self._reconnects.get(profile_id)
+        if (
+            pending is None
+            or profile_id in self._missing_dependency
+            or self._ready_adapter(profile_id) is not None
+        ):
+            return False
+        pending.waiters[context_id] = wake
+        return True
+
+    def _ready_adapter(self, profile_id: GatewayProfileId) -> _LiveAdapter | None:
+        live = self._live.get(profile_id)
+        if (
+            live is None
+            or live.lifecycle.status is not GatewayProfileRuntimeStatus.READY
+        ):
+            return None
+        return live
 
     async def send_delivery(
         self,
@@ -764,7 +946,7 @@ class IMAdapterRuntime(IMTransportControlPort):
         expected_account: MessagingAccountPermissionObject | None,
         interaction: Interaction | None,
         request_message_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
         authorize: IMDeliveryAuthorizer | None = None,
     ) -> IMSendResult:
         parsed = parse_endpoint_id(endpoint_id)
@@ -773,15 +955,19 @@ class IMAdapterRuntime(IMTransportControlPort):
                 "IMAdapterRuntime.send_delivery requires an IM EndpointId; "
                 f"endpoint_id={endpoint_id!r}"
             )
-        live = self._live.get(profile_id)
+        live = self._ready_adapter(profile_id)
         if (
             live is None
             or live.profile.owner != profile_owner
             or live.profile.platform != parsed.platform
             or live.profile.connection_name != parsed.connection
         ):
-            raise RuntimeError(
-                "IM delivery profile is unavailable or does not match its captured owner and endpoint"
+            raise ProviderDeliveryError(
+                ProviderDeliveryFailure(
+                    category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
+                    detail="IM delivery profile is unavailable or does not match its captured owner and endpoint",
+                    possibly_delivered=False,
+                )
             )
         if expected_account is not None and (
             expected_account.owner != profile_owner
@@ -791,8 +977,12 @@ class IMAdapterRuntime(IMTransportControlPort):
             or live.permission_identity.principal != expected_account.account_identity
             or live.permission_identity.service != expected_account.service_identity
         ):
-            raise PermissionError(
-                "Frozen IM delivery account or service does not match the connected adapter"
+            raise ProviderDeliveryError(
+                ProviderDeliveryFailure(
+                    category=DeliveryErrorCategory.AUTHENTICATION,
+                    detail="Frozen IM delivery account or service does not match the connected adapter",
+                    possibly_delivered=False,
+                )
             )
         if parsed.session != request.chat_id:
             raise ValueError("IM delivery request differs from its frozen counterpart")
@@ -822,10 +1012,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                 ) from error
             # Current lineage acquisition may await. A replacement transport
             # cannot inherit the original adapter's authenticated identity.
-            if (
-                self._live.get(profile_id) is not live
-                or live.lifecycle.status is not GatewayProfileRuntimeStatus.READY
-            ):
+            if self._ready_adapter(profile_id) is not live:
                 raise ProviderDeliveryError(
                     ProviderDeliveryFailure(
                         category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
@@ -844,7 +1031,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                 update={
                     "body": (
                         f"{interaction.body}\n\nReview this request on its Dashboard card: "
-                        f"{self._approval_location(context_id)}\nRequest: {request_message_id}"
+                        f"{approval_location(self._dashboard_base_url, context_id)}\nRequest: {request_message_id}"
                     )
                 }
             )
@@ -909,10 +1096,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                 ),
                 raw={},
             )
-        if (
-            self._live.get(profile_id) is not live
-            or live.lifecycle.status is not GatewayProfileRuntimeStatus.READY
-        ):
+        if self._ready_adapter(profile_id) is not live:
             raise ProviderDeliveryError(
                 ProviderDeliveryFailure(
                     category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
@@ -958,12 +1142,6 @@ class IMAdapterRuntime(IMTransportControlPort):
             )
         adapter.require_interaction_supported(interaction)
 
-    def supports_idempotency(self, provider: str) -> bool:
-        """Built-in IM transports expose no cross-restart send idempotency."""
-
-        del provider
-        return False
-
     async def aclose(self) -> None:
         self._closing = True
         for profile_id in tuple(self._reconnects):
@@ -997,7 +1175,7 @@ class IMAdapterRuntime(IMTransportControlPort):
             "IMAdapterRuntime._consume",
         )
         try:
-            async for event in live.adapter.events():
+            async for event in received_until_stop(live.adapter.events()):
                 live.activity.received()
                 try:
                     result = await self._ingress.ingest_provider_event(
@@ -1011,6 +1189,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                     # failing: drop it, record why, keep the connection.
                     _record_refused_event(live, event, refusal)
                     live.activity.dropped(refusal.kind.value)
+                    if isinstance(refusal, AnswerNotTaken):
+                        self.tell_untaken_answer(live.profile, event.chat_id, refusal)
                     if isinstance(live.adapter, AcknowledgingIMAdapter):
                         await live.adapter.acknowledge(event)
                     continue
@@ -1034,6 +1214,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                     and isinstance(live.adapter, TypingCapableAdapter)
                 ):
                     live.adapter.begin_typing(event.chat_id)
+            if not live.cancel_scope.cancel_called and not provider_stop_marked():
+                raise ConnectionError("The inbound chat stream ended unexpectedly")
         except Exception as error:
             logger.opt(exception=error).critical(
                 "[gateway-runtime] consumer escaped platform={!r} profile={!r} "
@@ -1048,6 +1230,53 @@ class IMAdapterRuntime(IMTransportControlPort):
                 live,
                 stage=GatewayProfileFailureStage.CONSUME,
                 error=error,
+            )
+
+    def tell_untaken_answer(
+        self, profile: GatewayProfile, chat_id: str, refusal: AnswerNotTaken
+    ) -> None:
+        """Answer in the chat a press that had no effect; nobody waits for it.
+
+        Once for each card and answer: a chat reads what its members press.
+        """
+
+        live = self._live.get(profile.profile_id)
+        if live is None or self._task_group is None:
+            logger.warning(
+                "[gateway-runtime] a refused answer was not told; no live "
+                "connection platform={!r} profile={!r}",
+                profile.platform,
+                profile.connection_name,
+            )
+            return
+        notice = _UntakenNotice(
+            profile.profile_id, chat_id, refusal.request_reference, refusal.told
+        )
+        if notice in self._told_untaken:
+            return
+        self._told_untaken[notice] = None
+        if len(self._told_untaken) > _TOLD_UNTAKEN_KEPT:
+            del self._told_untaken[next(iter(self._told_untaken))]
+        self._task_group.start_soon(self._tell, live, notice)
+
+    async def _tell(self, live: _LiveAdapter, notice: _UntakenNotice) -> None:
+        told = notice.told
+        if self._dashboard_base_url:
+            told += (
+                " Open requests are on your Dashboard: "
+                f"{self._dashboard_base_url}/dashboard/ui"
+            )
+        try:
+            await live.adapter.send(IMSendRequest(chat_id=notice.chat_id, text=told))
+        except Exception as error:
+            # The next press may tell it.
+            self._told_untaken.pop(notice, None)
+            logger.warning(
+                "[gateway-runtime] a refused answer was not told platform={!r} "
+                "profile={!r} exception_type={!r}",
+                live.profile.platform,
+                live.profile.connection_name,
+                type(error).__qualname__,
             )
 
     async def _fail_live(
@@ -1102,90 +1331,61 @@ class IMAdapterRuntime(IMTransportControlPort):
         pending = self._reconnects.pop(profile_id, None)
         if pending is not None:
             pending.cancel_scope.cancel()
+            pending.wake_senders()
 
     async def _reconnect(self, pending: _Reconnect, reason: str) -> None:
         """Reconnect a failed connection with the shared backoff, telling its Contexts.
 
-        The routed Contexts are told once that the connection is unavailable,
-        and once that it is restored when a reconnect becomes ready. An
-        explicit connect or disconnect, a disabled profile or `aclose` ends it.
+        The routed Contexts are told once that the connection is unavailable, if
+        that lasts, and once that it is restored when a reconnect becomes ready
+        (`SourceNotices`). An explicit connect or
+        disconnect, a disabled profile, `aclose` or the Host's stop ends it. One
+        whose Plugin lacks packages is only told of: the next Host connects it.
         """
 
         profile = pending.profile
-        episode = uuid4().hex
         try:
-            with pending.cancel_scope:
-                contexts = await self._source_contexts(profile)
-                await self._state_source(
-                    profile, contexts, SourceHandling.UNAVAILABLE, episode, reason
-                )
-                failures = 0
+            with pending.cancel_scope, ends_with_provider_stop():
+                notices = self._notices(profile)
                 while profile.profile_id not in self._live:
-                    failures += 1
-                    await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(failures))
+                    delay = await notices.failed(reason)
+                    await anyio.sleep(delay)
+                    if profile.profile_id in self._missing_dependency:
+                        continue
                     try:
-                        await self._connect(profile)
+                        async with self._profile_lock(
+                            profile.platform, profile.connection_name
+                        ):
+                            await self._connect_serialized(profile, attempts=1)
+                    except HostIsStopping:
+                        return
                     except Exception as error:
                         logger.warning(
                             "[gateway-runtime] background reconnect failed "
                             "platform={!r} profile={!r} attempt={} exception_type={!r}",
                             profile.platform,
                             profile.connection_name,
-                            failures,
+                            notices.retries.failures,
                             type(error).__qualname__,
                         )
                         continue
                     if profile.profile_id not in self._live:
-                        # Its configuration was disabled; nothing to reconnect.
+                        # Its configuration was disabled, or the new connection
+                        # failed too and has a reconnect of its own.
                         return
-                await self._state_source(
-                    profile, contexts, SourceHandling.RESTORED, episode
-                )
+                await notices.restored()
         finally:
             if self._reconnects.get(profile.profile_id) is pending:
                 del self._reconnects[profile.profile_id]
+                pending.wake_senders()
 
-    async def _source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
-        port = self._source_failures
-        if port is None:
-            return ()
-        try:
-            return await port.source_contexts(profile)
-        except Exception as error:
-            logger.opt(exception=error).warning(
-                "[gateway-runtime] routed Contexts unreadable platform={!r} profile={!r}",
-                profile.platform,
-                profile.connection_name,
-            )
-            return ()
-
-    async def _state_source(
-        self,
-        profile: GatewayProfile,
-        contexts: tuple[ContextId, ...],
-        handling: SourceHandling,
-        episode: str,
-        reason: str = "",
-    ) -> None:
-        port = self._source_failures
-        if port is None or not contexts:
-            return
-        try:
-            await port.state_source(
-                profile,
-                contexts,
-                handling=handling,
-                occurrence=episode,
-                reason=reason,
-            )
-        except Exception as error:
-            logger.opt(exception=error).warning(
-                "[gateway-runtime] source fact not committed platform={!r} "
-                "profile={!r} handling={}",
-                profile.platform,
-                profile.connection_name,
-                handling.value,
-            )
+    def _notices(self, profile: GatewayProfile) -> SourceNotices:
+        notices = self._source_notices.get(profile.profile_id)
+        if notices is None:
+            port = self._source_failures
+            notices = SourceNotices(None if port is None else port.source(profile))
+            self._source_notices[profile.profile_id] = notices
+        return notices
 
     async def _close_live(self, live: _LiveAdapter) -> None:
         live.cancel_scope.cancel()
@@ -1220,6 +1420,11 @@ class IMAdapterRuntime(IMTransportControlPort):
             connection_name=profile.connection_name,
             generation_id=generation_id,
             stage=stage,
+            kind=(
+                GatewayProfileFailureKind.MISSING_DEPENDENCY
+                if isinstance(error, IMAccountLacksDependencies)
+                else GatewayProfileFailureKind.OTHER
+            ),
             error_type=type(error).__qualname__,
             error_message=sanitize_diagnostic_text(str(error)),
         )
@@ -1244,7 +1449,9 @@ class IMAdapterRuntime(IMTransportControlPort):
         generation_id: RuntimeGenerationId,
     ) -> None:
         reporter = self._failure_reporter
-        if reporter is None:
+        # The next Host states what ended with this one: a stopping Instance
+        # takes no new Command, and a killed one never could.
+        if reporter is None or provider_stop_marked():
             return
         stopped = GatewayProfileRuntimeStopped(
             profile_id=profile.profile_id,
@@ -1379,15 +1586,6 @@ class RuntimeGatewaySessionProjection(GatewaySessionLifecyclePort):
             )
         self.profiles_by_id[profile.profile_id] = profile
 
-    async def remove_profile(
-        self, profile_id: GatewayProfileId, *, operation_id: OperationId
-    ) -> None:
-        del operation_id
-        profile = self.profiles_by_id.get(profile_id)
-        if profile is None:
-            raise ValueError("Cannot retire an unknown IM profile")
-        self.profiles_by_id[profile_id] = profile.model_copy(update={"retired": True})
-
     async def register(
         self,
         session: GatewaySession,
@@ -1422,7 +1620,7 @@ class _ScopedIMRuntimeHolder:
     owner: IMProfileOwner
     sessions: RuntimeGatewaySessionProjection
     transport: IMAdapterRuntime
-    registry: IMProviderRegistry
+    registry: PluginRegistry
 
 
 @dataclass(frozen=True)
@@ -1759,8 +1957,8 @@ class ScopedIMRuntimeSupervisor:
     def __init__(
         self,
         *,
-        registry: IMProviderRegistry,
-        registry_factory: Callable[[IMProfileOwner], Awaitable[IMProviderRegistry]],
+        registry: PluginRegistry,
+        registry_factory: Callable[[IMProfileOwner], Awaitable[PluginRegistry]],
         ingress_queues: IngressQueuesConfig,
         public_base_url: str,
         instance_activator: ScopedProfileActivator,
@@ -1780,9 +1978,11 @@ class ScopedIMRuntimeSupervisor:
         delivery_authorizer: IMDeliveryAuthorizer,
         discovery_records: Callable[[], tuple[IMDiscoveryRecord, ...]],
         context_is_open: Callable[[ContextId], bool],
+        wake_context: Callable[[ContextId], None],
     ) -> None:
         self._registry = registry
         self._context_is_open = context_is_open
+        self._wake_context = wake_context
         self._registry_factory = registry_factory
         self._ingress_queues = ingress_queues
         self._public_base_url = public_base_url
@@ -1973,9 +2173,6 @@ class ScopedIMRuntimeSupervisor:
             selection=await self._effective_profiles(context_id, run_id),
         )
 
-    def supports_idempotency(self, provider: str) -> bool:
-        return self._instance_transport.supports_idempotency(provider)
-
     def bound_account_permission_identity(
         self, *, profile_id: GatewayProfileId, owner: IMProfileOwner
     ) -> IMAccountPermissionIdentity:
@@ -1988,6 +2185,20 @@ class ScopedIMRuntimeSupervisor:
             profile_id=profile_id, owner=owner
         )
 
+    def defer_delivery(
+        self, context_id: ContextId, profile_id: GatewayProfileId, owner: IMProfileOwner
+    ) -> bool:
+        transport = self._delivery_transport(owner)
+        return transport is not None and transport.defer_delivery(
+            profile_id, context_id, partial(self._wake_context, context_id)
+        )
+
+    def _delivery_transport(self, owner: IMProfileOwner) -> IMAdapterRuntime | None:
+        if owner.scope is OwnerScopeKind.INSTANCE:
+            return self._instance_transport
+        holder = self._holders.get(_runtime_owner_key(owner))
+        return None if holder is None else holder.transport
+
     async def send_delivery(
         self,
         request: IMSendRequest,
@@ -1999,7 +2210,7 @@ class ScopedIMRuntimeSupervisor:
         expected_account: MessagingAccountPermissionObject | None,
         interaction: Interaction | None,
         request_message_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> IMSendResult:
         parsed = parse_endpoint_id(endpoint_id)
         if parsed is None or parsed.kind is not EndpointKind.IM:
@@ -2007,16 +2218,15 @@ class ScopedIMRuntimeSupervisor:
                 "ScopedIMRuntimeSupervisor.send_delivery requires an IM endpoint; "
                 f"endpoint_id={endpoint_id!r}"
             )
-        transport = (
-            self._instance_transport
-            if profile_owner.scope is OwnerScopeKind.INSTANCE
-            else self._holder_for_owner(profile_owner).transport
-        )
-        if (
-            transport.profile_status(profile_id)
-            is not GatewayProfileRuntimeStatus.READY
-        ):
-            raise RuntimeError("The exact IM profile owner has no ready transport")
+        transport = self._delivery_transport(profile_owner)
+        if transport is None:
+            raise ProviderDeliveryError(
+                ProviderDeliveryFailure(
+                    category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
+                    detail="The IM profile owner has no live transport",
+                    possibly_delivered=False,
+                )
+            )
         return await transport.send_delivery(
             request,
             context_id=context_id,
@@ -2029,6 +2239,18 @@ class ScopedIMRuntimeSupervisor:
             native_delivery=native_delivery,
             authorize=self._delivery_authorizer,
         )
+
+    def tell_untaken_answer(
+        self, profile: GatewayProfile, chat_id: str, refusal: AnswerNotTaken
+    ) -> None:
+        """Answer in the chat a press that had no effect, by its own connection."""
+
+        if profile.owner.scope is OwnerScopeKind.INSTANCE:
+            self._instance_transport.tell_untaken_answer(profile, chat_id, refusal)
+            return
+        holder = self._holders.get(_runtime_owner_key(profile.owner))
+        if holder is not None:
+            holder.transport.tell_untaken_answer(profile, chat_id, refusal)
 
     def _effective(
         self,

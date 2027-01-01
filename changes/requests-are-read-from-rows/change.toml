@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "requests-are-read-from-rows"
+
+[change.source]
+kind = "human_direction"
+summary = "Read-model step of the architecture consolidation plan approved 2026-12-23/24: usage outputs read the model requests of a Context from its rows."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized reading the model requests that usage counts from rows."
+
+[change.contract]
+version = 1
+approved_base = "e95f824771458bd153ccefa4597ff0b6a3885189" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every output of usage can read the model requests of a Context, or of one Inference, from its rows."
+acceptance = ["Every provider call of a turn counts, failed ones too, and so does the naming of a released Run.", "An Inference is found by its own id and by the Run it was.", "One query per kind reads the values, and no row body, for a whole Context."]
+
+[change.contract.autonomy]
+allowed = ["Add lookups to the row kinds of a Context", "Move the callers and delete the older reader when Contexts run on their rows"]
+requires_confirmation = ["A change of any other figure, field or endpoint", "A change of the store schema"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read the requests from rows; move the callers when Contexts run on their rows."

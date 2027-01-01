@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "interrupted-code-answers-its-own-inference"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of 2026-12-25: after a Host kill and restart an Agent runs no inference that no input asked for, and every input is still answered exactly once."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized removing the extra inference an Agent runs after a Host restart, at its cause and without new durable state, as part of the approved core closure."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Code that a Host stop or kill interrupted while the inference that submitted it was open answers that inference, and wakes no other one."
+acceptance = ["After a kill while the inference waits for its code, the next start continues that inference, tells it the interruption once, and admits no second inference.", "Code that outlived its inference still wakes the Agent once."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Context that starts admits its first inference only after what the last Host left running is settled, so that one inference reads all of it."
+acceptance = ["A message left unanswered at the kill and the code interrupted by it are read by one inference.", "Each input pending at a kill is claimed by exactly one inference, whichever commit the kill precedes."]
+
+[change.contract.autonomy]
+allowed = ["Choose the interfaces and names", "Update tests and architecture pages that describe the restart"]
+requires_confirmation = ["New durable state", "A change to a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reproduce the extra inference with a scripted model and a killed Host, then settle interrupted code to its open inference and hold admission across the whole start of a Context."

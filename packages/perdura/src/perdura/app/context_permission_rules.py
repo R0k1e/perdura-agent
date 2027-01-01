@@ -1,14 +1,45 @@
 """Materialize operator drafts into canonical Context-owned permission rules."""
 
 from perdura.abi.plugin.permission import (
+    AllPermissionObjects,
     ObjectPermissionRule,
     PermissionConfiguration,
+    PermissionDecider,
+    PermissionLevel,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PermissionRulesDraft,
 )
+from perdura.abi.plugin.permission_presentation import permission_object_label
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import CommandId, ContextId
+
+
+def rule_without_effect(draft: PermissionRulesDraft) -> str | None:
+    """Why a rule of this edit would decide nothing, and what does instead."""
+
+    for item in draft.rules:
+        decider = item.object.decided_by
+        if decider is PermissionDecider.SANDBOX_MODE:
+            return (
+                "A rule cannot block or allow this: "
+                f"{permission_object_label(item.object)}. "
+                "Set the sandbox mode, or remove its entry from always-allow."
+            )
+        if item.level is PermissionLevel.NONE and decider is PermissionDecider.NOBODY:
+            return (
+                "A rule cannot forbid a workspace or an Agent's running work: "
+                "the Agent itself runs on them. Pause or close the workspace instead."
+            )
+        if (
+            isinstance(item.object, AllPermissionObjects)
+            and item.level is not PermissionLevel.NONE
+        ):
+            return (
+                "A rule cannot allow everything. "
+                "Allow each account or conversation itself, or set the sandbox mode."
+            )
+    return None
 
 
 def materialize_permission_rules(

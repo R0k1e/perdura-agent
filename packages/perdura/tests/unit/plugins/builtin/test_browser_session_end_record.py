@@ -14,7 +14,7 @@ from perdura.abi.plugin.browser import BrowserSessionEnded
 from perdura.abi.plugin.resource_driver import HeldResource
 from perdura.abi.tool.handle_status import SessionState
 from perdura.abi.tool.resource_closed import ResourceClosed
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
@@ -23,8 +23,6 @@ from perdura.plugins.builtin.browser.driver import BrowserDriver, BrowserNetwork
 from perdura.plugins.builtin.browser.launched_processes import LaunchedProcesses
 from perdura.primitive.identities import ContextId, RunId
 from playwright.async_api import Browser, BrowserContext, Playwright
-
-pytestmark = [pytest.mark.contract_family("runtime.execution")]
 
 _CONTEXT_ID = ContextId("context-1")
 _RUN_ID = RunId("run-1")
@@ -105,7 +103,6 @@ async def test_release_held_records_closed(monkeypatch) -> None:
             identity=(("browser_id", _BROWSER_ID),),
         ),
         context_id=_CONTEXT_ID,
-        run_id=_RUN_ID,
     )
 
     assert driver.holds(_SESSION, context_id=_CONTEXT_ID) is False
@@ -232,7 +229,7 @@ async def test_a_held_session_serves_a_later_execution_of_its_context(
 
     assert prepared is not None
     assert driver.holds(_SESSION, context_id=_CONTEXT_ID)
-    assert driver.held_by(context_id=_CONTEXT_ID, run_id=RunId("run-2")) == (
+    assert driver.held_by(context_id=_CONTEXT_ID) == (
         HeldResource(
             handle_type=BrowserSession.contract.handle_type,
             identity=(("browser_id", _BROWSER_ID),),

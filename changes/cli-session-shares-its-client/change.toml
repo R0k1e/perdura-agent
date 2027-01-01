@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "cli-session-shares-its-client"
+
+[change.source]
+kind = "human_direction"
+summary = "Command member of the core closure approved 2026-12-25: state what local and connected commands share once."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized replacing the parallel session clients, call identities and error texts of the CLI with one of each, without changing a command, its output or its protocol."
+
+[change.contract]
+version = 1
+approved_base = "890018ead72b394a984488e3efca2b9a71e49055" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A local and a connected session differ only in the calls of their transport, and every command states a local call and a refusal the same way."
+acceptance = ["The session protocol, the CLI help and the command output are unchanged.", "A local IM profile still works in a local session and is refused in a connected one.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Choose the shared functions and the split of the session client", "Drop a dependency that no CLI module imports any more", "Update tests that name a removed function"]
+requires_confirmation = ["Any change to a session message or an exit status"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Share the call identity, the refusal text and the session steps, replace the transition library by the phases each phase follows, then run the session, provider and settings command tests."

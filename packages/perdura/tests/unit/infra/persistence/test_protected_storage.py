@@ -22,6 +22,10 @@ from perdura.primitive.identities import ContextId
 
 # The Host's own state directly under an instance root, by its on-disk names.
 _HOST_STATE_NAMES = (
+    "runtime-diagnostics.db",
+    "runtime-diagnostics.db-journal",
+    "runtime-diagnostics.db-shm",
+    "runtime-diagnostics.db-wal",
     "traces.db",
     "traces.db-journal",
     "traces.db-shm",
@@ -46,6 +50,7 @@ def test_the_host_state_and_every_context_store_are_protected(
         context_shared_root(instance, owner).mkdir(parents=True)
     instance_private_root(instance).mkdir(parents=True)
     (instance / "traces.db").write_bytes(b"")
+    (instance / "runtime-diagnostics.db").write_bytes(b"")
     for directory in ("secrets", "plugins", "mcp-oauth"):
         (instance / directory).mkdir()
     (instance / "contexts" / "linked-context").symlink_to(

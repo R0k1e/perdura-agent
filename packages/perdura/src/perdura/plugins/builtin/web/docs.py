@@ -13,29 +13,16 @@ from perdura.abi.tool.shape_documentation import (
     ShapeFieldDoc,
     shape_doc_from_model,
 )
-from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.plugins.builtin.web.driver import WebSearchItem, WebSearchResultsView
 from perdura.plugins.builtin.web.http_request import (
     INLINE_BODY_LIMIT_TEXT,
 )
 
-# The sentence of the web docs that parks downloads on a WorkItem.
-LONG_DOWNLOAD_WORK_ITEM_WAIT = " For long downloads, await item.wait([...]) on a WorkItem you hold, then await suspend(); read the delivered result when you continue."
-
-
-def get_module_taught_passages() -> tuple[TaughtPassage, ...]:
-    """The passages of the web docs that teach work."""
-
-    return (TaughtPassage(module="work", passage=LONG_DOWNLOAD_WORK_ITEM_WAIT),)
-
 
 def get_module_docs() -> ModuleDocs:
     """Return module-owned web prose."""
-    prompt_summary = "Each call returns a Handle immediately; get() gives a dict for search and request, and a path str for download. A request dict includes status_code, headers and ok; a JSON body is under ['json'], not a json() method. An HTTP error status is still a response; inspect ok. To read static pages or many pages, use web.request(..., markdown=True); for pages built by scripts, pagination or login, use the browser; to find pages, use web.search."
-    info_doc = (
-        "To overlap searches, requests or downloads, start every Handle first, then read each with await handle.get() in the same Step."
-        + LONG_DOWNLOAD_WORK_ITEM_WAIT
-    )
+    prompt_summary = "web.search finds pages, web.request reads one, web.download saves one; each returns a Handle to await. A response is a dict: result['ok'], ['status_code'] and ['json'] (not result.json()), and an HTTP error status is still a response. web.request(..., markdown=True) reads static pages; pages built by scripts or behind a login need the browser."
+    info_doc = "To overlap searches, requests or downloads, start every Handle first, then await each."
     return ModuleDocs(prompt_summary=prompt_summary, info_doc=info_doc)
 
 
@@ -61,7 +48,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
     web_search_results = shape_doc_from_model(
         WebSearchResultsView,
         name="WebSearchResultsDict",
-        summary="The value returned by the WebSearchHandle.get method.",
+        summary="The value returned by awaiting the WebSearchHandle.",
         descriptions={
             "query": "The query that was searched.",
             "results": "Ranked search hits.",
@@ -76,7 +63,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         web_search_results,
         ShapeDoc(
             name="WebResponseDict",
-            summary="The response returned by the WebRequestHandle.get method: what a requests.Response holds as data.",
+            summary="The response returned by awaiting the WebRequestHandle: what a requests.Response holds as data.",
             fields=(
                 ShapeFieldDoc(
                     name="status_code",

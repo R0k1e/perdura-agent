@@ -3,7 +3,8 @@
 A Host that meets a condition it cannot recover in its own process stops
 through its ordinary shutdown and ends with ``HOST_RESTART_EXIT_STATUS``, after
 recording its reason; a Host that ends any other unasked way is recorded by
-``perdura start`` with how it ended. Either way ``perdura start`` starts a new
+``perdura start`` with how it ended. A person who installs a Plugin's
+dependencies asks for the same stop. Either way ``perdura start`` starts a new
 Host, and when restarts keep coming soon after each start it stops and records
 that too. The record sits beside the Instance lock, outside the Instance root,
 so it survives an Instance directory that was lost or replaced.
@@ -23,7 +24,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
-from perdura.infra.process.process_liveness import ProcessIdentity
+from perdura.infra.process.process_liveness import ProcessIdentity, same_process
+from perdura.infra.process.stored_process_identity import StoredProcessIdentity
 from perdura.primitive.durable_io import PublicationMode, write_bytes
 from pydantic import BaseModel, ConfigDict
 
@@ -34,14 +36,16 @@ HOST_RESTART_EXIT_STATUS: Final = 75
 class HostRestartReason(StrEnum):
     """Why a Host was started again.
 
-    Every member but ``HOST_ENDED`` is a condition the Host cannot recover in
-    its own process and reports itself; ``HOST_ENDED`` is an end nobody asked
-    for, which only the supervisor sees.
+    ``PLUGIN_DEPENDENCIES_INSTALLED`` is asked for by a person: only a new
+    Host declares what was installed. ``HOST_ENDED`` is an end nobody asked
+    for, which only the supervisor sees. Every other member is a condition
+    the Host cannot recover in its own process and reports itself.
     """
 
     PROCESS_BROKER_LOST = "process_broker_lost"
     INSTANCE_ROOT_LOST = "instance_root_lost"
     CONTROL_PLANE_FAULTED = "control_plane_faulted"
+    PLUGIN_DEPENDENCIES_INSTALLED = "plugin_dependencies_installed"
     HOST_ENDED = "host_ended"
 
 
@@ -51,12 +55,15 @@ _REASON_TEXT: Final = {
         "its Instance directory was lost or replaced"
     ),
     HostRestartReason.CONTROL_PLANE_FAULTED: "its Instance control plane faulted",
+    HostRestartReason.PLUGIN_DEPENDENCIES_INSTALLED: (
+        "a Plugin's dependencies were installed"
+    ),
     HostRestartReason.HOST_ENDED: "the Host process ended unexpectedly",
 }
 
 
 class HostRestart(BaseModel):
-    """The last start of a Host nobody asked to stop, and how supervision went on.
+    """The last start that followed another Host's end, and how supervision went on.
 
     ``exit_status`` is how the supervisor saw the Host end when it ended
     unasked: a negative value is the signal that ended it.
@@ -72,7 +79,7 @@ class HostRestart(BaseModel):
     exit_status: int | None = None
     stopped_restarting_at: float | None = None
     restarts: int | None = None
-    restarted_process: ProcessIdentity | None = None
+    restarted_process: StoredProcessIdentity | None = None
 
 
 def host_end_detail(exit_status: int) -> str:
@@ -171,7 +178,10 @@ def host_restart_of(
     restart = read_host_restart(instance_root)
     if restart is None or process is None:
         return None
-    return restart if restart.restarted_process == process else None
+    restarted = restart.restarted_process
+    if restarted is None or same_process(restarted, process) is not True:
+        return None
+    return restart
 
 
 def unanswered_stop(instance_root: Path) -> HostRestart | None:

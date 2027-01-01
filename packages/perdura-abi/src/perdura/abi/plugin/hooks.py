@@ -32,8 +32,11 @@ class ToolPreUseHookInput(BaseModel, frozen=True):
     phase: Literal[HookPhase.TOOL_PRE_USE]
     context_id: ContextId
     run_id: RunId
+    """The Inference that submitted the code, or the code itself without one."""
     step_id: StepId
+    """The CodeRun that makes the call."""
     step_seq: int
+    """The number of that CodeRun in its Context."""
     tool_name: str
     args: JsonObject = Field(default_factory=dict)
     payload: JsonObject = Field(default_factory=dict)
@@ -43,8 +46,11 @@ class ToolPostUseHookInput(BaseModel, frozen=True):
     phase: Literal[HookPhase.TOOL_POST_USE]
     context_id: ContextId
     run_id: RunId
+    """The Inference that submitted the code, or the code itself without one."""
     step_id: StepId
+    """The CodeRun that makes the call."""
     step_seq: int
+    """The number of that CodeRun in its Context."""
     tool_name: str
     ok: bool
     result: JsonObject = Field(default_factory=dict)

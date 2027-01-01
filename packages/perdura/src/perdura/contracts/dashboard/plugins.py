@@ -85,11 +85,10 @@ from perdura.abi.tool.directory import ToolDirectoryNode
 from perdura.abi.tool.specification import HandleSpec, ToolSpec
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
+    InferenceAddress,
     PluginContentDigest,
     PluginName,
     PluginVersion,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
 
@@ -100,24 +99,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
 # local copies, and every catalog read failed validation with "Input should be
 # a valid dictionary or instance of PluginBindingView" against a value whose
 # type was exactly PluginBindingView.
-
-
-class PluginActivatedView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: PluginName
-    version: PluginVersion
-    scope: OwnerScopeKind
-    status: PluginMutationState
-    activation_message_id: MessageId
-
-
-class PluginDeactivatedView(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: PluginName
-    scope: OwnerScopeKind
-    status: PluginMutationState
 
 
 class PluginRemovalRefusalKind(StrEnum):
@@ -165,13 +146,13 @@ class PluginRemovalBuiltinRefusal(BaseModel):
     kind: Literal[PluginRemovalRefusalKind.BUILTIN] = PluginRemovalRefusalKind.BUILTIN
 
 
-class PluginRunReference(BaseModel):
-    """One nonterminal Run whose frozen configuration uses the package."""
+class PluginInferenceReference(BaseModel):
+    """One nonterminal Inference whose frozen configuration uses the package."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    run_id: RunId
+    inference_id: InferenceAddress
 
 
 class PluginRemovalBoundRefusal(BaseModel):
@@ -181,7 +162,7 @@ class PluginRemovalBoundRefusal(BaseModel):
     references: tuple[PluginOwnerReference, ...]
     # Production constructors pass the scanned tuple, including when it is empty.
     # Omitting the JSON Schema default keeps generated UI output types optional.
-    runs: tuple[PluginRunReference, ...] = Field(
+    inferences: tuple[PluginInferenceReference, ...] = Field(
         default_factory=tuple,
         json_schema_extra=lambda schema: schema.pop("default", None),
     )
@@ -571,7 +552,7 @@ class DashboardPluginMessageGuideView(BaseModel):
     """One guide contribution, stated as a rule rather than as an identifier.
 
     The prose a guide produces is computed per Message against live state and is
-    Step instance data; it is never projected here. `injection_rule` is the
+    execution data; it is never projected here. `injection_rule` is the
     author's static statement of the trigger and of what the guide adds.
     """
 
@@ -580,6 +561,8 @@ class DashboardPluginMessageGuideView(BaseModel):
     target: MessageName
     contributor_id: str
     injection_rule: str
+    # False for a target that never reaches an Agent.
+    runs: bool
 
 
 class DashboardPluginProviderCapabilityView(BaseModel):
@@ -645,7 +628,7 @@ class DashboardPluginDataPlaneContributionView(BaseModel):
     kind vocabulary is open — a contribution may name a section kind the
     runtime does not own — and this projection only displays what was
     declared. `paths` is empty for a provider source, whose content exists
-    only once the host invokes it for a Step.
+    only once the host invokes it for an Inference.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -665,7 +648,7 @@ class DashboardPluginDataPlaneView(BaseModel):
 class DashboardPluginMemoryView(BaseModel):
     """One memory runtime, stated as a rule rather than as a provider name.
 
-    Recalled text belongs to the Step that recalled it and is never projected
+    Recalled text belongs to the Inference that recalled it and is never projected
     here. `injection_rule` is the author's static statement of where the
     contribution reaches the Agent and when it is computed.
     """
@@ -686,6 +669,34 @@ class DashboardPluginMcpServerView(BaseModel):
     transport: McpTransport
     url: str | None = None
     description: str = ""
+
+
+class PluginDependencyState(StrEnum):
+    """Whether the running Host can use a Plugin's Python dependencies."""
+
+    READY = "ready"
+    MISSING = "missing"
+    INSTALLING = "installing"
+    RESTARTING = "restarting"
+    FAILED = "failed"
+
+
+class PluginDependencyInstallStage(StrEnum):
+    """What a running installation is doing."""
+
+    PACKAGES = "packages"
+    PROVISIONING = "provisioning"
+
+
+class DashboardPluginDependencyView(BaseModel):
+    """One Plugin's declared Python dependencies and their installation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: PluginDependencyState
+    requirements: tuple[str, ...] = ()
+    stage: PluginDependencyInstallStage | None = None
+    failure: str | None = None
 
 
 class DashboardPluginDetailView(BaseModel):
@@ -724,6 +735,8 @@ class DashboardPluginDetailView(BaseModel):
     data_plane: DashboardPluginDataPlaneView
     memory: DashboardPluginMemoryView | None = None
     mcp_servers: tuple[DashboardPluginMcpServerView, ...] = ()
+    warnings: tuple[str, ...] = ()
+    """The hooks of this package that never run on the present Host, a sentence each."""
 
 
 class DashboardIMConnectionView(BaseModel):
@@ -744,7 +757,10 @@ class DashboardIMConnectionView(BaseModel):
 
 
 class DashboardIMPresenceView(BaseModel):
-    """One live IM connection: the bot a person writes to, and what it heard."""
+    """One IM connection: the bot a person writes to, and what it heard.
+
+    `refusal` says why it may not connect; the bot is then unknown.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -760,6 +776,7 @@ class DashboardIMPresenceView(BaseModel):
     last_received_at: float | None
     last_drop_reason: str
     last_dropped_at: float | None
+    refusal: str
 
 
 class DashboardIMPresenceListResponse(RootModel[tuple[DashboardIMPresenceView, ...]]):
@@ -783,6 +800,7 @@ def dashboard_im_presence_view(
         last_received_at=presence.activity.last_received_at,
         last_drop_reason=presence.activity.last_drop_reason,
         last_dropped_at=presence.activity.last_dropped_at,
+        refusal=presence.refusal,
     )
 
 
@@ -992,6 +1010,7 @@ __all__ = [
     "DashboardPluginDataPlaneContributionView",
     "DashboardPluginDataPlanePathView",
     "DashboardPluginDataPlaneView",
+    "DashboardPluginDependencyView",
     "DashboardPluginDetailView",
     "DashboardPluginFileEntryView",
     "DashboardPluginHookView",
@@ -1009,7 +1028,6 @@ __all__ = [
     "DashboardWebSearchPluginConfigView",
     "IMSetupRequest",
     "IMTestResponse",
-    "PluginActivatedView",
     "PluginAdmissionReceipt",
     "PluginAdmissionStatus",
     "PluginArtifactLocation",
@@ -1020,7 +1038,8 @@ __all__ = [
     "PluginCatalogFamilyView",
     "PluginCatalogVersionView",
     "PluginCatalogView",
-    "PluginDeactivatedView",
+    "PluginDependencyInstallStage",
+    "PluginDependencyState",
     "PluginExternalCandidateId",
     "PluginExternalCandidateKind",
     "PluginExternalCandidateReason",
@@ -1043,6 +1062,7 @@ __all__ = [
     "PluginFamilyRemovalRefusal",
     "PluginFamilyRemovalRefusalKind",
     "PluginFamilyRemovalResultView",
+    "PluginInferenceReference",
     "PluginMutationState",
     "PluginOwnerReference",
     "PluginPackageReference",
@@ -1054,7 +1074,6 @@ __all__ = [
     "PluginRemovalRefusalKind",
     "PluginRemovalResultView",
     "PluginRemovalSkillPinnedRefusal",
-    "PluginRunReference",
     "PluginSkillReference",
     "dashboard_im_setup_contract_view",
     "dashboard_im_setup_session_status_view",

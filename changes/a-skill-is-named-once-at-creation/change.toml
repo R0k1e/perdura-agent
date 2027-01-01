@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-skill-is-named-once-at-creation"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of the consolidation plan: a Skill named twice when a Context is created was refused by the retired form of execution and is now taught twice."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "8869391232200f39a295df8135bc92297c7473aa" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Context creation that names a Skill twice is refused, and no Context teaches one Skill twice."
+acceptance = ["The creation is refused before anything is written, and names the repeated Skill.", "The same request with each Skill once is accepted afterwards.", "A Context that a released build created with a repeated Skill holds it once."]
+
+[change.contract.autonomy]
+allowed = ["Refuse the repeat where every Context creation is admitted", "Hold a recorded repeat once when an Inference is admitted"]
+requires_confirmation = ["Any other creation request is refused"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Refuse the repeat in Context creation and read a recorded repeat as one Skill."

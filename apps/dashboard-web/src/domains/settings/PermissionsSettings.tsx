@@ -1,13 +1,16 @@
 import { Grid, Inline } from "@/primitives/StyleUtilities";
-import type { ApprovalPolicy, DashboardSettingsFieldKey, EscalationKind, SandboxMode, ScopedSettingsPatch } from "@/generated/ui/schemas";
+import { AlwaysAllowEntry, type ApprovalPolicy, type DashboardSettingsFieldKey, type SandboxMode, type ScopedSettingsPatch } from "@/generated/ui/schemas";
 import { t, type TranslationKey } from "@/infra/i18n/t";
+import type { ApiClient } from "@/infra/platform/apiClient";
 import { useBackendSectionQuery } from "@/infra/query/backendSectionQuery";
 import { Button } from "@/primitives/Button";
 import { SettingField, SettingsGroup } from "@/primitives/settingsDisplay";
 import { SandboxNotice } from "@/shell/SandboxNotice";
 import { ExecutionEnvironment } from "./ExecutionEnvironment";
+import { useImmediateSettingsSave } from "./SettingsDraftRecovery";
 import { FieldControl } from "./settingsControls";
 import type { LocalizedSettingsDocument } from "./settingsPresentation";
+import { TaskPermissions } from "./TaskPermissions";
 
 const PRESETS = [
   { id: "auto", sandbox: "workspace-write", approval: "on-request", label: "settings.permissions.presets.auto" },
@@ -43,21 +46,11 @@ function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value.length > 0 ? value : fallback;
 }
 
-const ESCALATION_KINDS = ["write-outside", "read-protected", "shell-external", "plugin-change", "network"] as const satisfies readonly EscalationKind[];
-
-type AllowEntry = { kind: EscalationKind; target: string };
-
-function isEscalationKind(value: string): value is EscalationKind {
-  return (ESCALATION_KINDS as readonly string[]).includes(value);
-}
-
-function allowEntries(value: unknown): AllowEntry[] {
+function allowEntries(value: unknown): AlwaysAllowEntry[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
-    if (item === null || typeof item !== "object") return [];
-    const kind = "kind" in item ? item.kind : undefined;
-    const target = "target" in item ? item.target : undefined;
-    return typeof kind === "string" && isEscalationKind(kind) && typeof target === "string" ? [{ kind, target }] : [];
+    const entry = AlwaysAllowEntry.safeParse(item);
+    return entry.success ? [entry.data] : [];
   });
 }
 
@@ -103,10 +96,14 @@ export function PermissionPresetChoices({
 }
 
 export function PermissionsSettings({
+  api,
+  connectionId,
   document,
   onSave,
   readOnly,
 }: {
+  api?: ApiClient;
+  connectionId?: string;
   document: LocalizedSettingsDocument;
   onSave: (patch: ScopedSettingsPatch) => Promise<void> | void;
   readOnly: boolean;
@@ -116,15 +113,17 @@ export function PermissionsSettings({
   const network = fieldValue(document, "execution.network") !== false;
   const allows = allowEntries(fieldValue(document, "execution.always_allow"));
   const section = useBackendSectionQuery();
+  const { save, note } = useImmediateSettingsSave(onSave);
   return (
     <>
+      {note}
       <SandboxNotice sandbox={section.data?.diagnostics.sandbox} />
       <SettingsGroup help={t("settings.permissions.presetsHelp")} title={t("settings.permissions.title")}>
         <PermissionPresetChoices
           approval={approval}
           disabled={readOnly}
           onSelect={(nextSandbox, nextApproval) => {
-            void onSave({ execution: { sandbox: nextSandbox, approval: nextApproval } });
+            save({ execution: { sandbox: nextSandbox, approval: nextApproval } });
           }}
           sandbox={sandbox}
         />
@@ -137,7 +136,7 @@ export function PermissionsSettings({
             kind="boolean"
             label={t("settings.permissions.network")}
             onChange={(next) => {
-              void onSave({ execution: { network: next === true } });
+              save({ execution: { network: next === true } });
             }}
             value={network}
           />
@@ -147,14 +146,13 @@ export function PermissionsSettings({
         {allows.length === 0 ? <p className="status-note">{t("settings.permissions.alwaysAllowEmpty")}</p> : (
           <Grid as="ul" columns="implicit" className="permission-allow-list">
             {allows.map((entry) => (
-              <li key={`${entry.kind}:${entry.target}`}>
+              <li key={JSON.stringify(entry)}>
                 <span>{t(`settings.permissions.escalationKind.${entry.kind}`)}</span>
                 <code>{entry.target}</code>
                 <Button
                   disabled={readOnly}
                   onClick={() => {
-                    const alwaysAllow = allows.filter((item) => item.kind !== entry.kind || item.target !== entry.target);
-                    void onSave({ execution: { always_allow: alwaysAllow } });
+                    save({ revoke_always_allow: [entry] });
                   }}
                   variant="ghost"
                 >
@@ -165,6 +163,9 @@ export function PermissionsSettings({
           </Grid>
         )}
       </SettingsGroup>
+      {api !== undefined && connectionId !== undefined ? (
+        <TaskPermissions api={api} connectionId={connectionId} readOnly={readOnly} />
+      ) : null}
       <ExecutionEnvironment readOnly={readOnly} />
     </>
   );

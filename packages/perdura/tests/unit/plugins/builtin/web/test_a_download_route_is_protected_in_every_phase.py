@@ -7,8 +7,7 @@ from pathlib import Path
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
-from helpers.web_request_execution import web_request_execution
-from perdura.abi.context import ContextLifecycle
+from helpers.web_calls import web_request_execution
 
 BLOCK = 64 * 1024
 
@@ -130,17 +129,7 @@ async def test_a_context_closing_between_admission_and_start_writes_nothing(
             {"url": origin.url("/blocks?count=1&size=1024")},
             download=True,
         ) as peer:
-            record = peer.boundary.state.record
-            peer.boundary.state = peer.boundary.state.model_copy(
-                update={
-                    "record": record.model_copy(
-                        update={
-                            "revision": record.revision + 1,
-                            "lifecycle": ContextLifecycle.CLOSING,
-                        }
-                    )
-                }
-            )
+            await peer.context.held.asked_to_close(by_a_person=True)
             with pytest.raises(PermissionError):
                 await peer.start()
     assert not downloads.exists() or _tree(downloads) == []

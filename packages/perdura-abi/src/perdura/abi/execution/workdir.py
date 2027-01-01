@@ -5,6 +5,7 @@ subtrees used by both Plugin producers and runtime consumers; callers provide
 the exact authorized Context or Run root.
 """
 
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
@@ -19,6 +20,14 @@ PRIVATE_ATTACHMENTS_ROOT_RELATIVE = "attachments"
 # Files the Host fetched for the Agent (web downloads, email attachments), below
 # the Task-private root: the Agent-facing `me.agentdir/downloads/`.
 PRIVATE_DOWNLOADS_ROOT_RELATIVE = "downloads"
+
+
+def staged_download_name(filename: str, identifier: str) -> str:
+    """The hidden name a fetched file has until all of it is written."""
+
+    return f".{filename}.{identifier}.part"
+
+
 PRIVATE_PLUGINS_ROOT_RELATIVE = "plugins"
 # A Run's copy of each Skill's references, scripts and assets, below the
 # Agent directory at skills/<package>/<skill>/. It is not the draft root above,
@@ -115,6 +124,24 @@ def runtime_media_presentations_root(runtime_artifacts_root: Path) -> Path:
     return runtime_artifacts_root / RUNTIME_MEDIA_PRESENTATIONS_DIRECTORY
 
 
+def runtime_environment_root(runtime_root: Path) -> Path:
+    """Return the Task Python virtual environment root beneath a runtime root."""
+
+    return runtime_root / ".venv"
+
+
+def writable_media_inputs_root(
+    media_inputs_root: Path, *, is_symlink: Callable[[Path], bool]
+) -> Path:
+    """The media inputs directory, which the sandbox itself writes."""
+    if is_symlink(media_inputs_root):
+        raise ValueError(
+            "Sandbox writable artifact root cannot be a symbolic link; "
+            f"path={str(media_inputs_root)!r}"
+        )
+    return media_inputs_root
+
+
 __all__ = [
     "AGENT_INSTRUCTIONS_FILENAME",
     "MEMORY_ROOT_RELATIVE",
@@ -135,5 +162,8 @@ __all__ = [
     "attachment_absolute_path",
     "attachment_basename",
     "attachment_relative_path",
+    "runtime_environment_root",
     "runtime_media_presentations_root",
+    "staged_download_name",
+    "writable_media_inputs_root",
 ]

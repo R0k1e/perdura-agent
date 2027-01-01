@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from perdura.abi.plugin.context import PluginRuntimeContext
-from perdura.plugins.builtin.primitives.determinism import DeterminismKernelOps
 from perdura.plugins.builtin.primitives.execution_provider import (
     PrimitiveExecutionProvider,
 )
@@ -25,11 +24,6 @@ def build_operation_execution_provider(
 ) -> OperationExecutionProvider:
     del ctx
     return OperationExecutionProvider()
-
-
-def build_determinism_kernel_ops(ctx: PluginRuntimeContext) -> DeterminismKernelOps:
-    del ctx
-    return DeterminismKernelOps()
 
 
 def build_package_execution_provider(

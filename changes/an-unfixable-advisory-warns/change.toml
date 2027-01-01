@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "an-unfixable-advisory-warns"
+
+[change.source]
+kind = "human_direction"
+summary = "Decision of 2026-12-25 after the dependency audit blocked on an advisory that no released version fixes."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Decided that an advisory without a fixed upstream release does not block the dependency audit."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Python and npm audits fail only for an advisory that a released version fixes, and warn about every other one."
+acceptance = ["An advisory with an installable fixed release fails the audit and names that release.", "An advisory without one passes with a warning in the job summary that names the package, the advisory and whether Perdura's own code imports the package.", "A fix that is named but not published, or published only as a pre-release, counts as no fix.", "An index that cannot be asked fails the audit with that reason."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "No list of ignored advisories and no expiry date is kept by hand."
+acceptance = ["The ignore list and its header text are gone, and the architecture page states the rule."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the index is asked and how the warning is worded"]
+requires_confirmation = ["Letting an advisory with a released fix pass"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Ask the package index for a release that the advisory does not affect, test the decision on recorded audit output, and state the rule."

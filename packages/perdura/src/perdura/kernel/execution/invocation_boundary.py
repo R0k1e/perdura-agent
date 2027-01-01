@@ -25,7 +25,7 @@ class InvocationTriggerKind(StrEnum):
     # A fired Event subscription.
     EVENT = "event"
     WAKE = "wake"
-    # The parent Context's agents.create call.
+    # The parent Context's agents.create or workspace.open call.
     CALL = "call"
     # An external caller through the Public plane.
     CALLER = "caller"
@@ -65,9 +65,9 @@ class InvocationBoundary(BaseModel):
     # Step's Run when the two differ; both absent when nothing changed.
     model: str | None = None
     previous_model: str | None = None
-    # The goal text, stated only when the operator revised it and that
-    # revision admitted this Run; absent otherwise, since [Me] states it.
-    revised_goal: str | None = None
+    # The instructions, stated only when their creator revised them and that
+    # revision admitted this Run; absent otherwise, since [Me] states them.
+    revised_instructions: str | None = None
 
     @model_validator(mode="after")
     def _require_a_change(self) -> Self:

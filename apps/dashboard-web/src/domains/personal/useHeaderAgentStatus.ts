@@ -1,14 +1,14 @@
 import { useRef } from "react";
 import { useMutationState } from "@tanstack/react-query";
 import type { ContextTarget } from "@/app/contextTarget";
-import type { DashboardContextProgressViewOutput } from "@/generated/ui/schemas";
+import type { DashboardContextDetailViewOutput, DashboardContextProgressViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import { presentedAgentStatus, type PresentedAgentStatus } from "./AgentStatusLine";
 
 /** The key every message send to a conversation's Agent runs under, so the header can follow it. */
 export const conversationSendKey = (connectionId: string, contextId: string) => ["conversation-send", connectionId, contextId] as const;
 
-const runsSignature = (progress: DashboardContextProgressViewOutput | undefined) => progress === undefined ? null : progress.runs.map(run => `${run.run_id}:${run.phase}`).join(",");
+const runsSignature = (progress: DashboardContextProgressViewOutput | undefined) => progress === undefined ? null : progress.inferences.map(run => `${run.inference_id}:${run.phase}`).join(",");
 
 /**
  * The header's status for one conversation. A message the person just sent
@@ -16,8 +16,8 @@ const runsSignature = (progress: DashboardContextProgressViewOutput | undefined)
  * shows what that message started: a change to its Runs, or a state other than
  * the one it stated at the send. A failed send shows the progress as it is.
  */
-export function useHeaderAgentStatus(target: ContextTarget | null, progress: DashboardContextProgressViewOutput | undefined, lifecycle?: string | null): PresentedAgentStatus | null {
-  const recorded = presentedAgentStatus(progress, lifecycle);
+export function useHeaderAgentStatus(target: ContextTarget | null, progress: DashboardContextProgressViewOutput | undefined, agent?: DashboardContextDetailViewOutput): PresentedAgentStatus | null {
+  const recorded = presentedAgentStatus(progress, agent);
   const sends = useMutationState({
     filters: { mutationKey: conversationSendKey(target?.connectionId ?? "none", target?.contextId ?? "none") },
     select: (mutation) => ({ status: mutation.state.status, submittedAt: mutation.state.submittedAt }),

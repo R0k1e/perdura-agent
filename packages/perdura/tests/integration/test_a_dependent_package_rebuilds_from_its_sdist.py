@@ -23,8 +23,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,

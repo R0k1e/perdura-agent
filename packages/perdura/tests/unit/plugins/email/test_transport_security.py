@@ -29,7 +29,7 @@ from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailAdapterFactory,
 )
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.email.adapter import StandardEmailAdapter
 
 VALID_PROFILE: dict[str, object] = {

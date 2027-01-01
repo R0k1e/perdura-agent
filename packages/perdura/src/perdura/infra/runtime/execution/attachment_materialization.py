@@ -14,69 +14,98 @@ from __future__ import annotations
 from pathlib import Path
 
 from perdura.abi.execution.workdir import attachment_absolute_path
-from perdura.abi.resource_attachment import context_input_attachments
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.resource_attachment import (
+    ResourceAttachment,
+)
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.plugin.artifact_materializer import materialize_confined_file
 from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.kernel.communication.queries import context_channels
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import (
+    CHANNEL,
+    DELEGATION,
+    MEMBERSHIP,
+    MESSAGE,
+    RESOURCE,
+    context_of,
+)
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import ContextId
 
+HeldAttachment = tuple[ResourceAttachment, ResourceRecord]
 
-def materialize_context_attachments(
+
+def context_attachments(rows: RowReader) -> tuple[HeldAttachment, ...]:
+    """The files of every Channel of this Context and of the tasks it delegated."""
+
+    own = context_endpoint_id(context_of(rows).context_id)
+    channels = {
+        row.channel_id
+        for row in rows.where(MEMBERSHIP, "endpoint", str(own))
+        if (channel := rows.get(CHANNEL, str(row.channel_id))) is not None
+        and channel.is_open
+    }
+    return held_attachments(
+        rows,
+        (
+            *(
+                attachment
+                for message in rows.where(MESSAGE, "attached", "1")
+                if message.channel_id in channels
+                for attachment in message.attachments
+            ),
+            *(
+                attachment
+                for _number, delegation in rows.readable(
+                    DELEGATION, RowPage(lookup=("attached", "1"))
+                )
+                if not isinstance(delegation, StoredRowInvalid)
+                and delegation.outcome is not None
+                for attachment in delegation.outcome.attachments
+            ),
+        ),
+    )
+
+
+def held_attachments(
+    rows: RowReader, attachments: tuple[ResourceAttachment, ...]
+) -> tuple[HeldAttachment, ...]:
+    """These attachments with what the Context stores of each."""
+
+    return tuple(
+        (attachment, record)
+        for attachment in attachments
+        if (record := rows.get(RESOURCE, str(attachment.resource_id))) is not None
+    )
+
+
+def materialize_attachments(
+    held: tuple[HeldAttachment, ...],
     *,
-    state: ContextState,
     instance_root: Path,
     context_id: ContextId,
     private_root: Path,
 ) -> None:
-    """Ensure every committed attachment for one Context is present privately.
+    """Write each attachment that is not yet in the Agent's own directory."""
 
-    Enumerates declared inputs and attachments on the Context's own channels,
-    reads each backing blob
-    from the Context content-addressed store, and writes it to
-    ``<private_root>/attachments/<resource_id>/<name>``. Idempotent: an
-    unchanged file is left untouched. Communication attachments without a
-    registered resource are skipped while their state is incomplete. A declared
-    input must already have its registered resource.
-    """
-
-    if state.record.context_id != context_id:
-        raise ValueError("Attachment state belongs to another Context")
-    context_channel_ids = frozenset(
-        channel.definition.channel_id
-        for channel in context_channels(state.communication, context_id)
-    )
-    resolved_private_root = private_root.resolve()
+    root = private_root.resolve()
     store = ContentAddressedResourceStore(
         context_resources_root(instance_root, context_id).resolve()
     )
-    materialized: set[Path] = set()
-    declared = context_input_attachments(state.record.goal_signature.inputs)
-    attachments = (
-        *declared,
-        *(
-            attachment
-            for message in state.communication.messages
-            if message.channel_id in context_channel_ids
-            for attachment in message.attachments
-        ),
-    )
-    for attachment in attachments:
+    for attachment, record in held:
         target = attachment_absolute_path(
-            resolved_private_root, str(attachment.resource_id), attachment.name
+            root, str(attachment.resource_id), attachment.name
         )
-        if target in materialized:
-            continue
-        record = state.resources.get(attachment.resource_id)
-        if record is None:
-            if attachment in declared:
-                raise ValueError("A declared input has no registered resource")
-            continue
-        materialized.add(target)
-        materialize_confined_file(
-            root=resolved_private_root, target=target, content=store.read(record)
-        )
+        if not target.is_file():
+            materialize_confined_file(
+                root=root, target=target, content=store.read(record)
+            )
 
 
-__all__ = ["materialize_context_attachments"]
+__all__ = [
+    "context_attachments",
+    "held_attachments",
+    "materialize_attachments",
+]

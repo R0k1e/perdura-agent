@@ -1089,6 +1089,16 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ChannelEventKind"
+          },
+          "unreadable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnreadableRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1101,7 +1111,8 @@
         "enum": [
           "keepalive",
           "message",
-          "message_updated"
+          "message_updated",
+          "unreadable"
         ],
         "title": "ChannelEventKind",
         "type": "string"
@@ -1761,45 +1772,15 @@
         "title": "ChooseOneResponse",
         "type": "object"
       },
-      "CodeActionSpec": {
-        "additionalProperties": false,
-        "properties": {
-          "arguments_excerpt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Arguments Excerpt"
-          },
-          "arguments_ref": {
-            "$ref": "#/components/schemas/PythonValueRef"
-          },
-          "kind": {
-            "const": "code",
-            "default": "code",
-            "title": "Kind",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "program": {
-            "title": "Program",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "program",
-          "arguments_ref"
+      "CodeRunNotify": {
+        "description": "Which settlements of a CodeRun wake the model.",
+        "enum": [
+          "always",
+          "on_failure",
+          "never"
         ],
-        "title": "CodeActionSpec",
-        "type": "object"
+        "title": "CodeRunNotify",
+        "type": "string"
       },
       "CollectInputRequest": {
         "additionalProperties": false,
@@ -2098,7 +2079,7 @@
       },
       "CommandSelector": {
         "additionalProperties": false,
-        "description": "The command one leaving runs: its argv in one directory, as whom.\n\n``elevated`` is a command run as root. Nothing but its exact item ever\ncovers an elevated command. ``input_digest`` identifies what the command\nreads on standard input, so a grant of one script piped to an interpreter\nis not a grant of another one.",
+        "description": "The command one leaving runs: its argv in one directory, as whom.\n\n``elevated`` is a ``shell.sudo`` command. Nothing but its exact item ever\ncovers an elevated command. ``input_digest`` identifies what the command\nreads on standard input, so a grant of one script piped to an interpreter\nis not a grant of another one.",
         "properties": {
           "argv": {
             "items": {
@@ -2136,6 +2117,84 @@
           "cwd"
         ],
         "title": "CommandSelector",
+        "type": "object"
+      },
+      "CommandSummary": {
+        "additionalProperties": false,
+        "description": "The recorded commands of one subscription, including its latest ending.",
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "fired_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fired At"
+          },
+          "pause_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionHoldReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "attempts",
+          "skipped",
+          "duration_ms",
+          "fired_at",
+          "exit_code",
+          "status",
+          "pause_reason"
+        ],
+        "title": "CommandSummary",
         "type": "object"
       },
       "ConfirmationRequest": {
@@ -2210,67 +2269,12 @@
         "title": "ConfirmationResponse",
         "type": "object"
       },
-      "ContextChangedFile": {
+      "ContextCompletionView": {
         "additionalProperties": false,
-        "properties": {
-          "after_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "After Hash"
-          },
-          "before_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Before Hash"
-          },
-          "path": {
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          },
-          "unified_diff": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Unified Diff"
-          },
-          "writes": {
-            "items": {
-              "$ref": "#/components/schemas/ContextFileWrite"
-            },
-            "minItems": 1,
-            "title": "Writes",
-            "type": "array"
-          }
-        },
-        "required": [
-          "path",
-          "writes"
-        ],
-        "title": "ContextChangedFile",
-        "type": "object"
-      },
-      "ContextCompletionReport": {
-        "additionalProperties": false,
+        "description": "``stop`` is absent while the Context runs or waits for its own work.\n\n``remaining`` names the triggers that hold nothing up: they have no end, or\nwait for somebody else. When ``missing_delegates`` names an unavailable\nreceiver, the totals cover only the work that could be read.",
         "properties": {
           "active_duration_ms": {
+            "default": 0,
             "minimum": 0.0,
             "title": "Active Duration Ms",
             "type": "number"
@@ -2278,10 +2282,16 @@
           "changed_files": {
             "default": [],
             "items": {
-              "$ref": "#/components/schemas/ContextChangedFile"
+              "$ref": "#/components/schemas/CapturedFileChange"
             },
             "title": "Changed Files",
             "type": "array"
+          },
+          "code_run_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Code Run Count",
+            "type": "integer"
           },
           "context_id": {
             "minLength": 1,
@@ -2303,56 +2313,70 @@
           "error": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/ContextGoalError"
+                "$ref": "#/components/schemas/ContextFailureView"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "execution_error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContextGoalError"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "missing_delegates": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Missing Delegates",
+            "type": "array"
           },
-          "execution_status": {
-            "$ref": "#/components/schemas/ContextExecutionStatus"
-          },
-          "interaction": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContextPendingInteraction"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "output": {
-            "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-          },
-          "own_step_count": {
+          "model_calls": {
+            "default": 0,
             "minimum": 0.0,
-            "title": "Own Step Count",
+            "title": "Model Calls",
             "type": "integer"
           },
+          "own_code_run_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Own Code Run Count",
+            "type": "integer"
+          },
+          "own_usage": {
+            "$ref": "#/components/schemas/UsageMetrics"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOpenQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remaining": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ContextRemainingTrigger"
+            },
+            "title": "Remaining",
+            "type": "array"
+          },
           "retry_count": {
+            "default": 0,
             "minimum": 0.0,
             "title": "Retry Count",
             "type": "integer"
           },
-          "status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
-          "step_count": {
-            "minimum": 0.0,
-            "title": "Step Count",
-            "type": "integer"
+          "stop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextStop"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "summary": {
             "anyOf": [
@@ -2370,28 +2394,18 @@
           }
         },
         "required": [
-          "context_id",
-          "status",
-          "usage",
-          "execution_status",
-          "own_step_count",
-          "step_count",
-          "active_duration_ms",
-          "retry_count"
+          "context_id"
         ],
-        "title": "ContextCompletionReport",
+        "title": "ContextCompletionView",
         "type": "object"
       },
       "ContextCreateRequest": {
         "additionalProperties": false,
+        "description": "Create a workspace, or a child in a new empty workspace.\n\nCreation carries no work; work reaches the Agent as delegated\nWorkItems.",
         "properties": {
-          "args": {
-            "$ref": "#/components/schemas/JsonObject",
-            "default": {}
-          },
-          "goal": {
+          "instructions": {
             "minLength": 1,
-            "title": "Goal",
+            "title": "Instructions",
             "type": "string"
           },
           "spec": {
@@ -2399,7 +2413,7 @@
           }
         },
         "required": [
-          "goal",
+          "instructions",
           "spec"
         ],
         "title": "ContextCreateRequest",
@@ -2558,26 +2572,24 @@
         "description": "One retained source-to-action rule with disposable runtime readiness.",
         "properties": {
           "action": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/components/schemas/CodeActionSpec",
-                "msg": "#/components/schemas/MsgActionSpec",
-                "spawn": "#/components/schemas/SpawnActionView"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
+            "anyOf": [
               {
-                "$ref": "#/components/schemas/MsgActionSpec"
+                "$ref": "#/components/schemas/EventFunctionAction"
               },
               {
-                "$ref": "#/components/schemas/CodeActionSpec"
-              },
-              {
-                "$ref": "#/components/schemas/SpawnActionView"
+                "type": "null"
               }
-            ],
-            "title": "Action"
+            ]
+          },
+          "command_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommandSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "event_id": {
             "minLength": 1,
@@ -2599,16 +2611,6 @@
               }
             ],
             "title": "Last Fired At"
-          },
-          "last_run": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EventLastRunView"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "name": {
             "anyOf": [
@@ -2634,6 +2636,10 @@
             ],
             "title": "Next Fire At"
           },
+          "notify": {
+            "$ref": "#/components/schemas/CodeRunNotify",
+            "default": "on_failure"
+          },
           "origin": {
             "$ref": "#/components/schemas/EventSubscriptionOrigin"
           },
@@ -2642,10 +2648,21 @@
             "title": "Owner Context Id",
             "type": "string"
           },
+          "pause_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pause Error"
+          },
           "pause_reason": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/SpawnHoldReason"
+                "$ref": "#/components/schemas/SubscriptionHoldReason"
               },
               {
                 "type": "null"
@@ -2684,6 +2701,12 @@
               },
               {
                 "$ref": "#/components/schemas/FileEventSource"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventSource"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventSource"
               }
             ],
             "title": "Source"
@@ -2693,6 +2716,16 @@
           },
           "status": {
             "$ref": "#/components/schemas/EventSubscriptionStatus"
+          },
+          "unreadable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnreadableRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2700,7 +2733,6 @@
           "owner_context_id",
           "origin",
           "source",
-          "action",
           "status",
           "source_runtime",
           "fire_count",
@@ -2727,40 +2759,14 @@
         "title": "ContextExecutionStatus",
         "type": "string"
       },
-      "ContextFileWrite": {
+      "ContextFailureView": {
         "additionalProperties": false,
+        "description": "Why the latest Inference failed; the provider fields are its own refusal.",
         "properties": {
-          "change": {
-            "$ref": "#/components/schemas/CapturedFileChange"
-          },
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
+          "category": {
+            "title": "Category",
             "type": "string"
           },
-          "step_seq": {
-            "minimum": 0.0,
-            "title": "Step Seq",
-            "type": "integer"
-          },
-          "terminal_at": {
-            "minimum": 0.0,
-            "title": "Terminal At",
-            "type": "number"
-          }
-        },
-        "required": [
-          "context_id",
-          "step_seq",
-          "terminal_at",
-          "change"
-        ],
-        "title": "ContextFileWrite",
-        "type": "object"
-      },
-      "ContextGoalError": {
-        "additionalProperties": false,
-        "properties": {
           "cause_type": {
             "anyOf": [
               {
@@ -2772,10 +2778,19 @@
             ],
             "title": "Cause Type"
           },
-          "code": {
-            "$ref": "#/components/schemas/ContextGoalErrorCode"
+          "limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
           },
           "message": {
+            "minLength": 1,
             "title": "Message",
             "type": "string"
           },
@@ -2803,66 +2818,11 @@
           }
         },
         "required": [
-          "code",
+          "category",
           "message"
         ],
-        "title": "ContextGoalError",
+        "title": "ContextFailureView",
         "type": "object"
-      },
-      "ContextGoalErrorCode": {
-        "enum": [
-          "run_failure",
-          "infra_failure",
-          "limit_killed"
-        ],
-        "title": "ContextGoalErrorCode",
-        "type": "string"
-      },
-      "ContextGoalResult": {
-        "additionalProperties": false,
-        "properties": {
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContextGoalError"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "output": {
-            "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-          },
-          "status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
-          "usage": {
-            "$ref": "#/components/schemas/UsageMetrics"
-          }
-        },
-        "required": [
-          "context_id",
-          "status",
-          "usage"
-        ],
-        "title": "ContextGoalResult",
-        "type": "object"
-      },
-      "ContextGoalStatus": {
-        "enum": [
-          "pending",
-          "returned",
-          "failed",
-          "closed"
-        ],
-        "title": "ContextGoalStatus",
-        "type": "string"
       },
       "ContextLifecycle": {
         "enum": [
@@ -2881,7 +2841,7 @@
             "title": "Expected Revision",
             "type": "integer"
           },
-          "goal": {
+          "instructions": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -2891,7 +2851,7 @@
                 "type": "null"
               }
             ],
-            "title": "Goal"
+            "title": "Instructions"
           },
           "title": {
             "anyOf": [
@@ -2920,8 +2880,8 @@
             "title": "Context Id",
             "type": "string"
           },
-          "goal": {
-            "title": "Goal",
+          "instructions": {
+            "title": "Instructions",
             "type": "string"
           },
           "revision": {
@@ -2942,14 +2902,15 @@
         "required": [
           "context_id",
           "title",
-          "goal",
+          "instructions",
           "revision"
         ],
         "title": "ContextMetadataView",
         "type": "object"
       },
-      "ContextPendingInteraction": {
+      "ContextOpenQuestion": {
         "additionalProperties": false,
+        "description": "The oldest request to the person that nobody answered yet.",
         "properties": {
           "body": {
             "default": "",
@@ -2970,7 +2931,6 @@
             "type": "string"
           },
           "title": {
-            "minLength": 1,
             "title": "Title",
             "type": "string"
           }
@@ -2981,8 +2941,22 @@
           "intent",
           "title"
         ],
-        "title": "ContextPendingInteraction",
+        "title": "ContextOpenQuestion",
         "type": "object"
+      },
+      "ContextOwnerFailure": {
+        "description": "What failed when an owner_failed Context's owner stopped.\n\nRead from the owner's first failure and what it was doing; the\nexception itself stays in the Host log.",
+        "enum": [
+          "records_invalid",
+          "store_failed",
+          "store_not_opened",
+          "open_files_exhausted",
+          "memory_exhausted",
+          "disk_full",
+          "other"
+        ],
+        "title": "ContextOwnerFailure",
+        "type": "string"
       },
       "ContextPermissionObject": {
         "additionalProperties": false,
@@ -3011,6 +2985,44 @@
         "title": "ContextPermissionObject",
         "type": "object"
       },
+      "ContextRemainingTrigger": {
+        "additionalProperties": false,
+        "description": "A trigger the Agent left that can start the Context again.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EventSourceKind"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ContextRemainingTrigger",
+        "type": "object"
+      },
+      "ContextStop": {
+        "description": "Why a Context does nothing more by itself.",
+        "enum": [
+          "completed",
+          "failed",
+          "closed",
+          "cancelled",
+          "paused",
+          "awaiting_answer"
+        ],
+        "title": "ContextStop",
+        "type": "string"
+      },
       "ContextTitleSource": {
         "enum": [
           "unknown",
@@ -3018,6 +3030,17 @@
           "manual"
         ],
         "title": "ContextTitleSource",
+        "type": "string"
+      },
+      "ContextUnavailableCause": {
+        "description": "Why a Context owner cannot open, as a person can act on it.",
+        "enum": [
+          "definition_pin_unavailable",
+          "parent_unavailable",
+          "owner_failed",
+          "being_created"
+        ],
+        "title": "ContextUnavailableCause",
         "type": "string"
       },
       "CostBasis": {
@@ -3056,7 +3079,8 @@
           "discriminator": {
             "mapping": {
               "fired": "#/components/schemas/EventFiredView",
-              "source_rejected": "#/components/schemas/EventSourceRejectedView"
+              "source_rejected": "#/components/schemas/EventSourceRejectedView",
+              "unreadable": "#/components/schemas/EventUnreadableView"
             },
             "propertyName": "kind"
           },
@@ -3066,6 +3090,9 @@
             },
             {
               "$ref": "#/components/schemas/EventFiredView"
+            },
+            {
+              "$ref": "#/components/schemas/EventUnreadableView"
             }
           ]
         },
@@ -3098,7 +3125,7 @@
       },
       "EventCodeExecutionView": {
         "additionalProperties": false,
-        "description": "The durable Operation this fire started.",
+        "description": "A firing that ran its action as a background CodeRun.",
         "properties": {
           "error": {
             "anyOf": [
@@ -3117,17 +3144,6 @@
             "title": "Kind",
             "type": "string"
           },
-          "operation_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Operation Id"
-          },
           "phase": {
             "anyOf": [
               {
@@ -3144,7 +3160,7 @@
       },
       "EventFiredView": {
         "additionalProperties": false,
-        "description": "One fire and its effect outcome when a canonical Operation owns one.\n\nA message action has no Operation outcome. Its fire, input delivery and\nconsumption remain separate facts from the Context's goal result.",
+        "description": "One fire and, for an action, the outcome of the CodeRun it ran.\n\nA firing with no action has no outcome: it is input to its owner's model,\na fact separate from any WorkItem result.",
         "properties": {
           "activity_id": {
             "minLength": 1,
@@ -3160,20 +3176,16 @@
             "discriminator": {
               "mapping": {
                 "code": "#/components/schemas/EventCodeExecutionView",
-                "msg": "#/components/schemas/EventMsgExecutionView",
-                "spawn": "#/components/schemas/EventSpawnExecutionView"
+                "wake": "#/components/schemas/EventWakeExecutionView"
               },
               "propertyName": "kind"
             },
             "oneOf": [
               {
-                "$ref": "#/components/schemas/EventMsgExecutionView"
+                "$ref": "#/components/schemas/EventWakeExecutionView"
               },
               {
                 "$ref": "#/components/schemas/EventCodeExecutionView"
-              },
-              {
-                "$ref": "#/components/schemas/EventSpawnExecutionView"
               }
             ],
             "title": "Execution"
@@ -3192,8 +3204,10 @@
             "discriminator": {
               "mapping": {
                 "file": "#/components/schemas/FileEventValue",
+                "message": "#/components/schemas/MessageEventValue",
                 "timer": "#/components/schemas/TimerEventValue",
-                "webhook": "#/components/schemas/WebhookEventValue"
+                "webhook": "#/components/schemas/WebhookEventValue",
+                "work_item": "#/components/schemas/WorkItemEventValue"
               },
               "propertyName": "kind"
             },
@@ -3206,6 +3220,12 @@
               },
               {
                 "$ref": "#/components/schemas/WebhookEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventValue"
               }
             ],
             "title": "Occurrence"
@@ -3231,62 +3251,24 @@
         "title": "EventFiredView",
         "type": "object"
       },
-      "EventLastRunView": {
+      "EventFunctionAction": {
         "additionalProperties": false,
-        "description": "The latest run a spawn subscription started.\n\n``outcome`` is absent while the run has not ended; ``exit_code`` is the\ncommand's exit status when it ran to an end.",
+        "description": "The ``async def`` function each firing of a subscription calls.\n\n``code`` is the function's definition as it was registered. A firing's\nCodeRun calls ``name`` in the Agent's namespace, and defines it from\n``code`` first when the namespace no longer holds that name.",
         "properties": {
-          "exit_code": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exit Code"
-          },
-          "fired_at": {
-            "title": "Fired At",
-            "type": "number"
-          },
-          "outcome": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationOutcome"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "fired_at"
-        ],
-        "title": "EventLastRunView",
-        "type": "object"
-      },
-      "EventMsgExecutionView": {
-        "additionalProperties": false,
-        "description": "The Context a message action addresses through canonical input admission.",
-        "properties": {
-          "kind": {
-            "const": "msg",
-            "default": "msg",
-            "title": "Kind",
+          "code": {
+            "title": "Code",
             "type": "string"
           },
-          "owner_context_id": {
-            "minLength": 1,
-            "title": "Owner Context Id",
+          "name": {
+            "title": "Name",
             "type": "string"
           }
         },
         "required": [
-          "owner_context_id"
+          "name",
+          "code"
         ],
-        "title": "EventMsgExecutionView",
+        "title": "EventFunctionAction",
         "type": "object"
       },
       "EventScheduleListResponse": {
@@ -3323,6 +3305,17 @@
         "title": "EventScheduleOccurrenceView",
         "type": "object"
       },
+      "EventSourceKind": {
+        "enum": [
+          "timer",
+          "webhook",
+          "file",
+          "work_item",
+          "message"
+        ],
+        "title": "EventSourceKind",
+        "type": "string"
+      },
       "EventSourceRejectedView": {
         "additionalProperties": false,
         "properties": {
@@ -3350,8 +3343,10 @@
             "discriminator": {
               "mapping": {
                 "file": "#/components/schemas/FileEventValue",
+                "message": "#/components/schemas/MessageEventValue",
                 "timer": "#/components/schemas/TimerEventValue",
-                "webhook": "#/components/schemas/WebhookEventValue"
+                "webhook": "#/components/schemas/WebhookEventValue",
+                "work_item": "#/components/schemas/WorkItemEventValue"
               },
               "propertyName": "kind"
             },
@@ -3364,6 +3359,12 @@
               },
               {
                 "$ref": "#/components/schemas/WebhookEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventValue"
               }
             ],
             "title": "Occurrence"
@@ -3393,81 +3394,6 @@
         "title": "EventSourceRuntimeStatus",
         "type": "string"
       },
-      "EventSpawnExecutionView": {
-        "additionalProperties": false,
-        "description": "The command a spawn fire ran.\n\n``exit_code`` is the command's exit status once it ran to an end, and\n``stderr_line`` the first non-empty line it wrote to standard error.",
-        "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "exit_code": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exit Code"
-          },
-          "kind": {
-            "const": "spawn",
-            "default": "spawn",
-            "title": "Kind",
-            "type": "string"
-          },
-          "operation_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Operation Id"
-          },
-          "phase": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationPhase"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "selected": {
-            "title": "Selected",
-            "type": "boolean"
-          },
-          "stderr_line": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Stderr Line"
-          }
-        },
-        "required": [
-          "selected"
-        ],
-        "title": "EventSpawnExecutionView",
-        "type": "object"
-      },
       "EventSubscriptionOrigin": {
         "description": "Who set a subscription up: an Agent's own call, or the runtime for it.",
         "enum": [
@@ -3487,6 +3413,66 @@
         ],
         "title": "EventSubscriptionStatus",
         "type": "string"
+      },
+      "EventUnreadableView": {
+        "additionalProperties": false,
+        "description": "A stored occurrence that does not read, in its place among the others.",
+        "properties": {
+          "activity_id": {
+            "minLength": 1,
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "kind": {
+            "const": "unreadable",
+            "default": "unreadable",
+            "title": "Kind",
+            "type": "string"
+          },
+          "unreadable": {
+            "$ref": "#/components/schemas/UnreadableRecord"
+          }
+        },
+        "required": [
+          "activity_id",
+          "unreadable"
+        ],
+        "title": "EventUnreadableView",
+        "type": "object"
+      },
+      "EventWakeExecutionView": {
+        "additionalProperties": false,
+        "description": "A firing with no action: it wakes its owner's model with the event.",
+        "properties": {
+          "kind": {
+            "const": "wake",
+            "default": "wake",
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_context_id": {
+            "minLength": 1,
+            "title": "Owner Context Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_context_id"
+        ],
+        "title": "EventWakeExecutionView",
+        "type": "object"
       },
       "ExecutionEnvironmentBoundary": {
         "enum": [
@@ -3575,6 +3561,28 @@
         ],
         "title": "FileAccess",
         "type": "string"
+      },
+      "FileAction": {
+        "additionalProperties": false,
+        "description": "The file code opens, as the person sees it on a card.\n\nAllow once on it covers what code then does through that opened file,\nat the card's level, until the file is closed or the code's process ends.\nOpening the file again asks again.",
+        "properties": {
+          "kind": {
+            "const": "file",
+            "default": "file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "FileAction",
+        "type": "object"
       },
       "FileChangeKind": {
         "description": "What a watched path did.\n\nA rename inside a watched root is a deletion of the old name and a creation\nof the new one. There is no `moved`: whether a rename could be reported as\none depended on the watch boundary happening to contain both of its ends,\nso it was never a uniform observation.",
@@ -4017,6 +4025,15 @@
         "title": "InputField",
         "type": "object"
       },
+      "InteractionAskerState": {
+        "description": "What became of the code whose call asked, when it no longer waits.",
+        "enum": [
+          "code_ended",
+          "taken_back"
+        ],
+        "title": "InteractionAskerState",
+        "type": "string"
+      },
       "InteractionDeliveryErrorView": {
         "properties": {
           "category": {
@@ -4026,6 +4043,11 @@
           "detail": {
             "title": "Detail",
             "type": "string"
+          },
+          "possibly_delivered": {
+            "default": false,
+            "title": "Possibly Delivered",
+            "type": "boolean"
           }
         },
         "required": [
@@ -4119,6 +4141,16 @@
       },
       "InteractionRequestLifecycleView": {
         "properties": {
+          "asker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InteractionAskerState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "delivery_id": {
             "default": "",
             "title": "Delivery Id",
@@ -4220,50 +4252,7 @@
         "title": "InteractionResult",
         "type": "object"
       },
-      "JsonObject": {
-        "additionalProperties": {
-          "$ref": "#/components/schemas/JsonValue-Input"
-        },
-        "type": "object"
-      },
-      "JsonScalar": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "integer"
-          },
-          {
-            "type": "number"
-          },
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "JsonValue-Input": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/JsonScalar"
-          },
-          {
-            "items": {
-              "$ref": "#/components/schemas/JsonValue-Input"
-            },
-            "type": "array"
-          },
-          {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/JsonValue-Input"
-            },
-            "type": "object"
-          }
-        ]
-      },
+      "JsonValue": {},
       "LocaleText": {
         "additionalProperties": false,
         "description": "The text one locale reads.",
@@ -4563,6 +4552,119 @@
         "title": "McpUrlUserinfo",
         "type": "object"
       },
+      "MessageEventSource": {
+        "additionalProperties": false,
+        "description": "Messages this Agent receives, matched by equality on the fields given.\n\n``channel`` is a channel id, ``sender`` the sending endpoint id and\n``reply_to`` the message the received one answers, such as a card. A\nfield left None matches anything; at least one is given.",
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "kind": {
+            "const": "message",
+            "default": "message",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender"
+          }
+        },
+        "title": "MessageEventSource",
+        "type": "object"
+      },
+      "MessageEventValue": {
+        "additionalProperties": false,
+        "description": "One received message, as a message-source subscription's action gets it.",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "message",
+            "default": "message",
+            "title": "Kind",
+            "type": "string"
+          },
+          "occurred_at": {
+            "minimum": 0.0,
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "channel",
+          "sender",
+          "occurred_at"
+        ],
+        "title": "MessageEventValue",
+        "type": "object"
+      },
       "MessageReceipt": {
         "properties": {
           "message_id": {
@@ -4704,26 +4806,6 @@
         "title": "MessagingCounterpartPermissionObject",
         "type": "object"
       },
-      "MsgActionSpec": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "msg",
-            "default": "msg",
-            "title": "Kind",
-            "type": "string"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "title": "MsgActionSpec",
-        "type": "object"
-      },
       "NetworkEndpointPermissionObject": {
         "additionalProperties": false,
         "properties": {
@@ -4800,7 +4882,7 @@
         "type": "object"
       },
       "OperationOutcome": {
-        "description": "The closed set of ways one operation can end.\n\nSingle vocabulary for every surface that names an ending: the durable\nledger record, the recorded wire union an Agent reads back, the readiness\nfact a parked Handle owner resumes on, and the terminal Command that\ncommits it. ``OUTCOME_UNKNOWN`` is the only ending that leaves the external\neffect possibly applied, so it is the only one a retry can duplicate.",
+        "description": "The closed set of ways one operation can end.\n\nSingle vocabulary for every surface that names an ending: the durable\nledger record, the recorded wire union an Agent reads back, the readiness\nfact a parked Handle owner resumes on, and the terminal Command that\ncommits it. An ending names what ended the operation. Whether a retry can\nduplicate its effect is ``OperationOutcomeCertainty``: work that ran until\nits limit, or until it was cancelled, may have applied a part of it.",
         "enum": [
           "succeeded",
           "failed",
@@ -4829,6 +4911,34 @@
         "title": "OwnerScopeKind",
         "type": "string"
       },
+      "PageAction": {
+        "additionalProperties": false,
+        "description": "The address a browser page goes to, as the person sees it on a card.\n\nAllow once on it covers that page's traffic to ``host`` until the page\ngoes to another host or closes. Going to another host asks again.",
+        "properties": {
+          "host": {
+            "minLength": 1,
+            "title": "Host",
+            "type": "string"
+          },
+          "kind": {
+            "const": "page",
+            "default": "page",
+            "title": "Kind",
+            "type": "string"
+          },
+          "url": {
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "host"
+        ],
+        "title": "PageAction",
+        "type": "object"
+      },
       "PermissionLevel": {
         "enum": [
           "none",
@@ -4847,6 +4957,8 @@
                 "discriminator": {
                   "mapping": {
                     "command": "#/components/schemas/CommandAction",
+                    "file": "#/components/schemas/FileAction",
+                    "page": "#/components/schemas/PageAction",
                     "subscription": "#/components/schemas/SubscriptionAction",
                     "web_request": "#/components/schemas/WebRequestAction"
                   },
@@ -4861,6 +4973,12 @@
                   },
                   {
                     "$ref": "#/components/schemas/SubscriptionAction"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PageAction"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileAction"
                   }
                 ]
               },
@@ -5193,8 +5311,8 @@
             "title": "Context Id",
             "type": "string"
           },
-          "goal": {
-            "title": "Goal",
+          "instructions": {
+            "title": "Instructions",
             "type": "string"
           },
           "layer": {
@@ -5232,7 +5350,7 @@
           "parent_context_id",
           "layer",
           "title",
-          "goal",
+          "instructions",
           "lifecycle"
         ],
         "title": "PublicContextListItem",
@@ -5246,6 +5364,14 @@
               "$ref": "#/components/schemas/PublicContextListItem"
             },
             "title": "Items",
+            "type": "array"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicUnavailableContext"
+            },
+            "title": "Unavailable",
             "type": "array"
           }
         },
@@ -5268,9 +5394,6 @@
             "title": "Control Revision",
             "type": "integer"
           },
-          "goal_status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
           "status": {
             "$ref": "#/components/schemas/ContextExecutionStatus"
           }
@@ -5278,10 +5401,65 @@
         "required": [
           "context_id",
           "control_revision",
-          "status",
-          "goal_status"
+          "status"
         ],
         "title": "PublicContextSchedulingView",
+        "type": "object"
+      },
+      "PublicContextTaskPermissions": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "entries": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicTaskPermissionItem"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "layer": {
+            "$ref": "#/components/schemas/AgentRole"
+          },
+          "parent_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Context Id"
+          },
+          "workspace_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Context Id"
+          }
+        },
+        "required": [
+          "context_id",
+          "display_name",
+          "layer"
+        ],
+        "title": "PublicContextTaskPermissions",
         "type": "object"
       },
       "PublicDamagedWorkspaceDeleteRequest": {
@@ -5335,6 +5513,207 @@
           "backup_location"
         ],
         "title": "PublicDamagedWorkspaceDeletionView",
+        "type": "object"
+      },
+      "PublicTaskPermissionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/AlwaysAllowEntry"
+          },
+          "granted_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Granted At"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "title": "PublicTaskPermissionItem",
+        "type": "object"
+      },
+      "PublicTaskPermissionUnavailableContext": {
+        "additionalProperties": false,
+        "description": "An open Context whose task permissions could not be read.",
+        "properties": {
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextUnavailableCause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOwnerFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opening": {
+            "default": false,
+            "title": "Opening",
+            "type": "boolean"
+          },
+          "plugins": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "unavailable_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Context Id"
+          }
+        },
+        "required": [
+          "context_id"
+        ],
+        "title": "PublicTaskPermissionUnavailableContext",
+        "type": "object"
+      },
+      "PublicTaskPermissionsView": {
+        "additionalProperties": false,
+        "properties": {
+          "contexts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicContextTaskPermissions"
+            },
+            "title": "Contexts",
+            "type": "array"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicTaskPermissionUnavailableContext"
+            },
+            "title": "Unavailable",
+            "type": "array"
+          }
+        },
+        "title": "PublicTaskPermissionsView",
+        "type": "object"
+      },
+      "PublicUnavailableContext": {
+        "additionalProperties": false,
+        "description": "A Context a list leaves out of its items because it cannot open.",
+        "properties": {
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextUnavailableCause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOwnerFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layer": {
+            "$ref": "#/components/schemas/AgentRole"
+          },
+          "parent_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Context Id"
+          },
+          "plugins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "unavailable_context_id": {
+            "minLength": 1,
+            "title": "Unavailable Context Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "parent_context_id",
+          "layer",
+          "title",
+          "unavailable_context_id",
+          "cause",
+          "failure",
+          "plugins"
+        ],
+        "title": "PublicUnavailableContext",
         "type": "object"
       },
       "PublicWorkspaceArchiveRequest": {
@@ -5431,8 +5810,8 @@
             "title": "Cursor",
             "type": "string"
           },
-          "goal": {
-            "title": "Goal",
+          "instructions": {
+            "title": "Instructions",
             "type": "string"
           },
           "lifecycle": {
@@ -5463,7 +5842,7 @@
         "required": [
           "workspace_id",
           "title",
-          "goal",
+          "instructions",
           "revision",
           "lifecycle",
           "cursor"
@@ -5479,6 +5858,14 @@
               "$ref": "#/components/schemas/PublicWorkspaceListItem"
             },
             "title": "Items",
+            "type": "array"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicUnavailableContext"
+            },
+            "title": "Unavailable",
             "type": "array"
           }
         },
@@ -5534,22 +5921,6 @@
           "environment_identity"
         ],
         "title": "PythonEnvironmentPermissionObject",
-        "type": "object"
-      },
-      "PythonValueRef": {
-        "additionalProperties": false,
-        "description": "Opaque durable identity stored by canonical state and Messages.",
-        "properties": {
-          "python_value_id": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Python Value Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "python_value_id"
-        ],
-        "title": "PythonValueRef",
         "type": "object"
       },
       "RemoteProblem": {
@@ -5759,6 +6130,19 @@
         "title": "ResourceUploadResponse",
         "type": "object"
       },
+      "RevokeTaskPermissionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/AlwaysAllowEntry"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "title": "RevokeTaskPermissionRequest",
+        "type": "object"
+      },
       "RunInteractionMode": {
         "description": "Whether a one-shot Run may wait for a human interaction.",
         "enum": [
@@ -5950,30 +6334,9 @@
         "title": "ServicePermissionObject",
         "type": "object"
       },
-      "SpawnActionView": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "spawn",
-            "default": "spawn",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "title": "SpawnActionView",
-        "type": "object"
-      },
-      "SpawnHoldReason": {
-        "enum": [
-          "consecutive_failures",
-          "outcome_unknown"
-        ],
-        "title": "SpawnHoldReason",
-        "type": "string"
-      },
       "SubscriptionAction": {
         "additionalProperties": false,
-        "description": "The subscription a card asks for, named by what it observes or runs.\n\nA file watch asks at registration. A scheduled command asks when one of\nits firings is refused, and the card's items name the refused access.\nAllow once on it covers that subscription's observations and actions\nuntil it is cancelled or the current goal settles.",
+        "description": "The subscription a card asks for, named by what it observes or runs.\n\nA file watch asks at registration. A firing asks for access on the\nsubscription's card. Allow once covers the named access on later firings\nof that subscription until cancellation, including across Host restarts.",
         "properties": {
           "kind": {
             "const": "subscription",
@@ -6009,6 +6372,16 @@
         "title": "SubscriptionAction",
         "type": "object"
       },
+      "SubscriptionHoldReason": {
+        "description": "Why a subscription stopped firing until it is resumed.",
+        "enum": [
+          "consecutive_failures",
+          "outcome_unknown",
+          "record_unreadable"
+        ],
+        "title": "SubscriptionHoldReason",
+        "type": "string"
+      },
       "SubscriptionSourceKind": {
         "description": "What a subscription a card asks for observes.",
         "enum": [
@@ -6017,6 +6390,30 @@
         ],
         "title": "SubscriptionSourceKind",
         "type": "string"
+      },
+      "TaskPermissionRevokeReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "entry": {
+            "$ref": "#/components/schemas/AlwaysAllowEntry"
+          },
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "context_id",
+          "entry",
+          "revoked"
+        ],
+        "title": "TaskPermissionRevokeReceipt",
+        "type": "object"
       },
       "TimerAtSource": {
         "additionalProperties": false,
@@ -6060,9 +6457,15 @@
             "type": "string"
           },
           "max_fires": {
-            "minimum": 1.0,
-            "title": "Max Fires",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Fires"
           },
           "schedule": {
             "const": "cron",
@@ -6083,8 +6486,7 @@
           }
         },
         "required": [
-          "cron_expr",
-          "max_fires"
+          "cron_expr"
         ],
         "title": "TimerCronSource",
         "type": "object"
@@ -6124,7 +6526,7 @@
       },
       "TimerEverySource": {
         "additionalProperties": false,
-        "description": "Re-arm one interval after each scheduled instant, for a positive fire bound.",
+        "description": "Re-arm one interval after each scheduled instant, up to an optional fire bound.",
         "properties": {
           "kind": {
             "const": "timer",
@@ -6133,9 +6535,15 @@
             "type": "string"
           },
           "max_fires": {
-            "minimum": 1.0,
-            "title": "Max Fires",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Fires"
           },
           "schedule": {
             "const": "every",
@@ -6149,10 +6557,55 @@
           }
         },
         "required": [
-          "seconds",
-          "max_fires"
+          "seconds"
         ],
         "title": "TimerEverySource",
+        "type": "object"
+      },
+      "UnreadableContextEvent": {
+        "additionalProperties": false,
+        "description": "A subscription whose own stored row is damaged.\n\nIt fires nothing and cannot be resumed; cancelling it removes it.",
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "unreadable": {
+            "$ref": "#/components/schemas/UnreadableRecord"
+          }
+        },
+        "required": [
+          "event_id",
+          "unreadable"
+        ],
+        "title": "UnreadableContextEvent",
+        "type": "object"
+      },
+      "UnreadableContextEventListResponse": {
+        "items": {
+          "$ref": "#/components/schemas/UnreadableContextEvent"
+        },
+        "title": "UnreadableContextEventListResponse",
+        "type": "array"
+      },
+      "UnreadableRecord": {
+        "description": "The kind and the key of a stored row that does not read.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "title": "UnreadableRecord",
         "type": "object"
       },
       "UsageMetrics": {
@@ -6372,7 +6825,7 @@
             "type": "number"
           },
           "payload": {
-            "$ref": "#/components/schemas/pydantic__types__JsonValue"
+            "$ref": "#/components/schemas/JsonValue"
           }
         },
         "required": [
@@ -6437,6 +6890,237 @@
         "title": "WholeFileDiff",
         "type": "object"
       },
+      "WorkItemDelegateRequest": {
+        "additionalProperties": false,
+        "description": "One task for a Context: the message it receives and the WorkItem it owns.\n\n``returns`` is a JSON Schema the result must match when the Context\ncompletes the WorkItem; ``inputs`` is a JSON object handed over with it.",
+        "properties": {
+          "done_when": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Done When"
+          },
+          "inputs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inputs"
+          },
+          "returns": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returns"
+          },
+          "task": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "title": "WorkItemDelegateRequest",
+        "type": "object"
+      },
+      "WorkItemDelegated": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "work_item_id"
+        ],
+        "title": "WorkItemDelegated",
+        "type": "object"
+      },
+      "WorkItemEventPhase": {
+        "enum": [
+          "completed",
+          "cancelled"
+        ],
+        "title": "WorkItemEventPhase",
+        "type": "string"
+      },
+      "WorkItemEventSource": {
+        "additionalProperties": false,
+        "description": "Observe the next terminal transition of one local WorkItem.",
+        "properties": {
+          "kind": {
+            "const": "work_item",
+            "default": "work_item",
+            "title": "Kind",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_item_id"
+        ],
+        "title": "WorkItemEventSource",
+        "type": "object"
+      },
+      "WorkItemEventValue": {
+        "additionalProperties": false,
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "kind": {
+            "const": "work_item",
+            "default": "work_item",
+            "title": "Kind",
+            "type": "string"
+          },
+          "occurred_at": {
+            "minimum": 0.0,
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/WorkItemEventPhase"
+          },
+          "terminal_message_id": {
+            "minLength": 1,
+            "title": "Terminal Message Id",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_item_id",
+          "terminal_message_id",
+          "phase",
+          "occurred_at"
+        ],
+        "title": "WorkItemEventValue",
+        "type": "object"
+      },
+      "WorkItemResultView": {
+        "additionalProperties": false,
+        "description": "Where one delegated WorkItem stands, and how it ended once it has.\n\n``outcome`` is ``completed``, ``failed`` or ``abandoned`` once the WorkItem\nended, and absent while it is open. ``result`` is the value the Context\nreturned; ``note`` is its account of a failed or abandoned item; ``files``\nnames the files it delivered.",
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress"
+          },
+          "result": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "work_item_id",
+          "task",
+          "phase"
+        ],
+        "title": "WorkItemResultView",
+        "type": "object"
+      },
       "WriteContentCaptureStatus": {
         "description": "Why a captured write's before/after side does or does not carry text.\n\nApplies independently to the before side and the after side of one\n`CapturedFileWrite`. `ABSENT` is a genuine fact (no prior file; or the\npath no longer names a file after the write) and is never used to stand\nin for a capture failure -- `OVER_THRESHOLD`/`NOT_UTF8` name that\nseparately, so \"no prior file\" stays distinguishable from \"before-content\ncould not be captured\".",
         "enum": [
@@ -6449,26 +7133,6 @@
         "title": "WriteContentCaptureStatus",
         "type": "string"
       },
-      "perdura__primitive__json__JsonValue-Output": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/JsonScalar"
-          },
-          {
-            "items": {
-              "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-            },
-            "type": "array"
-          },
-          {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-            },
-            "type": "object"
-          }
-        ]
-      },
-      "pydantic__types__JsonValue": {},
       "upload": {
         "properties": {
           "file": {
@@ -8513,11 +9177,37 @@
           },
           {
             "in": "query",
-            "name": "wait_for_result",
+            "name": "message_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Message Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "wait",
             "required": false,
             "schema": {
               "default": false,
-              "title": "Wait For Result",
+              "title": "Wait",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until_question",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Until Question",
               "type": "boolean"
             }
           }
@@ -8527,7 +9217,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ContextCompletionReport"
+                  "$ref": "#/components/schemas/ContextCompletionView"
                 }
               }
             },
@@ -8634,7 +9324,7 @@
             "description": "Application boundary problem."
           }
         },
-        "summary": "Context Completion",
+        "summary": "Get Context Completion",
         "tags": [
           "contexts"
         ]
@@ -8828,6 +9518,40 @@
                 }
               ],
               "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
             }
           }
         ],
@@ -9091,6 +9815,136 @@
           }
         },
         "summary": "Event Schedule"
+      }
+    },
+    "/api/v1/contexts/{context_id}/events/unreadable": {
+      "get": {
+        "description": "The subscriptions the list leaves out: their own stored row is damaged.",
+        "operationId": "unreadable_events_api_v1_contexts__context_id__events_unreadable_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadableContextEventListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Unreadable Events"
       }
     },
     "/api/v1/contexts/{context_id}/events/{event_id}/cancel": {
@@ -9818,148 +10672,6 @@
         ]
       }
     },
-    "/api/v1/contexts/{context_id}/result": {
-      "get": {
-        "operationId": "contexts.result",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "context_id",
-            "required": true,
-            "schema": {
-              "title": "Context Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "wait_for_result",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Wait For Result",
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ContextGoalResult"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Canonical client problem; request validation uses HTTP 400."
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "504": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          }
-        },
-        "summary": "Goal Result",
-        "tags": [
-          "contexts"
-        ]
-      }
-    },
     "/api/v1/contexts/{context_id}/state": {
       "get": {
         "operationId": "contexts.state",
@@ -10089,6 +10801,159 @@
         "summary": "Scheduling",
         "tags": [
           "contexts"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/task-permissions/revoke": {
+      "post": {
+        "operationId": "permissions.revoke_task_permission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeTaskPermissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskPermissionRevokeReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Revoke Task Permission",
+        "tags": [
+          "permissions"
         ]
       }
     },
@@ -10242,6 +11107,310 @@
         "summary": "Upload",
         "tags": [
           "files"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/work-items": {
+      "post": {
+        "operationId": "work_items.delegate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkItemDelegateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemDelegated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Delegate Work Item",
+        "tags": [
+          "work_items"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/work-items/{work_item_id}": {
+      "get": {
+        "operationId": "work_items.get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "work_item_id",
+            "required": true,
+            "schema": {
+              "title": "Work Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Wait",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemResultView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Get Work Item",
+        "tags": [
+          "work_items"
         ]
       }
     },
@@ -10984,6 +12153,127 @@
         "summary": "Backend Directories",
         "tags": [
           "files"
+        ]
+      }
+    },
+    "/api/v1/task-permissions": {
+      "get": {
+        "operationId": "permissions.list_task_permissions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicTaskPermissionsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "List Task Permissions",
+        "tags": [
+          "permissions"
         ]
       }
     },

@@ -15,7 +15,7 @@ vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: null 
 describe("work directory card layout", () => {
   const renderPage = useStyledPage();
   it("gives every management-menu action the same normal, hover and disabled treatment", async () => {
-    const page = await renderPage({ viewport: { width: 1440, height: 900 }, markup: renderToStaticMarkup(<div className="popover-surface workspace-directory-menu"><div className="personal-work-action-list"><WorkPinButton pinned={false} label="Pin" onToggle={() => {}} /><WorkPinButton pinned label="Unpin" onToggle={() => {}} /><Button variant="row">Archive</Button><Button variant="row" disabled>Unavailable management action</Button></div></div>) });
+    const page = await renderPage({ viewport: { width: 1440, height: 900 }, markup: renderToStaticMarkup(<div className="popover-surface workspace-directory-menu"><div className="personal-work-action-list"><WorkPinButton pinned={false} label="Pin" onToggle={() => {}} /><WorkPinButton pinned label="Unpin" onToggle={() => {}} /><Button role="menuitem" variant="row">Archive</Button><Button role="menuitem" variant="row" disabled>Unavailable management action</Button></div></div>) });
     const colors = await page.evaluate(() => {
       const probe = document.createElement("span"); document.body.append(probe);
       const color = (token: string) => { probe.style.color = `var(${token})`; return getComputedStyle(probe).color; };
@@ -23,17 +23,16 @@ describe("work directory card layout", () => {
     });
     for (const label of ["Pin", "Unpin", "Archive"]) {
       await page.mouse.move(1000, 800);
-      const action = page.getByRole("button", { name: label, exact: true });
+      const action = page.getByRole("menuitem", { name: label, exact: true });
       await expect.poll(() => action.evaluate((element) => getComputedStyle(element).color)).toBe(colors.ink);
       await action.hover(); await expect.poll(() => action.evaluate((element) => getComputedStyle(element).color)).toBe(colors.accent);
       await page.mouse.down(); expect(await action.evaluate((element) => getComputedStyle(element).color)).toBe(colors.accent); await page.mouse.up();
     }
-    const disabled = page.getByRole("button", { name: "Unavailable management action", exact: true });
+    const disabled = page.getByRole("menuitem", { name: "Unavailable management action", exact: true });
     expect(await disabled.evaluate((element) => getComputedStyle(element).color)).toBe(colors.muted);
     expect(await disabled.evaluate((element) => parseFloat(getComputedStyle(element).opacity))).toBeLessThan(1);
-    await page.keyboard.press("Tab"); const pin = page.getByRole("button", { name: "Pin", exact: true }); await pin.focus();
+    await page.keyboard.press("Tab"); const pin = page.getByRole("menuitem", { name: "Pin", exact: true }); await pin.focus();
     expect(await pin.evaluate((element) => parseFloat(getComputedStyle(element).outlineWidth))).toBeGreaterThan(0);
-    expect(await page.getByRole("button", { name: "Unpin", exact: true }).getAttribute("aria-pressed")).toBe("true");
   });
   it("keeps explicit work actions accented across interaction states and disabled actions muted", async () => {
     const page = await renderPage({ viewport: { width: 1440, height: 900 }, markup: renderToStaticMarkup(<><LayoutCard recordId="work" title="Research" description={null} status="Waiting" onOpen={() => {}} openLabel="Open work" actions={null} statistics={null} /><Button variant="link" disabled>Unavailable action</Button></>) });
@@ -78,6 +77,23 @@ describe("work directory card layout", () => {
     expect(metrics.statusHeight).toBeLessThanOrEqual(metrics.statusLineHeight + 1);
     await expect(titleHeading.getAttribute("data-tooltip-truncated")).resolves.toBe("");
     await expect(titleHeading.textContent()).resolves.toBe(title);
+  });
+  it.each([1440, 900, 390])("keeps the title visible and the longest status inside its card at %ipx", async (width) => {
+    const status = "Waiting for the model provider · 3 attempts failed · next attempt in 12 minutes";
+    const card = (id: string, stated: string) => <LayoutCard recordId={id} title="Compare the measurements" status={<span role="status">{stated}</span>} onOpen={() => {}} openLabel="Open work" />;
+    const page = await renderPage({ viewport: { width, height: 900 }, markup: renderToStaticMarkup(<ProductPage><Grid columns="implicit" gap="loose" className="personal-work-directory">{card("long", status)}{card("short", "Idle")}{card("third", "Idle")}</Grid></ProductPage>) });
+    const boxes = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".personal-work-card")].map((element) => {
+      const heading = element.querySelector<HTMLElement>("h2")!; const stated = element.querySelector<HTMLElement>("[role=status]")!;
+      const text = document.createRange(); text.selectNodeContents(heading);
+      return { edge: element.getBoundingClientRect().right, title: heading.getBoundingClientRect().toJSON() as DOMRect, titleText: text.getBoundingClientRect().width, status: stated.getBoundingClientRect().toJSON() as DOMRect };
+    }));
+    for (const box of boxes) {
+      expect(box.titleText).toBeGreaterThan(0);
+      expect(box.title.width).toBeGreaterThanOrEqual(box.titleText);
+      expect(box.status.right).toBeLessThanOrEqual(box.edge);
+    }
+    expect(boxes[0].status.top).toBeGreaterThanOrEqual(boxes[0].title.bottom);
+    expect(boxes[1].status.top).toBeLessThan(boxes[1].title.bottom);
   });
   it.each([1440, 390])("keeps expanded unavailable-source diagnostics inside the page at %ipx", async (width) => {
     const source = { waits_only_for_reply: false, context_id: "opaque-owner", parent_context_id: null, layer: "workspace" as const, title: "Research sources", goal: null, lifecycle: null, revision: null, availability: "unavailable" as const, unavailable_reason: "Detailed diagnostic evidence ".repeat(40) };

@@ -117,7 +117,7 @@ function buildModelsDocument(): DashboardScopedSettingsDocumentView {
   return {
     scope: "instance",
     context_id: null,
-    run_id: null,
+    inference_id: null,
     revision: null,
     lineage: [],
     read_only: false,
@@ -179,7 +179,7 @@ describe("settings page-level save buttons", () => {
           document={{
             scope: "context",
             context_id: "context-123",
-            run_id: null,
+            inference_id: null,
             revision: 7,
             lineage: [],
             read_only: false,
@@ -199,7 +199,7 @@ describe("settings page-level save buttons", () => {
           onSave={async () => undefined}
           saveLabel="Profile"
           fieldKeys={["profile.user_timezone"]}
-          target={{ scope: "context", contextId: "context-123", runId: null }}
+          target={{ scope: "context", contextId: "context-123", inferenceId: null }}
         />,
       );
     });
@@ -230,7 +230,7 @@ describe("settings page-level save buttons", () => {
           document={{
             scope: "instance",
             context_id: null,
-            run_id: null,
+            inference_id: null,
             revision: null,
             lineage: [],
             read_only: false,
@@ -277,7 +277,7 @@ describe("settings page-level save buttons", () => {
         <>
           <ScopedSettingsSection
             readOnly={false}
-            document={{ scope: "instance", context_id: null, run_id: null,
+            document={{ scope: "instance", context_id: null, inference_id: null,
     revision: null,
     lineage: [],
     read_only: false, surfaces: [], fields }}
@@ -289,7 +289,7 @@ describe("settings page-level save buttons", () => {
           />
           <ScopedSettingsSection
             readOnly={false}
-            document={{ scope: "instance", context_id: null, run_id: null,
+            document={{ scope: "instance", context_id: null, inference_id: null,
     revision: null,
     lineage: [],
     read_only: false, surfaces: [], fields }}
@@ -301,7 +301,7 @@ describe("settings page-level save buttons", () => {
           />
           <ScopedSettingsSection
             readOnly={false}
-            document={{ scope: "instance", context_id: null, run_id: null,
+            document={{ scope: "instance", context_id: null, inference_id: null,
     revision: null,
     lineage: [],
     read_only: false, surfaces: [], fields }}
@@ -377,7 +377,7 @@ describe("settings page-level save buttons", () => {
           scopedSettingsDocument={{
             scope: "context",
             context_id: "context-123",
-            run_id: null,
+            inference_id: null,
             revision: 7,
             lineage: [],
             read_only: false,
@@ -396,7 +396,7 @@ describe("settings page-level save buttons", () => {
               }),
             ],
           }}
-          scopedSettingsTarget={{ scope: "context", contextId: "context-123", runId: null }}
+          scopedSettingsTarget={{ scope: "context", contextId: "context-123", inferenceId: null }}
           showBackendBlocks={false}
         />,
       );

@@ -52,8 +52,8 @@ function host() {
     messages: [ChannelMessageView.parse({
       channel: CHANNEL, message_id: REQUEST, observation_position: position,
       meta: { name: "communication.interaction_requested", origin: null, sender_endpoint_id: `context:${CONTEXT}`, sender_name: "Agent", sender_is_user: false, sender_identity: { endpoint_id: `context:${CONTEXT}`, endpoint_kind: "context", display_name: "Agent", transport_label: null, avatar_label: "A", is_user: false } },
-      data: { kind: "interaction_request", context_id: CONTEXT, run_id: "run-1", lifecycle: { state: answered ? "answered" : "awaiting_response", delivery_id: "", provider_message_id: "", error: null }, request },
-      attachments: [], run_inbox_deliveries: [], created_at: 1,
+      data: { kind: "interaction_request", context_id: CONTEXT, inference_id: "run-1", lifecycle: { state: answered ? "answered" : "awaiting_response", delivery_id: "", provider_message_id: "", error: null }, request },
+      attachments: [], inference_inbox_deliveries: [], created_at: 1,
     })],
     has_more: false, next_cursor: null, stream_cursor: "cursor",
   });
@@ -63,7 +63,7 @@ function host() {
     if (url.pathname.endsWith(`/channels/${CHANNEL}/messages`)) return Response.json(page());
     if (url.pathname.endsWith("/channels/messages/respond") && init?.method === "POST") {
       answer();
-      return Response.json({ status: "ok", context_id: CONTEXT, message_id: "answer-1", run_id: "run-1" });
+      return Response.json({ status: "ok", context_id: CONTEXT, message_id: "answer-1", inference_id: "run-1" });
     }
     return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
   });
@@ -73,7 +73,7 @@ function host() {
 /** The conversation's own view of the request: its card and the pending count. */
 function ConversationView() {
   const query = useChannelMessagesQuery(client(), "one", CONTEXT, CHANNEL);
-  const events = useChannelChatEvents(flattenChannelMessagePages(query.data?.pages).messages, { apiRootUrl: client().rootUrl(), target: { connectionId: "one", contextId: CONTEXT, runId: null } });
+  const events = useChannelChatEvents(flattenChannelMessagePages(query.data?.pages).messages, { apiRootUrl: client().rootUrl(), target: { connectionId: "one", contextId: CONTEXT, inferenceId: null } });
   return <section data-view="conversation" data-pending={pendingInteractionMessageIds(events).length}>
     {events.map(event => event.interactionRequest === null ? null : <InteractionCard key={event.messageId} event={event} checklist={[]} context={{ contextId: CONTEXT, api: client() }} footer={null} />)}
   </section>;

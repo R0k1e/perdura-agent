@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "a-list-row-is-read-as-one"
+
+[change.source]
+kind = "human_direction"
+summary = "Each page opens a store once, and the list of Workspaces is still slower than with 0.1.4: one row of it asks its store about 45 times, a conversation six times per Message, and a store at rest is opened and closed again for every request."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Ordered by the coordinating Agent on 2026-12-27, who approved this scope. The repository owner has not confirmed it separately."
+
+[change.contract]
+version = 1
+approved_base = "c37a1890188e0013069dd4bccc61c03811772f38" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A page asks a store for what it shows as a set, not one thing at a time."
+acceptance = ["A row of a list costs a number of statements that does not depend on how often its facts are named.", "A conversation asks for all Messages it shows together.", "A test holds the counts, not the time."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The facts of a list row stand until the next commit of their Context."
+acceptance = ["They stand in the answers that already stand until a commit, also while the Context has no owner.", "Nothing that writes a store leaves an older answer behind.", "A deleted Workspace leaves none, and a damaged one takes no other with it.", "The text of a failure is redacted when it is shown, not when it is read."]
+
+[change.contract.autonomy]
+allowed = ["Change how the pages read a Context", "Choose names and wording"]
+requires_confirmation = ["Any relaxed expectation", "Any answer kept elsewhere than in the standing answers", "Any new stored form"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read each row once per snapshot, and the rows of a list row and of a conversation in sets; count and time this alone."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Let the facts of a list row stand, with and without an owner, and test what writes a store."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-002"]
+action = "Measure the four pages against 0.1.4 and the two versions before, on the same stores in the same hour."

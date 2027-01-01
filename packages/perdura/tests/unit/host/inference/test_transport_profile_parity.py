@@ -17,6 +17,7 @@ def _service_for_provider(
     provider: str,
     *,
     model_name: str = "x-model",
+    api_base: str | None = None,
     reasoning_effort: ReasoningEffort | None = None,
 ) -> LiteLLMService:
     config = ExperimentConfig(
@@ -27,6 +28,7 @@ def _service_for_provider(
             model_name: ModelConfig(
                 model_name=model_name,
                 provider=provider,
+                api_base=api_base,
                 stream=False,
                 reasoning_effort=reasoning_effort,
             )
@@ -108,7 +110,9 @@ def test_model_reasoning_effort_reaches_chat_and_request() -> None:
 
 @pytest.mark.parametrize("provider", ["openai", "unknown-provider"])
 def test_provider_preserves_extra_body(provider: str) -> None:
-    service = _service_for_provider(provider)
+    service = _service_for_provider(
+        provider, api_base="http://undeclared-provider.example/v1"
+    )
     payload = _request(
         service,
         [{"role": "user", "content": "hello"}],

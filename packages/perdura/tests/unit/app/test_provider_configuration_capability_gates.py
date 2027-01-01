@@ -110,8 +110,7 @@ class _FakeSettings:
         del runtime, idempotency_key
         self.patch_calls += 1
         assert isinstance(patch, ScopedSettingsPatch)
-        assert patch.models is not None
-        self.saved = tuple(patch.models.models)
+        self.saved = patch.stated()["models"]
 
 
 def _service(
@@ -247,7 +246,25 @@ async def test_setting_a_subscription_explicitly_probes_runtime_auth_off_loop() 
     assert calls[0] != get_ident()
 
 
-pytestmark = pytest.mark.contract_family("runtime.execution")
+@pytest.mark.anyio
+async def test_setting_a_subscription_does_not_call_an_unread_sign_in_missing() -> None:
+    service = _service(
+        _FakeCapability(
+            credential_mode=ProviderCredentialMode.LOCAL_SUBSCRIPTION,
+            auth_status_provider=lambda: ProviderAuthStatus(
+                login_status=ProviderLoginStatus.UNKNOWN
+            ),
+        )
+    )
+    result = await service.set_provider(
+        _mutation_context(),
+        ProviderSetRequest(
+            model_entry=ModelEntryPatch(
+                model_id="default", protocol="fake-protocol", model_name="x"
+            )
+        ),
+    )
+    assert "could not be read" in str(result.failure())
 
 
 @pytest.mark.anyio

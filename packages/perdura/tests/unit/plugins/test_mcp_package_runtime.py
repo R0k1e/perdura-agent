@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.plugin.mcp_runtime import (
     CodexAppRuntimeServerConfig,
     MCPRuntimeServerConfig,
@@ -19,7 +20,6 @@ from perdura.abi.plugin.runtime_settings import (
     parse_mcp_server_declarations,
 )
 from perdura.abi.plugin.security import OpaqueSecretRef
-from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
 from perdura.plugins.builtin.mcp.identities import qualified_mcp_connect_id
 from perdura.plugins.builtin.mcp.runtime_settings import (
     expand_mcp_placeholder,

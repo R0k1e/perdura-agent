@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import anyio
+import anyio.to_thread
 from perdura.abi.plugin.delivery import DeliveryPolicy
 from perdura.abi.plugin.gateway import (
     GatewayRestoredAdapterContext,
@@ -264,7 +265,10 @@ def build_provider_spec(
     async def verify_connectivity(
         fields: dict[str, object],
     ) -> Result[IMConnectivityProof, str]:
-        live_adapter = implementations.resolve(FEISHU_LIVE_ADAPTER)
+        # The first use imports the SDK, which takes seconds.
+        live_adapter = await anyio.to_thread.run_sync(
+            implementations.resolve, FEISHU_LIVE_ADAPTER
+        )
         return await live_adapter.verify_connectivity(fields)
 
     return replace(
@@ -297,7 +301,7 @@ def build_provider_declaration() -> IMProviderSpec:
         platform="feishu",
         connect_tool_name="connect",
         connect_description="Use a configured feishu profile. Inspect profile.sessions(), choose the conversation intended by the user, and call profile.activate_for_context(chat_id=chosen_session.session_id, greeting=short_localized_confirmation). Omit chat_id to try the verified setup person first. If neither a verified setup person nor a conversation is available, request an incoming message. Await actual provider acknowledgement; ordinary rejection or timeout does not establish a user-first requirement. Setup, account activation and counterpart sends retain their separate authorization boundaries.",
-        connect_signature="async def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
+        connect_signature="def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
         capabilities=frozenset(
             {
                 IMCapability.INBOUND_EVENTS,
@@ -321,7 +325,7 @@ def build_provider_declaration() -> IMProviderSpec:
         agent_actions=(
             "Start the documented feishu setup flow with an explicit profile name and owner scope; attach any challenge image to the message with files=, state the link or user action when required, and keep credentials in the opaque secret mechanism.",
             "After setup, inspect profile.sessions() and identify the intended discovered conversation. Activate it with profile.activate_for_context(chat_id=chosen_session.session_id, greeting=short_localized_confirmation). When setup records a verified person, omit chat_id to try that person first. Keep the greeting short and in the current request language. Never infer a destination from ordering.",
-            "Use activation.get() to inspect attachment and verification delivery. Report the existing runtime failure and guide rather than restarting a completed setup.",
+            "Await activation to inspect attachment and verification delivery. Report the existing runtime failure and guide rather than restarting a completed setup.",
         ),
         post_connect_discovery=(
             "Setup starts the configured backend transport. Discover sessions with profile.sessions(), choose the exact intended session_id, and pass it as chat_id to profile.activate_for_context. No session is selected implicitly. When setup records a verified counterpart, omit chat_id and supply a short localized greeting to try bot-first. Only an explicit provider requirement for inbound permits a first-message fallback."

@@ -1,9 +1,10 @@
-"""Version and asset authority for the manually released desktop app.
+"""Version and asset authority for a release.
 
-The desktop app is built by hand from a tagged tree and uploaded by hand to
-that tag's GitHub Release. This tool keeps the app's Cargo and Tauri versions
-equal to the Python distribution version, and names the one asset each
-desktop platform in ``release/public-distribution.json`` produces.
+``packages/perdura/pyproject.toml`` states the release version. This tool
+carries it to every other place that repeats it: the other workspace packages,
+the exact versions they require of each other, and the desktop app's Cargo and
+Tauri manifests. It also names the one asset each desktop platform in
+``release/public-distribution.json`` produces.
 """
 
 from __future__ import annotations
@@ -14,9 +15,14 @@ import sys
 import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
+
 SCRIPT_PATH = Path(__file__).resolve()
 TAURI_ROOT = SCRIPT_PATH.parent.parent
 REPO_ROOT = TAURI_ROOT.parents[1]
+WORKSPACE_PATH = REPO_ROOT / "pyproject.toml"
 PYPROJECT_PATH = REPO_ROOT / "packages/perdura/pyproject.toml"
 CARGO_TOML_PATH = TAURI_ROOT / "src-tauri/Cargo.toml"
 TAURI_CONF_PATH = TAURI_ROOT / "src-tauri/tauri.conf.json"
@@ -33,6 +39,45 @@ DESKTOP_ASSETS: dict[str, str] = {
 def read_pyproject_version() -> str:
     payload = tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
     return str(payload["project"]["version"])
+
+
+def read_workspace_projects() -> dict[Path, dict[str, object]]:
+    """The ``[project]`` table of every workspace package, by its manifest."""
+
+    workspace = tomllib.loads(WORKSPACE_PATH.read_text(encoding="utf-8"))
+    manifests = [
+        REPO_ROOT / member / "pyproject.toml"
+        for member in workspace["tool"]["uv"]["workspace"]["members"]
+    ]
+    return {
+        path: tomllib.loads(path.read_text(encoding="utf-8"))["project"]
+        for path in manifests
+    }
+
+
+def read_workspace_requirements(
+    projects: dict[Path, dict[str, object]],
+) -> list[tuple[Path, str]]:
+    """Each requirement, as written, that one workspace package has of another."""
+
+    names = {canonicalize_name(str(project["name"])) for project in projects.values()}
+    requirements: list[tuple[Path, str]] = []
+    for path, project in projects.items():
+        dependencies = project.get("dependencies", [])
+        if not isinstance(dependencies, list):
+            raise ValueError(f"{path}: [project].dependencies must be a list")
+        requirements.extend(
+            (path, str(written))
+            for written in dependencies
+            if canonicalize_name(Requirement(str(written)).name) in names
+        )
+    return requirements
+
+
+def requirement_at(written: str, version: str) -> str:
+    requirement = Requirement(written)
+    requirement.specifier = SpecifierSet(f"=={version}")
+    return str(requirement)
 
 
 def read_cargo_version() -> str:
@@ -70,18 +115,29 @@ def verify_versions(tag: str | None) -> int:
         "cargo": read_cargo_version(),
         "tauri.conf": str(read_tauri_config()["version"]),
     }
+    projects = read_workspace_projects()
+    checks |= {
+        str(path.relative_to(REPO_ROOT)): str(project["version"])
+        for path, project in projects.items()
+    }
     mismatches = [
         f"{name}={value}"
         for name, value in checks.items()
         if value != authoritative_version
     ]
+    mismatches.extend(
+        f"{path.relative_to(REPO_ROOT)} requires {written}"
+        for path, written in read_workspace_requirements(projects)
+        if Requirement(written)
+        != Requirement(requirement_at(written, authoritative_version))
+    )
     if tag is not None:
         normalized_tag = tag[1:] if tag.startswith("v") else tag
         if normalized_tag != authoritative_version:
             mismatches.append(f"tag={tag}")
     if mismatches:
         print(
-            "Desktop release version drift: "
+            "Release version drift: "
             f"authoritative={authoritative_version}; {'; '.join(mismatches)}",
             file=sys.stderr,
         )
@@ -90,29 +146,37 @@ def verify_versions(tag: str | None) -> int:
     return 0
 
 
+def write_table_version(path: Path, table: str, version: str) -> None:
+    """Replace the version of one manifest's ``[table]``, and nothing else."""
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    current_table = ""
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            current_table = stripped
+        elif current_table == f"[{table}]" and stripped.startswith("version = "):
+            lines[index] = f'version = "{version}"'
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return
+    raise ValueError(f"{path}: missing [{table}].version")
+
+
 def sync_versions() -> int:
     authoritative_version = read_pyproject_version()
-    cargo_lines = CARGO_TOML_PATH.read_text(encoding="utf-8").splitlines()
-    updated_cargo_lines: list[str] = []
-    replaced_cargo_version = False
-    in_package_block = False
-    for line in cargo_lines:
-        stripped = line.strip()
-        if stripped == "[package]":
-            in_package_block = True
-            updated_cargo_lines.append(line)
-            continue
-        if in_package_block and stripped.startswith("[") and stripped != "[package]":
-            in_package_block = False
-        if in_package_block and stripped.startswith("version = "):
-            updated_cargo_lines.append(f'version = "{authoritative_version}"')
-            replaced_cargo_version = True
-            continue
-        updated_cargo_lines.append(line)
-    if not replaced_cargo_version:
-        print("Cargo.toml is missing [package].version.", file=sys.stderr)
-        return 1
-    CARGO_TOML_PATH.write_text("\n".join(updated_cargo_lines) + "\n", encoding="utf-8")
+    write_table_version(CARGO_TOML_PATH, "package", authoritative_version)
+    projects = read_workspace_projects()
+    for path in projects:
+        write_table_version(path, "project", authoritative_version)
+    for path, written in read_workspace_requirements(projects):
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                f'"{written}"',
+                f'"{requirement_at(written, authoritative_version)}"',
+                1,
+            ),
+            encoding="utf-8",
+        )
 
     tauri_text = TAURI_CONF_PATH.read_text(encoding="utf-8")
     current_version = str(read_tauri_config()["version"])
@@ -140,7 +204,7 @@ def expected_artifacts() -> dict[str, str]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Version and asset authority for the desktop app release."
+        description="Version and asset authority for a release."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("print-version")

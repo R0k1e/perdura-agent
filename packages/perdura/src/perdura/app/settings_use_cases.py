@@ -2,31 +2,36 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from hashlib import sha256
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Protocol
 
-from anyio import to_thread
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.security import SecretLocalDecision
+from perdura.app.always_allow_settings import (
+    change_always_allow,
+    complete_always_allow,
+)
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundaryError,
     MutationCallContext,
     boundary_result,
 )
-from perdura.app.config.derive import project_model_settings_view
+from perdura.app.config.derive import (
+    instance_model_settings,
+    project_model_settings_view,
+)
 from perdura.app.config.owner_scoped_secrets import (
     build_instance_secret_field_state,
 )
-from perdura.app.config.ports import ConfigStorage
 from perdura.app.config.scoped_settings import (
     ScopedSettingsPatch,
 )
 from perdura.app.config.scoped_settings_document import (
+    SettingsConfig,
     build_instance_settings_document,
-    build_instance_settings_surfaces,
     require_patch_scope_support,
 )
 from perdura.app.config.sections.models import model_api_key_env_name
@@ -35,6 +40,7 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.app.secret_writes import SecretValues, write_secrets
 from perdura.contracts.config.models import (
     ModelEntryPatch,
     ModelSettingsView,
@@ -45,14 +51,13 @@ from perdura.contracts.dashboard.scopes import (
     DashboardScopedSettingsDocumentView,
 )
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
     REMOVE_INSTANCE_SECRET_BINDING_NAME,
     SET_INSTANCE_SECRET_BINDING_NAME,
     ChangeInstanceSettings,
     InstanceModelSettings,
-    InstanceRetrySettings,
     InstanceSettingField,
     InstanceSettingsPatch,
     RemoveInstanceSecretBinding,
@@ -68,112 +73,20 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
-    CommandId,
-    ContextId,
     OccurredAt,
-    SecretBindingId,
     SecretName,
-    SecretRevision,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 from returns.result import Result
-
-
-class PreparedSecretBinding(BaseModel):
-    """Volatile opaque evidence for one prepared backend revision."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    command_id: CommandId
-    name: str
-    revision: SecretRevision
-    binding_identity: SecretBindingId = Field(min_length=1)
-
-
-async def remember_always_allow(
-    runtime: InstanceSettingsRuntime,
-    entries: tuple[AlwaysAllowEntry, ...],
-    *,
-    seed: str,
-) -> None:
-    """Store an idempotent union of Always allow entries on the instance."""
-
-    if not entries:
-        return
-    current = tuple(runtime.state.settings.always_allow)
-    merged = tuple(dict.fromkeys((*current, *entries)))
-    if merged == current:
-        return
-    key = IdempotencyKey(sha256(f"always-allow:{seed}".encode()).hexdigest())
-    command_id = derive_ingress_command_id(key, CHANGE_INSTANCE_SETTINGS_NAME)
-    await runtime.submit_instance(
-        Command(
-            command_id=command_id,
-            name=CHANGE_INSTANCE_SETTINGS_NAME,
-            data=ChangeInstanceSettings(
-                patch=InstanceSettingsPatch(always_allow=merged),
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=runtime.command_time(),
-                caused_by=None,
-            ),
-        )
-    )
 
 
 class InstanceSettingsRuntime(Protocol):
     @property
-    def state(self) -> InstanceState: ...
+    def state(self) -> InstanceRows: ...
 
     def command_time(self) -> OccurredAt: ...
 
     async def submit_instance(self, command: Command) -> AppendReceipt: ...
-
-
-class SettingsConfig(Protocol):
-    @property
-    def storage(self) -> ConfigStorage: ...
-
-    def provider_options_catalog(self) -> ProviderOptionsCatalogView: ...
-
-
-class SettingsApplicationService(Protocol):
-    async def dashboard_options(
-        self, context: BoundaryCallContext
-    ) -> Result[ProviderOptionsCatalogView, BoundaryError]: ...
-    async def dashboard_read_instance(
-        self,
-        context: BoundaryCallContext,
-        runtime: InstanceSettingsRuntime,
-    ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]: ...
-    async def dashboard_patch_instance(
-        self,
-        context: MutationCallContext,
-        runtime: InstanceSettingsRuntime,
-        patch: ScopedSettingsPatch,
-    ) -> Result[DashboardScopedSettingsDocumentView, BoundaryError]: ...
-    async def dashboard_write_instance_secret(
-        self,
-        context: MutationCallContext,
-        runtime: InstanceSettingsRuntime,
-        name: str,
-        value: str,
-    ) -> Result[SecretLocatorView, BoundaryError]: ...
-    async def dashboard_remove_instance_secret(
-        self, context: MutationCallContext, runtime: InstanceSettingsRuntime, name: str
-    ) -> Result[None, BoundaryError]: ...
-
-
-async def _await_secret_backend[T](
-    operation: Callable[..., T], *arguments: object
-) -> T:
-    """Run one secret-backend call so a cancelled syscall can stop waiting.
-
-    The default to_thread wait ignores cancellation until the worker finishes,
-    so a hung backend would outlive SETTLE and hold the Step until its compute
-    deadline.
-    """
-
-    return await to_thread.run_sync(operation, *arguments, abandon_on_cancel=True)
 
 
 class SettingsUseCases:
@@ -183,135 +96,14 @@ class SettingsUseCases:
         self._backend = backend
         self._config = config
 
-    async def prepare_context_secret_batch(
+    async def write_context_secrets[T](
         self,
-        *,
-        context_id: ContextId,
-        command_id: CommandId,
-        fields: tuple[tuple[str, str], ...],
-        binding_identities: tuple[tuple[SecretName, SecretBindingId], ...],
-    ) -> tuple[PreparedSecretBinding, ...]:
-        """Prepare bytes after the caller's Context admission, before its commit."""
-        return await self._prepare_secret_batch(
-            owner_kind=SecretBindingOwnerKind.CONTEXT,
-            owner_id=str(context_id),
-            command_id=command_id,
-            fields=fields,
-            binding_identities=binding_identities,
-        )
+        hold: Callable[[], AbstractAsyncContextManager[None]],
+        attempt: Callable[[SecretValues], Awaitable[T]],
+    ) -> T:
+        """Commit a Context command that binds values; see ``write_secrets``."""
 
-    async def prepare_generated_context_secret(
-        self,
-        *,
-        context_id: ContextId,
-        command_id: CommandId,
-        name: str,
-        binding_identity: SecretBindingId,
-    ) -> tuple[PreparedSecretBinding, ...]:
-        """Prepare an automatically generated credential without exporting plaintext."""
-        if not name or name != name.strip() or not str(binding_identity).strip():
-            raise ValueError(
-                "Generated secret requires a canonical name and actual binding identity"
-            )
-        binding = SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.CONTEXT,
-            owner_id=str(context_id),
-            name=name,
-        )
-        receipt = await to_thread.run_sync(
-            self._backend.set_generated, command_id, binding
-        )
-        if receipt.binding != binding or receipt.revision is None:
-            raise RuntimeError(
-                "Generated Context credential requires its exact opaque binding"
-            )
-        return (
-            PreparedSecretBinding(
-                command_id=command_id,
-                name=name,
-                revision=receipt.revision,
-                binding_identity=binding_identity,
-            ),
-        )
-
-    async def finalize_secret_batch(
-        self,
-        prepared: tuple[PreparedSecretBinding, ...],
-    ) -> None:
-        """Finalize prepared revisions after the owning Actor receipt exists."""
-
-        for item in prepared:
-            await _await_secret_backend(self._backend.mark_committed, item.command_id)
-
-    async def _prepare_secret_batch(
-        self,
-        *,
-        owner_kind: SecretBindingOwnerKind,
-        owner_id: str,
-        command_id: CommandId,
-        fields: tuple[tuple[str, str], ...],
-        binding_identities: tuple[tuple[SecretName, SecretBindingId], ...],
-    ) -> tuple[PreparedSecretBinding, ...]:
-        if not fields:
-            raise ValueError(
-                "SettingsUseCases._prepare_secret_batch: at least one field is required; "
-                f"owner_kind={owner_kind.value!r} owner_id={owner_id!r}"
-            )
-        requested_names = tuple(name for name, _value in fields)
-        identities = dict(binding_identities)
-        if (
-            len(identities) != len(binding_identities)
-            or len(set(requested_names)) != len(requested_names)
-            or set(identities) != set(requested_names)
-        ):
-            raise ValueError(
-                "Prepared secret bindings require one exact identity for every field"
-            )
-        if any(not name or name != name.strip() for name in requested_names) or any(
-            not str(identity).strip() for identity in identities.values()
-        ):
-            raise ValueError(
-                "Prepared secret bindings require canonical names and non-empty identities"
-            )
-        requests = tuple(
-            (
-                SecretBindingKey(
-                    owner_kind=owner_kind,
-                    owner_id=owner_id,
-                    name=name,
-                ),
-                plaintext,
-            )
-            for name, plaintext in fields
-        )
-        receipts = await _await_secret_backend(
-            self._backend.set_batch,
-            command_id,
-            requests,
-        )
-        if len(receipts) != len(fields):
-            raise RuntimeError(
-                "SettingsUseCases._prepare_secret_batch: backend returned an incomplete batch; "
-                f"owner_kind={owner_kind.value!r} owner_id={owner_id!r} "
-                f"expected={len(fields)!r} actual={len(receipts)!r}"
-            )
-        prepared: list[PreparedSecretBinding] = []
-        for (name, _plaintext), receipt in zip(fields, receipts, strict=True):
-            revision = receipt.revision
-            if revision is None:
-                raise RuntimeError(
-                    "SettingsUseCases._prepare_secret_batch: backend returned no revision; "
-                    f"owner_kind={owner_kind.value!r} owner_id={owner_id!r} name={name!r}"
-                )
-            prepared.append(
-                PreparedSecretBinding(
-                    command_id=command_id,
-                    name=name,
-                    revision=revision,
-                    binding_identity=identities[SecretName(name)],
-                )
-            )
-        return tuple(prepared)
+        return await write_secrets(self._backend, hold, attempt)
 
     async def dashboard_options(
         self, context: BoundaryCallContext
@@ -382,14 +174,8 @@ class SettingsUseCases:
         return build_instance_settings_document(
             config_service=config,
             instance_settings=runtime.state.settings,
-            surfaces=build_instance_settings_surfaces(),
             secret_field_state=build_instance_secret_field_state(
-                {
-                    str(binding.name): self._require_instance_secret(
-                        runtime, str(binding.name)
-                    )
-                    for binding in runtime.state.settings.secret_bindings
-                }
+                str(binding.name) for binding in runtime.state.settings.secret_bindings
             ),
         )
 
@@ -411,12 +197,27 @@ class SettingsUseCases:
         idempotency_key: IdempotencyKey,
     ) -> None:
         require_patch_scope_support(scope=OwnerScopeKind.INSTANCE, patch=patch)
-        normalized_patch = await self._bind_model_secrets(
-            runtime,
-            patch,
-            idempotency_key,
-        )
-        instance_patch = _instance_patch(normalized_patch)
+        if patch.revoke_always_allow:
+            await change_always_allow(
+                runtime, idempotency_key, remove=patch.revoke_always_allow
+            )
+        stated = patch.stated()
+        allowed = stated.get("always_allow")
+        if isinstance(allowed, tuple):
+            stated["always_allow"] = complete_always_allow(
+                tuple(
+                    entry for entry in allowed if isinstance(entry, AlwaysAllowEntry)
+                ),
+                runtime.state.settings.always_allow,
+            )
+        entries = stated.get("models")
+        if isinstance(entries, tuple):
+            stated["models"] = await self._bind_model_secrets(
+                runtime,
+                tuple(entry for entry in entries if isinstance(entry, ModelEntryPatch)),
+                idempotency_key,
+            )
+        instance_patch = _instance_patch(stated)
         if instance_patch is None:
             return
         command_id = derive_ingress_command_id(
@@ -484,11 +285,7 @@ class SettingsUseCases:
             if str(item.name) == name
         )
         value = self._backend.resolve(
-            SecretBindingKey(
-                owner_kind=SecretBindingOwnerKind.INSTANCE,
-                owner_id="local",
-                name=name,
-            ),
+            _instance_binding(name),
             binding.revision,
         )
         if value is None:
@@ -501,20 +298,17 @@ class SettingsUseCases:
     async def _bind_model_secrets(
         self,
         runtime: InstanceSettingsRuntime,
-        patch: ScopedSettingsPatch,
+        entries: tuple[ModelEntryPatch, ...],
         idempotency_key: IdempotencyKey,
-    ) -> ScopedSettingsPatch:
-        models_patch = patch.models
-        if models_patch is None or models_patch.models is None:
-            return patch
+    ) -> tuple[InstanceModelSettings, ...]:
         current_refs = {
             model.model_id: None
             if model.api_key_ref is None
             else str(model.api_key_ref)
             for model in runtime.state.settings.models
         }
-        normalized_models: list[ModelEntryPatch] = []
-        for model in models_patch.models:
+        bound: list[InstanceModelSettings] = []
+        for model in entries:
             secret_ref = _requested_model_secret_ref(model, current_refs)
             if model.api_key is not None and model.api_key.strip() != "":
                 secret_ref = model_api_key_env_name(model.model_id)
@@ -525,36 +319,35 @@ class SettingsUseCases:
                         model.model_id,
                     )
                 )
-                await self._set_instance_secret(
-                    runtime,
-                    name=secret_ref,
-                    plaintext=model.api_key,
-                    idempotency_key=operation_key,
+                await self._write_instance_secret(
+                    runtime, secret_ref, model.api_key, operation_key
                 )
-            normalized_models.append(
-                model.model_copy(update={"api_key": None, "api_key_ref": secret_ref})
-            )
-        return patch.model_copy(
-            update={
-                "models": models_patch.model_copy(
-                    update={"models": tuple(normalized_models)}
-                )
-            }
-        )
+            bound.append(instance_model_settings(model, api_key_ref=secret_ref))
+        return tuple(bound)
 
-    async def _set_instance_secret(
+    async def change_instance_secret(
         self,
         runtime: InstanceSettingsRuntime,
-        *,
+        values: SecretValues,
         name: str,
-        plaintext: str,
+        plaintext: str | None,
         idempotency_key: IdempotencyKey,
     ) -> None:
-        command_id = derive_ingress_command_id(
-            idempotency_key,
-            SET_INSTANCE_SECRET_BINDING_NAME,
+        """Bind a value to the Instance, or remove the binding when there is none."""
+
+        command_name = (
+            REMOVE_INSTANCE_SECRET_BINDING_NAME
+            if plaintext is None
+            else SET_INSTANCE_SECRET_BINDING_NAME
         )
+        command_id = derive_ingress_command_id(idempotency_key, command_name)
         canonical_name = SecretName(name.strip())
+        binding = _instance_binding(name)
+        revision = (
+            None
+            if plaintext is None
+            else values.stored(command_id, (binding, plaintext))[0]
+        )
         existing = next(
             (
                 item
@@ -563,41 +356,55 @@ class SettingsUseCases:
             ),
             None,
         )
-        binding_identity = (
-            existing.binding_identity
-            if existing is not None
-            else derive_secret_binding_id(command_id, canonical_name)
-        )
-        receipt = await _await_secret_backend(
-            self._backend.set,
-            command_id,
-            SecretBindingKey(
-                owner_kind=SecretBindingOwnerKind.INSTANCE,
-                owner_id="local",
-                name=name,
-            ),
-            plaintext,
-        )
-        if receipt.revision is None:
-            raise RuntimeError(
-                "SettingsUseCases._set_instance_secret: backend returned no "
-                f"revision; name={name!r}"
-            )
+        if existing is not None:
+            values.replaces(binding, existing.revision)
+        message_id = derive_message_id(command_id, 0)
         await runtime.submit_instance(
             Command(
                 command_id=command_id,
-                name=SET_INSTANCE_SECRET_BINDING_NAME,
-                data=SetInstanceSecretBinding(
+                name=command_name,
+                data=RemoveInstanceSecretBinding(
                     name=canonical_name,
-                    secret_revision=receipt.revision,
-                    binding_identity=binding_identity,
-                    message_id=derive_message_id(command_id, 0),
+                    message_id=message_id,
+                    occurred_at=runtime.command_time(),
+                    caused_by=None,
+                )
+                if revision is None
+                else SetInstanceSecretBinding(
+                    name=canonical_name,
+                    secret_revision=revision,
+                    binding_identity=derive_secret_binding_id(
+                        command_id, canonical_name
+                    )
+                    if existing is None
+                    else existing.binding_identity,
+                    message_id=message_id,
                     occurred_at=runtime.command_time(),
                     caused_by=None,
                 ),
             )
         )
-        await to_thread.run_sync(self._backend.mark_committed, command_id)
+        values.committed(
+            {
+                _instance_binding(str(item.name)): item.revision
+                for item in runtime.state.settings.secret_bindings
+            }
+        )
+
+    async def _write_instance_secret(
+        self,
+        runtime: InstanceSettingsRuntime,
+        name: str,
+        plaintext: str | None,
+        idempotency_key: IdempotencyKey,
+    ) -> None:
+        await write_secrets(
+            self._backend,
+            nullcontext,
+            lambda values: self.change_instance_secret(
+                runtime, values, name, plaintext, idempotency_key
+            ),
+        )
 
     async def write_instance_secret(
         self,
@@ -606,12 +413,7 @@ class SettingsUseCases:
         plaintext: str,
         idempotency_key: IdempotencyKey,
     ) -> SecretLocatorView:
-        await self._set_instance_secret(
-            runtime,
-            name=name,
-            plaintext=plaintext,
-            idempotency_key=idempotency_key,
-        )
+        await self._write_instance_secret(runtime, name, plaintext, idempotency_key)
         return SecretLocatorView(
             key=name,
             configured=True,
@@ -626,35 +428,16 @@ class SettingsUseCases:
         name: str,
         idempotency_key: IdempotencyKey,
     ) -> None:
-        command_id = derive_ingress_command_id(
-            idempotency_key,
-            REMOVE_INSTANCE_SECRET_BINDING_NAME,
-        )
-        await to_thread.run_sync(
-            self._backend.remove,
-            command_id,
-            SecretBindingKey(
-                owner_kind=SecretBindingOwnerKind.INSTANCE,
-                owner_id="local",
-                name=name,
-            ),
-        )
-        await runtime.submit_instance(
-            Command(
-                command_id=command_id,
-                name=REMOVE_INSTANCE_SECRET_BINDING_NAME,
-                data=RemoveInstanceSecretBinding(
-                    name=SecretName(name),
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=runtime.command_time(),
-                    caused_by=None,
-                ),
-            )
-        )
-        await to_thread.run_sync(self._backend.mark_committed, command_id)
+        await self._write_instance_secret(runtime, name, None, idempotency_key)
 
 
-__all__ = ["InstanceSettingsRuntime", "SettingsUseCases"]
+def _instance_binding(name: str) -> SecretBindingKey:
+    return SecretBindingKey(
+        owner_kind=SecretBindingOwnerKind.INSTANCE, owner_id="local", name=name
+    )
+
+
+__all__ = ["InstanceSettingsRuntime", "SettingsConfig", "SettingsUseCases"]
 
 
 def _requested_model_secret_ref(
@@ -669,142 +452,19 @@ def _requested_model_secret_ref(
     return current_refs.get(model.model_id)
 
 
-_PROFILE_SETTING_FIELDS: Mapping[str, InstanceSettingField] = {
-    "user_timezone": InstanceSettingField.USER_TIMEZONE,
-}
+def _instance_patch(stated: Mapping[str, object]) -> InstanceSettingsPatch | None:
+    """The Instance change a patch asks for; None gives up ownership of a field."""
 
-_EXECUTION_SCALAR_SETTING_FIELDS: Mapping[str, InstanceSettingField] = {
-    "temperature": InstanceSettingField.TEMPERATURE,
-    "seed": InstanceSettingField.SEED,
-    "context_budget_measured_factor": InstanceSettingField.CONTEXT_BUDGET_MEASURED_FACTOR,
-    "context_budget_estimated_factor": (
-        InstanceSettingField.CONTEXT_BUDGET_ESTIMATED_FACTOR
-    ),
-    "code_context_keep_steps": InstanceSettingField.CODE_CONTEXT_KEEP_STEPS,
-    "observation_window": InstanceSettingField.OBSERVATION_WINDOW,
-    "observation_window_ceiling": InstanceSettingField.OBSERVATION_WINDOW_CEILING,
-    "sandbox": InstanceSettingField.SANDBOX,
-    "approval": InstanceSettingField.APPROVAL,
-    "network": InstanceSettingField.NETWORK,
-    "subagents_enabled": InstanceSettingField.SUBAGENTS_ENABLED,
-}
-
-_NOTIFICATION_SETTING_FIELDS: Mapping[str, InstanceSettingField] = {
-    "interaction_popup_enabled": InstanceSettingField.INTERACTION_POPUP_ENABLED,
-    "interaction_sound_enabled": InstanceSettingField.INTERACTION_SOUND_ENABLED,
-}
-
-
-class _DeclaredInstanceSettings:
-    """What one scoped patch asks the Instance to change.
-
-    A scoped patch distinguishes three states per field, and all three have to
-    survive the crossing: absent from `model_fields_set` asks for nothing,
-    a value sets the field, and a declared `None` gives up ownership of it —
-    the only way a scope stops owning a value it once set.
-    """
-
-    def __init__(self) -> None:
-        self._values: dict[str, object] = {}
-        self._reset_fields: list[InstanceSettingField] = []
-
-    def declare(
-        self,
-        name: str,
-        setting_field: InstanceSettingField,
-        value: object,
-    ) -> None:
-        if value is None:
-            self._reset_fields.append(setting_field)
-            return
-        self._values[name] = value
-
-    def set_value(self, name: str, value: object) -> None:
-        self._values[name] = value
-
-    def patch(self) -> InstanceSettingsPatch | None:
-        payload: dict[str, object] = dict(self._values)
-        if self._reset_fields:
-            payload["reset_fields"] = tuple(self._reset_fields)
-        if not payload:
-            return None
-        return InstanceSettingsPatch.model_validate(payload)
-
-
-def _instance_patch(patch: ScopedSettingsPatch) -> InstanceSettingsPatch | None:
-    declared = _DeclaredInstanceSettings()
-    if patch.profile is not None:
-        for name, setting_field in _PROFILE_SETTING_FIELDS.items():
-            if name in patch.profile.model_fields_set:
-                declared.declare(name, setting_field, getattr(patch.profile, name))
-    if patch.models is not None:
-        if "default_model_id" in patch.models.model_fields_set:
-            declared.declare(
-                "default_model_id",
-                InstanceSettingField.DEFAULT_MODEL_ID,
-                patch.models.default_model_id,
-            )
-        if "models" in patch.models.model_fields_set:
-            models = patch.models.models
-            declared.declare(
-                "models",
-                InstanceSettingField.MODELS,
-                None
-                if models is None
-                else tuple(_instance_model_settings(model) for model in models),
-            )
-    if patch.execution is not None:
-        for name, setting_field in _EXECUTION_SCALAR_SETTING_FIELDS.items():
-            if name in patch.execution.model_fields_set:
-                declared.declare(name, setting_field, getattr(patch.execution, name))
-        if "always_allow" in patch.execution.model_fields_set:
-            grants = patch.execution.always_allow
-            if grants is not None:
-                declared.set_value("always_allow", grants)
-        if "retry" in patch.execution.model_fields_set:
-            retry = patch.execution.retry
-            declared.declare(
-                "retry",
-                InstanceSettingField.RETRY,
-                None
-                if retry is None
-                else InstanceRetrySettings.model_validate(
-                    retry.model_dump(mode="python")
-                ),
-            )
-    if patch.diagnostics is not None:
-        for name in patch.diagnostics.model_fields_set:
-            declared.declare(
-                name, InstanceSettingField(name), getattr(patch.diagnostics, name)
-            )
-    if patch.notifications is not None:
-        for name, setting_field in _NOTIFICATION_SETTING_FIELDS.items():
-            if name in patch.notifications.model_fields_set:
-                declared.declare(
-                    name,
-                    setting_field,
-                    getattr(patch.notifications, name),
-                )
-    return declared.patch()
-
-
-def _instance_model_settings(model: ModelEntryPatch) -> InstanceModelSettings:
-    return InstanceModelSettings.model_validate(
-        {
-            "model_id": model.model_id,
-            "model_name": model.model_name,
-            "protocol": model.protocol,
-            "api_base": model.api_base or None,
-            "api_key_ref": model.api_key_ref,
-            "stream": model.stream,
-            "context_window": model.context_window,
-            "input_price_per_1m": model.input_price_per_1m,
-            "output_price_per_1m": model.output_price_per_1m,
-            "args": model.args,
-            "reasoning_effort": model.reasoning_effort,
-            "supports_image_input": model.supports_image_input,
-            "supports_pdf_input": model.supports_pdf_input,
-            "supports_audio_input": model.supports_audio_input,
-            "supports_video_input": model.supports_video_input,
-        }
+    payload: dict[str, object] = {
+        name: value.model_dump(mode="python") if isinstance(value, BaseModel) else value
+        for name, value in stated.items()
+        if value is not None
+    }
+    released = tuple(
+        InstanceSettingField(name)
+        for name, value in stated.items()
+        if value is None and name in InstanceSettingField
     )
+    if released:
+        payload["reset_fields"] = released
+    return InstanceSettingsPatch.model_validate(payload) if payload else None

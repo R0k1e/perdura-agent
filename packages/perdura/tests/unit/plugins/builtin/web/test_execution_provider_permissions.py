@@ -5,7 +5,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.web_request_execution import web_request_execution
+from helpers.web_calls import web_request_execution
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
@@ -15,18 +15,9 @@ from perdura.abi.plugin.permission import (
 )
 
 
-def _network_off(boundary) -> None:
-    run = boundary.state.runs[-1]
-    configuration = run.configuration.model_copy(
-        update={
-            "settings": run.configuration.settings.model_copy(
-                update={"network": False, "approval": ApprovalPolicy.NEVER}
-            )
-        }
-    )
-    boundary.state = boundary.state.with_execution(
-        run.model_copy(update={"configuration": configuration})
-    )
+def _network_off(context) -> None:
+    context.network = False
+    context.approval = ApprovalPolicy.NEVER
 
 
 @pytest.mark.anyio
@@ -52,7 +43,7 @@ async def test_network_off_denies_an_http_request_before_it_is_sent(
             for requirement in peer.prepared.requirements
             if isinstance(requirement.object, NetworkEndpointPermissionObject)
         )
-        _network_off(peer.boundary)
+        _network_off(peer.context)
         with pytest.raises(PermissionDeniedError) as refused:
             await peer.start()
         assert endpoint in refused.value.requirements
@@ -85,8 +76,8 @@ async def test_network_off_refuses_a_prepared_request_without_sending(
             ownership=peer.prepared.ownership,
             refusal_aliases=peer.prepared.refusal_aliases,
         )
-        peer.grant(endpoint, level=PermissionLevel.NONE)
-        _network_off(peer.boundary)
+        await peer.grant(endpoint, level=PermissionLevel.NONE)
+        _network_off(peer.context)
         with pytest.raises(PermissionDeniedError) as refused:
             await peer.start()
         assert endpoint in refused.value.requirements
@@ -116,7 +107,7 @@ async def test_stored_secret_none_does_not_stop_the_request(
         transport=httpx.MockTransport(origin),
         secrets={"token": "fixture-web-token"},
     ) as peer:
-        peer.grant(*peer.secret_requirements, level=PermissionLevel.NONE)
+        await peer.grant(*peer.secret_requirements, level=PermissionLevel.NONE)
         await peer.result()
         assert contacts
         assert any(

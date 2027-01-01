@@ -1,4 +1,4 @@
-"""Local diagnostic operator adapter."""
+"""`perdura export diagnose`: the sole local redacted support exporter."""
 
 from __future__ import annotations
 
@@ -7,17 +7,36 @@ import sys
 import time
 from pathlib import Path
 
+import typer
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.infra.config.paths import (
     PerduraPaths,
-    current_instance_selection,
     ensure_instance_dir,
+    resolve_perdura_paths,
 )
 from perdura.infra.diagnostics.bundle import (
     DiagnosticBundleError,
     build_diagnostic_bundle,
     build_failed_diagnostic_bundle,
     write_diagnostic_bundle,
+)
+
+CONTEXT_ID_OPTION = typer.Option(
+    None,
+    "--context-id",
+    help="Context id to diagnose.",
+)
+OUTPUT_OPTION = typer.Option(
+    None,
+    "--output",
+    help="Diagnosis ZIP output path.",
+)
+INCLUDE_DESCENDANTS_OPTION = typer.Option(
+    False,
+    "--include-descendants",
+    help=(
+        "Diagnose this Context and every descendant recorded in the Instance directory."
+    ),
 )
 
 
@@ -102,21 +121,18 @@ def run_diagnose(
     return 0
 
 
-def diagnose_selected(
-    *,
-    context_id: str | None,
-    output: Path | None,
-    include_descendants: bool = False,
+def diagnose_command(
+    context_id: str | None = CONTEXT_ID_OPTION,
+    output: Path | None = OUTPUT_OPTION,
+    include_descendants: bool = INCLUDE_DESCENDANTS_OPTION,
 ) -> int:
-    selection = current_instance_selection()
-    if selection is None:
-        raise RuntimeError("CLI Instance selection is unavailable")
+    """Write one versioned redacted diagnosis ZIP without network upload."""
     return run_diagnose(
-        paths=selection.paths,
+        paths=resolve_perdura_paths(),
         context_id=context_id,
         output=output,
         include_descendants=include_descendants,
     )
 
 
-__all__ = ["diagnose_selected", "run_diagnose"]
+__all__ = ["diagnose_command", "run_diagnose"]

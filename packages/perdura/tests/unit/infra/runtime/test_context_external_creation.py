@@ -2,7 +2,8 @@
 
 import pytest
 from helpers.native_external_runs import native_external_runs
-from helpers.python_values import encoded_python_value
+from helpers.stored_secret import stored_secret
+from helpers.waiting_secret_store import store_needs_the_admission
 from perdura.abi.execution.context_creation import (
     ContextCreationIMProfile,
     ContextCreationInput,
@@ -29,16 +30,15 @@ from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.permissions import resolve_context_permissions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 
 
 def _request(**updates):
     return ContextCreateRequest(
-        goal="Complete the goal",
-        args={"topic": "native", "options": {"depth": 2}},
+        instructions="Research the native topic",
         spec=ContextCreateSpec(
             model_id="model",
             mcp_servers=(),
@@ -92,7 +92,7 @@ async def test_external_creation_keeps_bootstrap_fields_and_object_rule_after_re
     # A permission-rule draft is not a creation declaration.
     request = _request()
     async with native_external_runs(tmp_path) as opened:
-        parent = await opened.contexts.snapshot(ContextId("personal"))
+        parent = await opened.contexts.now(ContextId("personal"))
         response = await opened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "bootstrap"},
@@ -100,21 +100,14 @@ async def test_external_creation_keeps_bootstrap_fields_and_object_rule_after_re
         )
         assert response.status_code == 200, response.text
         context_id = ContextId(response.json()["context_id"])
-        committed = await opened.contexts.snapshot(context_id)
+        committed = await opened.contexts.now(context_id)
         record = committed.record
         assert record.title == request.spec.name
-        assert record.goal == request.goal
+        assert record.instructions == request.instructions
         assert record.parent_context_id == ContextId("personal")
         assert record.creation_message_id is not None
         assert record.declarations.settings.default_model_id == request.spec.model_id
         assert record.declarations.settings.user_timezone == request.spec.user_timezone
-        assert record.goal_signature.arguments is not None
-        values = FilesystemPythonValueRepository(
-            context_store_root(tmp_path, context_id)
-        )
-        assert values.read(record.goal_signature.arguments) == encoded_python_value(
-            request.args
-        )
         async with opened.coordinator.hold():
             lineage = await opened.configurations.lineage_for_held(committed)
         _assert_context_object_is_not_a_leaving(
@@ -124,6 +117,9 @@ async def test_external_creation_keeps_bootstrap_fields_and_object_rule_after_re
         assert entry is not None
         prep = entry.intent.creation_preparation
         assert prep is not None
+        values = FilesystemPythonValueRepository(
+            context_store_root(tmp_path, context_id)
+        )
         retained = ContextCreationInput.model_validate_json(
             values.read_text(prep.input)
         )
@@ -140,15 +136,15 @@ async def test_external_creation_keeps_bootstrap_fields_and_object_rule_after_re
         changed = await opened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "bootstrap"},
-            json=request.model_copy(update={"goal": "Another goal"}).model_dump(
-                mode="json"
-            ),
+            json=request.model_copy(
+                update={"instructions": "Other instructions"}
+            ).model_dump(mode="json"),
         )
         assert changed.status_code == 409, changed.text
-        assert await opened.contexts.snapshot(context_id) == committed
-        assert await opened.contexts.snapshot(ContextId("personal")) == parent
+        assert await opened.contexts.now(context_id) == committed
+        assert await opened.contexts.now(ContextId("personal")) == parent
     async with native_external_runs(tmp_path, recover=True) as recovered:
-        assert await recovered.contexts.snapshot(context_id) == committed
+        assert await recovered.contexts.now(context_id) == committed
         async with recovered.coordinator.hold():
             lineage = await recovered.configurations.lineage_for_held(committed)
         _assert_context_object_is_not_a_leaving(
@@ -179,7 +175,7 @@ async def test_full_access_creation_does_not_require_a_capability(
             json=request.model_dump(mode="json"),
         )
         assert created.status_code == 200, created.text
-        state = await opened.contexts.snapshot(ContextId(created.json()["context_id"]))
+        state = await opened.contexts.now(ContextId(created.json()["context_id"]))
         settings = state.record.declarations.settings
         assert settings.sandbox is SandboxMode.FULL_ACCESS
         assert settings.approval is None
@@ -202,7 +198,7 @@ async def test_full_access_creation_does_not_require_a_capability(
 
 @pytest.mark.anyio
 async def test_local_profile_credentials_are_retained_only_by_the_secret_authority(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
     credential = "creation-private-token"
     async with native_external_runs(tmp_path) as opened:
@@ -216,6 +212,7 @@ async def test_local_profile_credentials_are_retained_only_by_the_secret_authori
             ),
             idempotency_key=IdempotencyKey("profile-create"),
         )
+        taken = store_needs_the_admission(monkeypatch, opened.coordinator)
         await opened.services.context_creation.create(
             call,
             _request(),
@@ -223,6 +220,7 @@ async def test_local_profile_credentials_are_retained_only_by_the_secret_authori
                 platform="telegram", fields={"token": credential}
             ),
         )
+        assert "set" in taken
         (child,) = [
             entry
             for entry in opened.instance.state.contexts.entries
@@ -232,7 +230,8 @@ async def test_local_profile_credentials_are_retained_only_by_the_secret_authori
         assert preparation is not None
         profile = preparation.profile
         assert profile is not None
-        plaintext = opened.secret_backend.resolve(
+        plaintext = await stored_secret(
+            opened.secret_backend,
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.INSTANCE,
                 owner_id=str(LOCAL_INSTANCE_ID),

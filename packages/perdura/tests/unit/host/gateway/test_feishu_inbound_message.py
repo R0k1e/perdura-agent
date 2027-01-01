@@ -16,23 +16,20 @@ import json
 from types import SimpleNamespace
 
 import httpx
+import lark_oapi as lark
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
-from perdura.abi.plugin.gateway import IMChatType, IMEvent, IngressQueuesConfig
+from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
+from perdura.abi.plugin.gateway import IMChatType, IMEvent
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.feishu.adapter import (
     FeiShuAdapter,
 )
-from perdura.plugins.builtin.feishu.sdk_import import attr as _feishu_attr
-from perdura.plugins.builtin.feishu.sdk_import import package as _feishu_package
 from perdura.plugins.gateway.common.attachments import (
     MAX_INGRESS_BYTES,
     IngressMediaLimitExceeded,
 )
-
-lark = _feishu_package()
-P2ImMessageReceiveV1 = _feishu_attr("api.im.v1.P2ImMessageReceiveV1")
 
 _AGENT_OPEN_ID = "ou_agent_bot"
 _HUMAN_OPEN_ID = "ou_someone_else"
@@ -69,22 +66,26 @@ def _event(
     chat_type: str = "group",
     text: str = "@_user_1 can you deploy",
     mentions: list[dict[str, object]] | None = None,
+    parent_id: str = "",
 ) -> P2ImMessageReceiveV1:
+    message: dict[str, object] = {
+        "message_id": message_id,
+        "chat_id": "oc_chat",
+        "chat_type": chat_type,
+        "message_type": "text",
+        "create_time": "1700000000000",
+        "content": json.dumps({"text": text}),
+        "mentions": mentions or [],
+    }
+    if parent_id:
+        message["parent_id"] = parent_id
     return P2ImMessageReceiveV1(
         {
             "schema": "2.0",
             "header": {"event_type": "im.message.receive_v1"},
             "event": {
                 "sender": {"sender_id": {"open_id": "ou_sender", "user_id": "u_1"}},
-                "message": {
-                    "message_id": message_id,
-                    "chat_id": "oc_chat",
-                    "chat_type": chat_type,
-                    "message_type": "text",
-                    "create_time": "1700000000000",
-                    "content": json.dumps({"text": text}),
-                    "mentions": mentions or [],
-                },
+                "message": message,
             },
         }
     )
@@ -199,7 +200,6 @@ async def receive_feishu_event(
             egress=host_configured_egress,
             app_id="app",
             app_secret="secret",  # pragma: allowlist secret - isolated transport fixture
-            queue_config=IngressQueuesConfig().feishu,
         )
         await adapter.connect()
         stream = adapter.events()
@@ -218,7 +218,11 @@ async def receive_feishu_event(
                 timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
             )
             if transport.errors:
-                assert not observation.done()
+                # The stream hands over the failure and no event.
+                with pytest.raises(httpx.HTTPStatusError):
+                    await asyncio.wait_for(
+                        observation, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    )
                 raise _SDKDispatchFailed(statuses[-1])
             return await asyncio.wait_for(
                 observation, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -417,3 +421,18 @@ async def test_a_transient_media_failure_is_not_refused(
             failure=_status_error(503),
         )
     assert captured.value.status_code == 500
+
+
+@pytest.mark.anyio
+async def test_reply_parent_id_is_recorded_as_reply_to_message_id() -> None:
+    """A Feishu reply preserves parent_id as reply_to_message_id on IMEvent."""
+
+    event = await receive_feishu_event(
+        _event(
+            message_id="om_reply_1",
+            chat_type="p2p",
+            text="/yes",
+            parent_id="om_parent_42",
+        )
+    )
+    assert event.reply_to_message_id == "om_parent_42"

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-mailbox-comms"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence and Step retirement plan. M4a owns IM and email integration scenarios that explicitly use Step Mailbox observations, including scenarios that also suspend."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "37c93fdccc2feb943123c57be98b496548e2919c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Communication integration scenarios exercise native Inference and CodeRun behavior without Step Mailbox or suspend."
+acceptance = ["Preserve delivery outcomes, recipient and account authorization, and asynchronous activation and mailbox connection evidence through native public boundaries."]
+
+[change.contract.autonomy]
+allowed = ["Migrate the IM and email test scripts and their communication-specific observation helpers; preserve real transport and permission evidence."]
+requires_confirmation = ["Changing a v7 execution decision or dropping a supported communication contract."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Classify the communication Mailbox scenarios, convert the scripts and observers, and identify unsupported native product behavior for repair."

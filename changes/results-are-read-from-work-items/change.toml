@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "results-are-read-from-work-items"
+
+[change.source]
+kind = "human_direction"
+summary = "WorkItem result member of the architecture consolidation plan approved 2026-12-23/24 (plan section 3.5, result part): product code reads delivered result versions and publications through the WorkItem interface, still backed by the Context result store, so the later storage member can move them under each WorkItem without touching readers."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized moving result readers to a WorkItem read interface, with no behaviour or storage format change, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "1295d032d503a8c7fdf82289020474561f0f996a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Product code reads result versions and publications through the read interface of the WorkItem package; only that interface, the two reducers that record results and the current-state projection name the Context result store."
+acceptance = ["A search of product code finds no other read of the result store.", "Two WorkItems that deliver a file at the same path one after the other show the same versions, Overview and Receipts as before; the same path with the same bytes does not raise the version.", "Results recorded without a WorkItem stay listed on the results page and readable through an Agent's deliveries and fetch."]
+
+[change.contract.autonomy]
+allowed = ["Add the read interface and move readers, including readers the plan's count missed, to it", "Keep the storage, persisted shapes and Agent-visible text unchanged"]
+requires_confirmation = ["Any change of a persisted shape, digest, partition name or upgrade result", "Any behaviour change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add the read interface under kernel/context/work, move every reader to it, and run the result, WorkItem and Dashboard tests plus a real Host delivery scenario."

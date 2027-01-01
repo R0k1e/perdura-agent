@@ -17,3 +17,6 @@ def truncated_show_guide(*, truncated: bool, file: bool) -> tuple[str, ...]:
         "up to next_offset. next_offset is the first character after this part; "
         f"total is the whole {subject}'s length. Continue with {continuation}.",
     )
+
+
+__all__ = ["truncated_show_guide"]

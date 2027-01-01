@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "v7-native-parity-gaps"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member closes gaps where native code lost behaviour the Step path had."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "b88a37012f495e6febbbfee379b17d3a9a5dc50a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "With network off, native code asking for an endpoint goes through the egress proxy and asks for approval."
+acceptance = ["test_network_off_asks_for_an_endpoint_through_the_egress_proxy passes natively."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A native Inference request carries the media history and its provider reports, so an image the provider refused is not sent again."
+acceptance = ["test_a_rejected_image_does_not_rewrite_a_stated_capability.py passes natively."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An idle child Agent without open WorkItems is closed by Perdura at log advance and Host start on the native path; workspaces are not closed."
+acceptance = ["A native real-Host test shows an idle child Agent closed and a workspace kept."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A native sandbox death leaves its core dump and diagnostics keyed by CodeRun."
+acceptance = ["The core dump and diagnostics bundle tests pass natively."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "The remaining Step-era tests that were unreached are ported, and the browser timeout docs state the native floor."
+acceptance = ["test_a_later_run_reads_its_context_namespace.py and test_started_step_settlement.py pass or are deleted with a reason."]
+
+[change.contract.autonomy]
+allowed = ["Change native runtime code, docs and tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16 or decision-constraints"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005"]
+action = "Prove each gap with a native test, then restore the behaviour in its owner."

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 
 from perdura.abi.plugin.email import (
@@ -30,7 +30,7 @@ from perdura.abi.plugin.secret_materialization import SecretMaterializationReque
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.email_certificates import EmailCertificateSourcePort
 from perdura.app.gateway_session_use_cases import BackendGatewayCommandAccess
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import SendAttempt
 from perdura.app.secret_materialization import (
     authorize_current_secrets,
     materialize_current_secrets,
@@ -39,6 +39,7 @@ from perdura.app.secret_materialization import (
     select_messaging_secret_bindings,
 )
 from perdura.app.secret_operations import SecretOperationPort
+from perdura.app.secret_reads import read_secrets
 from perdura.kernel.communication.messages import EmailDeliveryTarget
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ResolvedContext
@@ -58,16 +59,19 @@ class EmailDeliveryUseCases:
         account: MessagingAccountPermissionObject,
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> MaterializedEmailTransport:
-        async with self._admission(
-            native_delivery=native_delivery,
-            route=route,
-            account=account,
-            credential_selection=credential_selection,
-            message=message,
-        ) as (_selection, resolve):
-            return await resolve()
+        async def attempt() -> MaterializedEmailTransport:
+            async with self._admission(
+                native_delivery=native_delivery,
+                route=route,
+                account=account,
+                credential_selection=credential_selection,
+                message=message,
+            ) as (_selection, resolve):
+                return await resolve()
+
+        return await read_secrets(nullcontext, attempt)
 
     async def authorize(
         self,
@@ -76,7 +80,7 @@ class EmailDeliveryUseCases:
         account: MessagingAccountPermissionObject,
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> None:
         async with self._admission(
             native_delivery=native_delivery,
@@ -95,7 +99,7 @@ class EmailDeliveryUseCases:
         account: MessagingAccountPermissionObject,
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> AsyncIterator[
         tuple[
             PreparedEmailTransport, Callable[[], Awaitable[MaterializedEmailTransport]]
@@ -120,10 +124,10 @@ class EmailDeliveryUseCases:
                     configurations.current_lineage(route.execution.context_id)
                 )
             else:
-                record, lineage = await files.enter_async_context(
+                lineage = await files.enter_async_context(
                     configurations.current_delivery(native_delivery)
                 )
-                target = record.provider_target
+                target = native_delivery.provider_target
                 if (
                     native_delivery.context_id != route.execution.context_id
                     or not isinstance(target, EmailDeliveryTarget)
@@ -176,7 +180,7 @@ class EmailDeliveryUseCases:
                     ),
                     *counterparts,
                 )
-            configuration = configurations.resolve_lineage(lineage)
+            configuration = await configurations.prepared_lineage(lineage)
             units = configurations.runtime_for(
                 configuration
             ).registry.plugin_config_inheritance_units("email")

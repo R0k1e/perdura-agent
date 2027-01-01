@@ -6,13 +6,11 @@ every Dashboard surface reads one answer.
 
 from __future__ import annotations
 
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from perdura.kernel.instance.rows import InstanceTransaction
+
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.derived_index import DerivedIndex
@@ -21,7 +19,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -110,54 +107,20 @@ class DashboardSeenRecorded(BaseModel):
     record: DashboardSeenRecord
 
 
-def decide_dashboard_seen(command: RecordDashboardSeen) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=command.message_id,
-            name=DASHBOARD_SEEN_RECORDED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:backend"),
-            ),
-            at=command.occurred_at,
-            caused_by=None,
-        ),
-        data=DashboardSeenRecorded(record=command.record),
-    )
-
-
-def reduce_dashboard_seen(
-    state: InstanceDashboardSeenState, payload: DashboardSeenRecorded
-) -> InstanceDashboardSeenState:
+def record_dashboard_seen(tx: InstanceTransaction, data: RecordDashboardSeen) -> None:
     """Ordered subjects keep their highest viewed version. Applications keep their latest."""
 
-    incoming = payload.record
-    current = state.seen_version(incoming.kind, incoming.context_id, incoming.subject)
+    incoming = data.record
+    current = tx.rows.dashboard_seen.seen_version(
+        incoming.kind, incoming.context_id, incoming.subject
+    )
     if (
-        incoming.kind is not DashboardSeenKind.APPLICATION
-        and current is not None
-        and current >= incoming.version
+        incoming.kind is DashboardSeenKind.APPLICATION
+        or current is None
+        or current < incoming.version
     ):
-        return state
-    kept = tuple(
-        record
-        for record in state.records
-        if (record.kind, record.context_id, record.subject)
-        != (incoming.kind, incoming.context_id, incoming.subject)
-    )
-    return InstanceDashboardSeenState(
-        records=tuple(
-            sorted(
-                (*kept, incoming),
-                key=lambda record: (
-                    record.kind.value,
-                    str(record.context_id),
-                    record.subject,
-                ),
-            )
-        )
-    )
+        tx.put(incoming)
+    tx.fact(DASHBOARD_SEEN_RECORDED, DashboardSeenRecorded(record=incoming))
 
 
 __all__ = [
@@ -167,6 +130,5 @@ __all__ = [
     "DashboardSeenRecorded",
     "InstanceDashboardSeenState",
     "RecordDashboardSeen",
-    "decide_dashboard_seen",
-    "reduce_dashboard_seen",
+    "record_dashboard_seen",
 ]

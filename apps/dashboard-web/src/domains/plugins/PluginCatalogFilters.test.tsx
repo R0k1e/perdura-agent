@@ -4,9 +4,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashboardPluginCatalogFamilyViewOutput, PluginSurface } from "@/generated/ui/schemas";
-import { PluginCatalogFiltersControl } from "./PluginCatalogFilters";
+import { PluginCatalogToolbar } from "./PluginCatalogToolbar";
 import { buildPluginCatalogFilterOptions } from "./PluginsRouteFilterOptions";
-import type { PluginCatalogFilters } from "./PluginsRouteFilterOptions";
+import type { PluginStatusFilter } from "./PluginsRouteFilterOptions";
 
 function family(name: string, surfaces: PluginSurface[]): DashboardPluginCatalogFamilyViewOutput {
   return {
@@ -39,23 +39,25 @@ const OPTIONS = buildPluginCatalogFilterOptions(
   },
 );
 
-async function renderControl(filters: PluginCatalogFilters, onFiltersChange = vi.fn()) {
+async function renderControl(status: PluginStatusFilter, onStatusChange = vi.fn()) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
     root.render(
-      <PluginCatalogFiltersControl
-        filters={filters}
-        onFiltersChange={onFiltersChange}
+      <PluginCatalogToolbar
+        onSearchQueryChange={vi.fn()}
+        onStatusChange={onStatusChange}
         options={OPTIONS}
+        searchQuery=""
+        status={status}
       />,
     );
   });
-  return { container, onFiltersChange, root };
+  return { container, onStatusChange, root };
 }
 
-describe("PluginCatalogFiltersControl", () => {
+describe("the plugin status filter", () => {
   beforeEach(() => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   });
@@ -65,7 +67,7 @@ describe("PluginCatalogFiltersControl", () => {
   });
 
   it("offers three pressed status segments, counting only what needs action", async () => {
-    const { container, root } = await renderControl({ status: "needs_attention" });
+    const { container, root } = await renderControl("needs_attention");
 
     const segments = [...container.querySelectorAll<HTMLButtonElement>("[data-filter-status]")];
     expect(segments.map((segment) => segment.dataset.filterStatus)).toEqual(["all", "needs_attention", "disabled"]);
@@ -76,10 +78,10 @@ describe("PluginCatalogFiltersControl", () => {
   });
 
   it("applies the pressed status", async () => {
-    const { container, onFiltersChange, root } = await renderControl({ status: "all" });
+    const { container, onStatusChange, root } = await renderControl("all");
 
     await act(async () => container.querySelector<HTMLButtonElement>('[data-filter-status="disabled"]')?.click());
-    expect(onFiltersChange).toHaveBeenLastCalledWith({ status: "disabled" });
+    expect(onStatusChange).toHaveBeenLastCalledWith("disabled");
 
     await act(async () => root.unmount());
   });

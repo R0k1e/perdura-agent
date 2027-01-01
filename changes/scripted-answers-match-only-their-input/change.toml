@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "scripted-answers-match-only-their-input"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: scripted model answers matched on the whole prompt, so history or an unrelated wording change could take or lose an answer."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized, as part of the approved architecture consolidation plan, one way to match a scripted answer on the input its inference works on, replacing whole-prompt matching."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A marked scripted answer is matched only against what its inference was asked to work on."
+acceptance = ["The test files that mark answers pass, and no whole-prompt matching of marked answers remains."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and shared test helpers"]
+requires_confirmation = ["A change of product behaviour", "A weakened assertion"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Match marked answers on the input and what it names, move the test files and delete the whole-prompt form."

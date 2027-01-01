@@ -31,6 +31,7 @@ from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.tool_permission_enforcement import registration_of
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.current_context import set_sandbox_ctx
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import OperationOutcomeUnknown
 from perdura.abi.execution.syscall_budget import SyscallCeiling
@@ -52,7 +53,12 @@ from perdura.abi.plugin.permission import (
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.plugins.builtin.browser.browser import BrowserSession, PageHandle
 from perdura.plugins.builtin.browser.browser_results import BROWSER_READ_CHAR_BUDGET
-from perdura.plugins.builtin.browser.operation_budget import IN_STEP_BOUND_MS
+from perdura.plugins.builtin.browser.locator_replay import call_member
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.operation_budget import (
+    IN_STEP_BOUND_MS,
+    native_timeout,
+)
 from perdura.plugins.builtin.browser.runtime_settings import read_browser_runtime_config
 from perdura.primitive.identities import ContextId, InstanceId
 from playwright.async_api import Error as PlaywrightError
@@ -1259,3 +1265,35 @@ async def test_a_reused_browser_authorizes_network_with_the_current_execution(
                 )
 
         await asyncio.gather(navigate(), navigate())
+
+
+@pytest.mark.asyncio
+async def test_native_browser_replay_stops_at_the_selected_playwright_limit(
+    page_fixture: _PageFixture,
+) -> None:
+    member = next(member for member in LOCATOR_MEMBERS if member.name == "inner_text")
+    chain = {"steps": [{"method": "locator", "kwargs": {"selector": "#native-late"}}]}
+    async with _playwright_page(page_fixture, "/playwright.html") as raw:
+        with pytest.raises(TimeoutError, match="Timeout"):
+            await call_member(
+                raw,
+                member,
+                chain=chain,
+                arguments={},
+                deadline=LocalDeadline.idle_only(),
+                native_limit=native_timeout(None, call=member.operation, setting=0.1),
+            )
+
+        await raw.evaluate(
+            "setTimeout(() => {const e = document.createElement('div'); "
+            "e.id = 'native-late'; e.textContent = 'arrived'; document.body.append(e)}, 300)"
+        )
+        result = await call_member(
+            raw,
+            member,
+            chain=chain,
+            arguments={"timeout": 2000},
+            deadline=LocalDeadline.idle_only(),
+            native_limit=native_timeout(2000, call=member.operation, setting=0.1),
+        )
+        assert result["value"] == "arrived"

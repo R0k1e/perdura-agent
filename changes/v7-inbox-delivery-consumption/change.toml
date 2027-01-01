@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-inbox-delivery-consumption"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Native Inference settlement currently imports shared Inbox delivery consumption from the Step input module; moving that operation to the Inbox state is a prerequisite for Step retirement, P7-7."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native and legacy callers consume pending deliveries through the existing immutable Context Inbox state owner. Step reservation and settlement retain their existing behavior."
+acceptance = ["Existing real Host cases continue to consume an input once under the same consumer, and legacy special Step receipts remain consumed. No delivery phase, claimant rule or serialized record is changed."]
+
+[change.contract.autonomy]
+allowed = ["Move the shared pending Message delivery consumption operation into RunInboxState and update its existing callers"]
+requires_confirmation = ["Changing Inbox claim ordering or delivery semantics", "Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move the implementation unchanged to the Inbox state and exercise the existing native and legacy consumer evidence."

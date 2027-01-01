@@ -8,8 +8,9 @@ from threading import RLock
 
 import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+from perdura.abi.execution.syscall_wait import tell_waits_for_others
 from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.actor.domain_command import (
+from perdura.kernel.actor.log_advance_observer import (
     CommittedLogAdvanceObserver,
     LogAdvanceObserver,
     ObserverPublishFailure,
@@ -34,6 +35,7 @@ class LogAdvanceSubscription:
         self._closed = False
 
     async def receive(self) -> LogPosition:
+        tell_waits_for_others()
         return await self._receiver.receive()
 
     async def aclose(self) -> None:
@@ -59,6 +61,9 @@ class ContextChanges:
     )
 
 
+_NO_CHANGES = ContextChanges(frozenset())
+
+
 class ContextChangeSubscription:
     """Coalesced change identities for one reader; no identity is ever dropped."""
 
@@ -77,7 +82,18 @@ class ContextChangeSubscription:
         self._closed = False
 
     async def receive(self) -> ContextChanges:
+        tell_waits_for_others()
         await self._receiver.receive()
+        return self._take()
+
+    def take_nowait(self) -> ContextChanges:
+        """Return every change collected since the previous receive or take."""
+        if self._closed:
+            return _NO_CHANGES
+        try:
+            self._receiver.receive_nowait()
+        except (anyio.WouldBlock, anyio.EndOfStream, anyio.ClosedResourceError):
+            pass
         return self._take()
 
     async def aclose(self) -> None:
@@ -154,6 +170,8 @@ class LogAdvanceHub:
 
         def take() -> ContextChanges:
             with self._lock:
+                if not sink.contexts and not sink.unscoped:
+                    return _NO_CHANGES
                 taken = ContextChanges(
                     frozenset(sink.contexts),
                     sink.unscoped,

@@ -1,7 +1,6 @@
 """An admitted Context Handle crosses a different package's nominal boundary."""
 
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
-from helpers.instance_cache import plugin_package_root_store_for_tests
 from perdura.abi.plugin.module_reference import PluginCallableReference
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
@@ -26,13 +25,8 @@ def test_an_admitted_context_handle_uses_the_shared_nominal_identity() -> None:
     assert handle.binding.module == "dev.perdura/plugin.py"
     assert handle.binding.cls == "AgentHandle"
     assert handle.abi_identity == "perdura.abi.tool.agent_handle:AgentHandle"
-    store = plugin_package_root_store_for_tests()
     context_type = PLUGIN_MODULE_LOADER.resolve(
-        store.module_package(
-            name=context_package.manifest.name,
-            content_digest=context_package.content_digest,
-            root=context_package.root,
-        ),
+        context_package.module,
         PluginCallableReference(
             module=handle.binding.module, attribute=handle.binding.cls
         ),

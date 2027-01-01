@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-context-ownership-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue the approved v7 Runtime convergence plan with suspension-only Context ownership, interaction, and persisted namespace integration scenarios."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "a5225a98542f76aa11182101153f92d1ae65b051" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The selected interaction, namespace and Context ownership scenarios exercise native Inference and CodeRun execution."
+acceptance = ["Preserve exact message and decision identity, access boundaries, persisted namespace content and lifecycle evidence using native operations and completed inferences. Retain Step-specific evidence where no compatible native behavior exists."]
+
+[change.contract.autonomy]
+allowed = ["Migrate selected suspension-only integration tests and test helpers to native execution, preserving public behavior assertions"]
+requires_confirmation = ["Changing product behavior or removing acceptance evidence without its native replacement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use native tool calls and explicit waiting evidence instead of Step suspension, and verify with focused tests."

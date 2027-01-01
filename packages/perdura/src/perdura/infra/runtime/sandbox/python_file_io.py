@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import _io
 import base64
 import builtins
 import io
@@ -9,7 +10,7 @@ import os
 import shutil
 import stat as stat_mode
 import sys
-from collections.abc import Buffer
+from collections.abc import Buffer, Callable
 from typing import Protocol
 
 import greenback
@@ -24,7 +25,12 @@ from perdura.abi.execution.file_write_capture import (
 )
 from perdura.abi.execution.syscall import OperationFailed, SyscallErrorCategory
 from perdura.abi.json import JsonValue
-from perdura.infra.runtime.sandbox.deadline_stop import FrameOwner, nearest_frame_owner
+from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX
+from perdura.infra.runtime.sandbox.deadline_stop import (
+    AGENT_CODE_FILENAME,
+    FrameOwner,
+    nearest_frame_owner,
+)
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import sys_call
 
@@ -140,7 +146,11 @@ class PythonFileIO:
         if not self.ctx.in_agent_exec or self.ctx._write_capture_suppressed:
             return False
         if (
-            nearest_frame_owner(sys._getframe(2), ignored_filenames=(__file__,))
+            nearest_frame_owner(
+                sys._getframe(2),
+                ignored_filenames=(__file__,),
+                agent_filename_prefix=(AGENT_CODE_FILENAME, CODE_RUN_FILENAME_PREFIX),
+            )
             is not FrameOwner.AGENT
         ):
             return False
@@ -443,6 +453,78 @@ def metadata(value: JsonValue) -> os.stat_result:
             if name not in os.stat_result.__match_args__
         },
     )
+
+
+# These read modules through the C module behind `io`, and its `open_code` opens
+# a file through its `open` once a check here has passed. Neither is a new
+# request of the Agent, so both stay native.
+_NATIVE_IO_CALLERS = (
+    "<frozen importlib",
+    "<frozen zipimport",
+    os.path.dirname(__file__) + os.sep,
+)
+
+
+def _checked_file_type(public: Callable[..., io.RawIOBase]) -> type[_io.FileIO]:
+    """The class code finds as `FileIO`, which opens its file as `public` does.
+
+    Calling it returns what `public` returns; a file opened by its native class
+    is an instance of it, and a subclass opens its file through `os.open`.
+    """
+
+    native = _io.FileIO
+
+    class FileType(type(native)):
+        def __call__(cls, *args, **kwargs):
+            if cls is not FileIO:
+                return super().__call__(*args, **kwargs)
+            caller = sys._getframe(1).f_code.co_filename
+            chosen = native if caller.startswith(_NATIVE_IO_CALLERS) else public
+            return chosen(*args, **kwargs)
+
+        def __instancecheck__(cls, instance):
+            return super().__instancecheck__(instance) or (
+                cls is FileIO and isinstance(instance, (native, RemoteFile))
+            )
+
+        def __subclasscheck__(cls, subclass):
+            return super().__subclasscheck__(subclass) or (
+                cls is FileIO and issubclass(subclass, (native, RemoteFile))
+            )
+
+    def open_descriptor(path: str, flags: int) -> int:
+        descriptor = os.open(path, flags, 0o666)
+        if descriptor < 0:
+            # The Host opened it for an approved path outside the profile.
+            os.close(descriptor)
+            raise PermissionError(
+                f"a FileIO subclass opens only paths this code may use itself: {path!r}"
+            )
+        return descriptor
+
+    class FileIO(native, metaclass=FileType):
+        def __init__(self, file, mode="r", closefd=True, opener=None):
+            super().__init__(file, mode, closefd, opener or open_descriptor)
+
+    return FileIO
+
+
+def _check_the_c_module_of_io() -> None:
+    """Give the C module behind `io` the functions `io` has now."""
+
+    def checked(name: str):
+        native, public = _io.__dict__[name], io.__dict__[name]
+
+        def call(*args, **kwargs):
+            caller = sys._getframe(1).f_code.co_filename
+            chosen = native if caller.startswith(_NATIVE_IO_CALLERS) else public
+            return chosen(*args, **kwargs)
+
+        return call
+
+    _io.__dict__["FileIO"] = io.__dict__["FileIO"]
+    for name in ("open", "open_code"):
+        _io.__dict__[name] = checked(name)
 
 
 def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> None:
@@ -865,7 +947,7 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
             owner.call(FileIOAction.CLOSE, path, descriptor=ticket)
 
     shutil.__dict__["rmtree"] = rmtree
-    io.__dict__["FileIO"] = fileio
+    io.__dict__["FileIO"] = _checked_file_type(fileio)
     os.__dict__.update(
         stat=stat,
         lstat=lstat,
@@ -895,3 +977,4 @@ def install_python_file_io(ctx: SandboxProcessContext, check: ProfileCheck) -> N
         fstat=fstat,
         ftruncate=truncate,
     )
+    _check_the_c_module_of_io()

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "fixtures-seed-native-work"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: the tests that seeded the deleted Run and Step Commands, which change retired-run-commands leaves to a following member."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized deleting the retired Run and Step code once released stores convert it into native records, without losing a user-visible feature, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "1b9c4538f83d0be8dbf569da6d4e2342d142fe08" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Tests seed a Context at work through the Commands a Host sends, and none names a deleted Run or Step Command."
+acceptance = ["Every test file of the app, runtime, plugins and CLI that named a deleted Command can be imported and passes.", "A rule that lives on is still tested after its old test is deleted."]
+
+[change.contract.autonomy]
+allowed = ["Port a fixture or test to an Inference and a CodeRun", "Delete a test whose behaviour was deleted, after checking that no rule loses its only test"]
+requires_confirmation = ["Losing a test of a user-visible behaviour", "Changing product behaviour"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Port the shared fixtures, then the test files, and run each one."

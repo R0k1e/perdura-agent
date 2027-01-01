@@ -29,14 +29,16 @@ from __future__ import annotations
 import io
 import mmap
 import pickle
+import re
 import sys
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from hashlib import sha256
 from pickle import PickleBuffer
-from types import BuiltinFunctionType, FunctionType, ModuleType
+from types import BuiltinFunctionType, FunctionType, MappingProxyType, ModuleType
 
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneBufferOverLimitOmission,
     AgentDataPlaneCheckpointOmission,
     AgentDataPlaneUnserializableOmission,
@@ -44,11 +46,17 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.tool.handle import BaseHandle
 from perdura.kernel.execution.namespace_generation import (
+    KernelBindingPath,
+    MissingKernelBinding,
     NamespaceMemo,
     NamespacePath,
     NamespaceReduction,
+    NamespaceRestoreLosses,
     dump_namespace_into,
     dump_namespace_recording_memo,
+    find_kernel_binding,
+    find_saved_class,
+    resolve_kernel_binding,
 )
 from perdura.primitive.text import clip_cell
 
@@ -95,10 +103,21 @@ class ValueGraphEncoding:
 
 @dataclass(frozen=True, slots=True)
 class LoadedValueGraph:
-    """A decoded value graph and the nested Handle paths its placeholders filled."""
+    """A decoded value graph, its placed Handle paths, and what it lacks."""
 
     items: dict[str, object]
     placed_paths: frozenset[NamespacePath]
+    losses: NamespaceRestoreLosses
+
+
+_MODULE_PATH_RE = re.compile(r"<module '([^']+)' from '[^']+'>")
+
+
+def _unreadable_part_reason(error: Exception) -> str:
+    """Short cause text for one part that failed to unpickle, without file paths."""
+
+    raw = _MODULE_PATH_RE.sub(r"module '\1'", str(error)).strip()
+    return clip_cell(raw or type(error).__name__, _UNSERIALIZABLE_ERROR_CHARS)
 
 
 def _current_task_namespace() -> object:
@@ -160,6 +179,8 @@ class _ValueGraphUnpickler(pickle.Unpickler):
         self._current_namespace = current_namespace
         self._restored_handles = restored_handles
         self.placed_paths: set[NamespacePath] = set()
+        self.part_failures: list[Exception] = []
+        self.missing_parts: dict[str, set[str]] = {}
 
     def find_class(self, module: str, name: str) -> object:
         if module == __name__ and name == _current_task_namespace.__name__:
@@ -168,10 +189,30 @@ class _ValueGraphUnpickler(pickle.Unpickler):
             return self._nested_handle
         if module == __name__ and name == _value_graph_parts.__name__:
             return self._parts
-        return super().find_class(module, name)
+        if (
+            module == resolve_kernel_binding.__module__
+            and name == resolve_kernel_binding.__name__
+        ):
+            return self._kernel_binding
+        try:
+            return super().find_class(module, name)
+        except (AttributeError, ImportError):
+            # A class of a package the Agent installed is its own to restore.
+            if not module.startswith(("perdura.", "_perdura_plugin_")):
+                raise
+            self.missing_parts.setdefault(name, set())
+            return find_saved_class(module, name)
 
     def _namespace_reference(self) -> object:
         return self._current_namespace
+
+    def _kernel_binding(self, path: KernelBindingPath) -> object:
+        """The live binding; one that is missing keeps its place and is noted."""
+
+        binding = find_kernel_binding(path)
+        if isinstance(binding, MissingKernelBinding):
+            self.missing_parts.setdefault(".".join(path), set())
+        return binding
 
     def _nested_handle(self, paths: tuple[NamespacePath, ...]) -> BaseHandle | None:
         """The restored Handle for the first resolved path, else ``None``.
@@ -187,7 +228,14 @@ class _ValueGraphUnpickler(pickle.Unpickler):
         return self._restored_handles[resolved_paths[0]]
 
     def _parts(self, parts: tuple[_EncodedPart, ...]) -> dict[object, object]:
-        """Decode every part with the same bindings and join their names."""
+        """Decode every part with the same bindings and join their names.
+
+        One part whose class or state can no longer be decoded (for example a
+        removed type or a raising ``__setstate__``) is skipped and its failure
+        is recorded so ``load_value_graph`` can report the missing observed
+        names instead of failing the whole namespace. Truncated or malformed
+        pickle streams still raise immediately.
+        """
 
         items: dict[object, object] = {}
         for stream, buffers in parts:
@@ -197,7 +245,13 @@ class _ValueGraphUnpickler(pickle.Unpickler):
                 current_namespace=self._current_namespace,
                 restored_handles=self._restored_handles,
             )
-            loaded = part.load()
+            try:
+                loaded = part.load()
+            except (EOFError, pickle.UnpicklingError):
+                raise
+            except Exception as error:
+                self.part_failures.append(error)
+                continue
             if not isinstance(loaded, dict):
                 raise TypeError(
                     "location=kernel.execution.namespace_value_graph._parts; "
@@ -206,6 +260,10 @@ class _ValueGraphUnpickler(pickle.Unpickler):
                 )
             items.update(loaded)
             self.placed_paths.update(part.placed_paths)
+            for binding in part.missing_parts:
+                self.missing_parts.setdefault(binding, set()).update(
+                    str(name) for name in loaded
+                )
         return items
 
 
@@ -626,13 +684,17 @@ def load_value_graph(
     buffers: Sequence[bytes | bytearray | memoryview] = (),
     current_namespace: object,
     restored_handles: Mapping[NamespacePath, BaseHandle],
+    expected_names: AbstractSet[str] = frozenset(),
 ) -> LoadedValueGraph:
     """Decode a value graph into the namespace being restored into.
 
     ``buffers`` are the skeleton's out-of-band buffers in stream order. Every
     nested Handle placeholder becomes the restored Handle its paths resolve
     to; ``placed_paths`` names each such path, so the caller knows which
-    resolved nested Handles still need a home.
+    resolved nested Handles still need a home. When one or more parts fail to
+    decode, ``expected_names`` identifies which observed top-level names were
+    not restored; if a part failed and no expected name is missing, the first
+    part failure is raised.
     """
 
     unpickler = _ValueGraphUnpickler(
@@ -647,9 +709,37 @@ def load_value_graph(
             "location=kernel.task.namespace_value_graph.load_value_graph; "
             f"reason=a value graph decodes to a dict; actual={type(loaded).__name__!r}"
         )
+    items = {str(name): loaded[name] for name in sorted(loaded, key=str)}
+    unreadable: dict[str, str] = {}
+    if unpickler.part_failures:
+        restored_top_level = items.keys() | {
+            path[0]
+            for path in restored_handles
+            if len(path) == 1 and isinstance(path[0], str)
+        }
+        missing = sorted(
+            name for name in expected_names if name not in restored_top_level
+        )
+        if not missing:
+            raise unpickler.part_failures[0]
+        reasons = tuple(
+            dict.fromkeys(
+                _unreadable_part_reason(error) for error in unpickler.part_failures
+            )
+        )
+        unreadable = dict.fromkeys(missing, "; ".join(reasons))
     return LoadedValueGraph(
-        items={str(name): loaded[name] for name in sorted(loaded, key=str)},
+        items=items,
         placed_paths=frozenset(unpickler.placed_paths),
+        losses=NamespaceRestoreLosses(
+            unreadable=MappingProxyType(unreadable),
+            missing_parts=MappingProxyType(
+                {
+                    binding: tuple(sorted(names))
+                    for binding, names in unpickler.missing_parts.items()
+                }
+            ),
+        ),
     )
 
 

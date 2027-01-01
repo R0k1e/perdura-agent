@@ -32,6 +32,7 @@ from perdura.abi.execution.sandbox_policy import (
     stdin_digest,
 )
 from perdura.abi.execution.syscall import SyscallErrorCategory
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
@@ -39,7 +40,6 @@ from perdura.abi.plugin.permission import (
     ContextPermissionObject,
     ExecutionEnvironmentBoundary,
     ExecutionEnvironmentPermissionObject,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     MessagingAccountPermissionObject,
     MessagingCounterpartKind,
@@ -54,17 +54,16 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PluginBindingPermissionObject,
+    PythonEnvironmentPermissionObject,
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
-    always_allow_from_rules,
-    bind_allow_once_goal,
+    HostApprovalGrants,
+    bind_approval_grants,
     grant_scope_options,
     note_allow_once,
-    note_task_grants,
-    record_answer_grants,
+    registration_allow_once,
     resolve_context_permissions,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -107,7 +106,7 @@ def _record(
         parent_context_id=parent,
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=str(context_id),
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             settings=ExecutionSettings() if settings is None else settings
         ),
@@ -120,6 +119,7 @@ def _lineage(
     approval: ApprovalPolicy = ApprovalPolicy.ON_REQUEST,
     network: bool = True,
     always_allow: tuple[AlwaysAllowEntry, ...] = (),
+    workspace_grants: tuple[AlwaysAllowEntry, ...] = (),
 ) -> ContextLineage:
     nodes = records or (_record(_ROOT, None),)
     return ContextLineage(
@@ -128,6 +128,7 @@ def _lineage(
         approval=approval,
         network=network,
         always_allow=always_allow,
+        workspace_grants=workspace_grants,
         instance_private_root=str(_PRIVATE),
     )
 
@@ -304,6 +305,26 @@ def test_read_only_writes_the_agentdir_package_cache_and_tmp_only() -> None:
         assert decision.asks[0].kind is EscalationKind.WRITE_OUTSIDE
 
 
+@pytest.mark.parametrize("level", (PermissionLevel.READ, PermissionLevel.READ_WRITE))
+@pytest.mark.parametrize("sandbox", _MODES)
+def test_only_a_read_only_sandbox_keeps_its_python_environment_unchanged(
+    sandbox: SandboxMode, level: PermissionLevel
+) -> None:
+    environment = PermissionRequirement(
+        object=PythonEnvironmentPermissionObject(
+            instance_id=_INSTANCE, context_id=_ROOT, environment_identity="venv"
+        ),
+        level=level,
+    )
+    decision = _decide(environment, _lineage(sandbox=sandbox), ownership=(environment,))
+    changes = level is PermissionLevel.READ_WRITE
+    if sandbox is SandboxMode.READ_ONLY and changes:
+        assert decision.missing == (environment,)
+        assert decision.asks[0].kind is EscalationKind.WRITE_OUTSIDE
+    else:
+        assert decision.permits_effect
+
+
 def test_workspace_write_includes_personal_and_ownership_roots() -> None:
     owned = _file("/srv/owned.txt", write=True)
     lineage = _lineage(sandbox=SandboxMode.WORKSPACE_WRITE)
@@ -357,6 +378,15 @@ def test_package_cache_is_the_current_contexts_runtime_root(
         assert decision.asks[0].kind is EscalationKind.WRITE_OUTSIDE
 
 
+_CREDENTIAL_FILES = (
+    ".netrc",
+    ".git-credentials",
+    ".docker/config.json",
+    ".codex/auth.json",
+    ".claude/.credentials.json",
+)
+
+
 @pytest.mark.parametrize("sandbox", _CONFINED)
 def test_protected_paths_are_unreadable_and_a_covered_write_names_that_leaving(
     sandbox: SandboxMode,
@@ -367,6 +397,7 @@ def test_protected_paths_are_unreadable_and_a_covered_write_names_that_leaving(
         str(_HOME / ".gnupg" / "pubring.kbx"),
         "/Library/Keychains/login.keychain-db",
         str(_PRIVATE / "api-token"),
+        *(str(_HOME / name) for name in _CREDENTIAL_FILES),
     )
     lineage = _lineage(sandbox=sandbox)
     for path in reads:
@@ -395,6 +426,32 @@ def test_protected_paths_are_unreadable_and_a_covered_write_names_that_leaving(
     assert home_workspace.asks[0].kind is EscalationKind.READ_PROTECTED
     ordinary = _decide(_file("/etc/hosts"), lineage)
     assert ordinary.permits_effect
+
+
+def test_a_credential_file_is_protected_and_its_neighbours_are_not() -> None:
+    linked = str(_HOME / "dotfiles" / "netrc")
+    lineage = _lineage(sandbox=SandboxMode.WORKSPACE_WRITE).model_copy(
+        update={"protected_read_roots": (linked,)}
+    )
+
+    def asks(path: str, *, write: bool) -> list[EscalationKind]:
+        decision = resolve_context_permissions(
+            lineage,
+            (_file(path, write=write),),
+            goal_epoch=0,
+            agent_root=_AGENT,
+            workspace_root=_HOME,
+            personal_root=_PERSONAL,
+            home=_HOME,
+        )
+        return [ask.kind for ask in decision.asks]
+
+    for path in (linked, *(str(_HOME / name) for name in _CREDENTIAL_FILES)):
+        for write in (False, True):
+            assert asks(path, write=write) == [EscalationKind.READ_PROTECTED], path
+    for name in (".docker/daemon.json", ".codex/config.toml", ".claude/settings.json"):
+        for write in (False, True):
+            assert asks(str(_HOME / name), write=write) == [], name
 
 
 @pytest.mark.parametrize("sandbox", _MODES)
@@ -513,32 +570,18 @@ def test_allow_once_and_always_allow_permit_the_leaving(kind: EscalationKind) ->
     assert not after.permits_effect
 
 
-def test_a_task_grant_holds_for_its_task_but_not_another_host_or_goal() -> None:
+def test_a_task_grant_admits_only_while_the_lineage_states_it() -> None:
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
-    lineage = _lineage(
-        sandbox=SandboxMode.WORKSPACE_WRITE,
-        approval=ApprovalPolicy.ON_REQUEST,
-    )
+    granted = _lineage(workspace_grants=(entry,))
+    without = _lineage()
 
-    host = GoalApprovalGrants()
-    other_host = GoalApprovalGrants()
-    with bind_allow_once_goal(host, "ctx-1", 1):
-        assert not _decide(requirement, lineage).permits_effect
-        note_task_grants((entry,))
-        assert _decide(requirement, lineage).permits_effect
-        with bind_allow_once_goal(other_host, "ctx-1", 1):
-            assert not _decide(requirement, lineage).permits_effect
-        assert _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "ctx-1", 1):
-        assert _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "child", 1):
-        assert not _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "ctx-1", 2):
-        assert not _decide(requirement, lineage).permits_effect
-    host.grant("ctx-1", 1, (entry,))
-    with bind_allow_once_goal(host, "ctx-1", 1):
-        assert not _decide(requirement, lineage).permits_effect
+    # The Host remembers nothing of it, inside one call or after it.
+    with bind_approval_grants(HostApprovalGrants(), "ctx-1", 1):
+        assert not _decide(requirement, without).permits_effect
+        assert _decide(requirement, granted).permits_effect
+        assert not _decide(requirement, without).permits_effect
+    assert not _decide(requirement, without).permits_effect
 
 
 def test_allow_once_admits_the_one_call_that_takes_it() -> None:
@@ -548,17 +591,17 @@ def test_allow_once_admits_the_one_call_that_takes_it() -> None:
         sandbox=SandboxMode.WORKSPACE_WRITE,
         approval=ApprovalPolicy.ON_REQUEST,
     )
-    host = GoalApprovalGrants()
+    host = HostApprovalGrants()
     host.grant_once("ctx-1", 1, "card", (entry,))
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    with bind_approval_grants(host, "ctx-1", 1):
         assert _decide(requirement, lineage).permits_effect
         # A later check of the same call still reads what it took.
         assert _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    with bind_approval_grants(host, "ctx-1", 1):
         assert not _decide(requirement, lineage).permits_effect
     # The same answer arriving again does not admit another call.
     host.grant_once("ctx-1", 1, "card", (entry,))
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    with bind_approval_grants(host, "ctx-1", 1):
         assert not _decide(requirement, lineage).permits_effect
 
 
@@ -568,14 +611,14 @@ def test_a_failed_nested_call_restores_the_callers_projection() -> None:
         sandbox=SandboxMode.WORKSPACE_WRITE,
         approval=ApprovalPolicy.ON_REQUEST,
     )
-    host = GoalApprovalGrants()
-    other_host = GoalApprovalGrants()
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    host = HostApprovalGrants()
+    other_host = HostApprovalGrants()
+    with bind_approval_grants(host, "ctx-1", 1):
         note_allow_once(
             (AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target),)
         )
         with pytest.raises(RuntimeError):
-            with bind_allow_once_goal(other_host, "ctx-1", 1):
+            with bind_approval_grants(other_host, "ctx-1", 1):
                 assert not _decide(requirement, lineage).permits_effect
                 raise RuntimeError("effect failed")
         assert _decide(requirement, lineage).permits_effect
@@ -591,11 +634,11 @@ async def test_concurrent_hosts_do_not_share_temporary_authority() -> None:
     )
     approved = anyio.Event()
     checked = anyio.Event()
-    host = GoalApprovalGrants()
-    other_host = GoalApprovalGrants()
+    host = HostApprovalGrants()
+    other_host = HostApprovalGrants()
 
     async def allowed_call() -> None:
-        with bind_allow_once_goal(host, "same-context", 1):
+        with bind_approval_grants(host, "same-context", 1):
             note_allow_once(
                 (AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target),)
             )
@@ -605,7 +648,7 @@ async def test_concurrent_hosts_do_not_share_temporary_authority() -> None:
 
     async def independent_call() -> None:
         await approved.wait()
-        with bind_allow_once_goal(other_host, "same-context", 1):
+        with bind_approval_grants(other_host, "same-context", 1):
             assert not _decide(requirement, lineage).permits_effect
             checked.set()
 
@@ -662,6 +705,54 @@ def test_a_stored_permission_rule_does_not_decide() -> None:
     assert decision.origins == ()
 
 
+def _leavings() -> tuple[PermissionRequirement, ...]:
+    """Both sides of each boundary, for the four kinds that name one."""
+
+    return (
+        _file("/srv/notes.txt"),
+        _file("/srv/notes.txt", write=True),
+        _file(str(_HOME / ".ssh" / "id_rsa")),
+        _file(str(_HOME / ".ssh" / "id_rsa"), write=True),
+        _file(str(_WORKSPACE / "notes.txt"), write=True),
+        _network(),
+        _plugin(PermissionLevel.READ),
+        _plugin(PermissionLevel.READ_WRITE),
+        _shell(ExecutionEnvironmentBoundary.HOST),
+        _shell(ExecutionEnvironmentBoundary.SANDBOX),
+    )
+
+
+@pytest.mark.parametrize("level", list(PermissionLevel))
+@pytest.mark.parametrize("sandbox", _MODES)
+@pytest.mark.parametrize("approval", _POLICIES)
+@pytest.mark.parametrize("network", [True, False])
+def test_a_rule_that_names_a_leaving_changes_no_decision(
+    level: PermissionLevel,
+    sandbox: SandboxMode,
+    approval: ApprovalPolicy,
+    network: bool,
+) -> None:
+    used = (*_leavings(), *_account_requirement())
+    for named in dict.fromkeys(item.object for item in _leavings()):
+        rule = ObjectPermissionRule(
+            id="leaving",
+            object=named,
+            level=level,
+            lifetime=PermissionRuleLifetime.CONTINUING,
+            owner_context_id=_ROOT,
+            provenance=PermissionRuleProvenance.OPERATOR_EDIT,
+        )
+        plain = _record(_ROOT, None)
+        without, with_rule = (
+            _lineage(record, sandbox=sandbox, approval=approval, network=network)
+            for record in (plain, _with_rules(plain, (rule,)))
+        )
+        for requirement in used:
+            assert _decide(requirement, with_rule) == _decide(requirement, without), (
+                f"{level} on {named} decides {requirement}"
+            )
+
+
 def test_an_exact_channel_revocation_refuses_that_channel() -> None:
     channel = PermissionRequirement(
         object=ChannelPermissionObject(
@@ -694,9 +785,9 @@ def test_an_exact_channel_revocation_refuses_that_channel() -> None:
             ),
         ),
     )
-    assert _decide(
-        channel, _lineage(blanket, sandbox=SandboxMode.FULL_ACCESS)
-    ).permits_effect
+    everything = _decide(channel, _lineage(blanket, sandbox=SandboxMode.FULL_ACCESS))
+    assert everything.denied == (channel,)
+    assert "everything-none" in everything.refusal
 
 
 def _account_requirement(
@@ -1086,82 +1177,6 @@ def test_execution_settings_migrate_without_a_notice_or_an_invented_network() ->
     assert narrowed.approval is ApprovalPolicy.ON_REQUEST
 
 
-def test_stored_rules_that_name_a_leaving_become_always_allow_entries() -> None:
-    def rule(object_, level: PermissionLevel, name: str) -> ObjectPermissionRule:
-        return ObjectPermissionRule(
-            id=name,
-            object=object_,
-            level=level,
-            lifetime=PermissionRuleLifetime.CONTINUING,
-            owner_context_id=_ROOT,
-            provenance=PermissionRuleProvenance.OPERATOR_EDIT,
-        )
-
-    ssh = str(_HOME / ".ssh" / "id_rsa")
-    entries = always_allow_from_rules(
-        (
-            rule(
-                FilesystemPermissionObject(
-                    instance_id=_INSTANCE,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path=ssh,
-                ),
-                PermissionLevel.READ,
-                "ssh-read",
-            ),
-            rule(
-                FilesystemPermissionObject(
-                    instance_id=_INSTANCE,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path="/srv/notes.txt",
-                ),
-                PermissionLevel.READ,
-                "ordinary-read",
-            ),
-            rule(
-                FilesystemPermissionObject(
-                    instance_id=_INSTANCE,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path="/srv/notes.txt",
-                ),
-                PermissionLevel.READ_WRITE,
-                "outside-write",
-            ),
-            rule(
-                ContextPermissionObject(instance_id=_INSTANCE, context_id=_ROOT),
-                PermissionLevel.NONE,
-                "denial",
-            ),
-            rule(
-                AllPermissionObjects(instance_id=_INSTANCE),
-                PermissionLevel.READ_WRITE,
-                "everything",
-            ),
-        ),
-        home=_HOME,
-        instance_private_root=_PRIVATE,
-    )
-    assert AlwaysAllowEntry(kind=EscalationKind.READ_PROTECTED, target=ssh) in entries
-    assert (
-        AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/notes.txt")
-        in entries
-    )
-    assert all(
-        entry.target != "/srv/notes.txt" or entry.kind is EscalationKind.WRITE_OUTSIDE
-        for entry in entries
-    )
-    assert not any(
-        entry.kind is EscalationKind.READ_PROTECTED and entry.target == "/srv/notes.txt"
-        for entry in entries
-    )
-    assert all(
-        AlwaysAllowEntry(kind=kind, target="*") in entries for kind in EscalationKind
-    )
-
-
 @pytest.mark.parametrize("permissions", ("off", "preview"))
 def test_security_config_permissions_become_on_request(permissions: str) -> None:
     config = SecurityConfig.model_validate({"permissions": permissions})
@@ -1419,17 +1434,14 @@ def test_offered_scopes_widen_to_folders_hosts_and_argv_prefixes(
 def test_a_task_grant_of_one_piped_script_does_not_cover_another() -> None:
     first = _command("bash", stdin="echo first\n")
     second = _command("bash", stdin="rm -rf ~/notes\n")
-    lineage = _lineage()
-    host = GoalApprovalGrants()
-    with bind_allow_once_goal(host, "ctx-1", 1):
-        assert not _decide(first, lineage).permits_effect
-        note_task_grants((_asked(first),))
-        assert _decide(first, lineage).permits_effect
-        assert _decide(_command("bash", stdin="echo first\n"), lineage).permits_effect
-        refused = _decide(second, lineage)
-        assert not refused.permits_effect
-        assert refused.asks == (_asked(second),)
-        assert not _decide(_command("bash"), lineage).permits_effect
+    assert not _decide(first, _lineage()).permits_effect
+    lineage = _lineage(workspace_grants=(_asked(first),))
+    assert _decide(first, lineage).permits_effect
+    assert _decide(_command("bash", stdin="echo first\n"), lineage).permits_effect
+    refused = _decide(second, lineage)
+    assert not refused.permits_effect
+    assert refused.asks == (_asked(second),)
+    assert not _decide(_command("bash"), lineage).permits_effect
 
 
 def test_a_command_item_names_its_standard_input() -> None:
@@ -1482,74 +1494,61 @@ def test_allow_once_holds_for_the_step_that_took_it() -> None:
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
     lineage = _lineage()
-    host = GoalApprovalGrants()
+    host = HostApprovalGrants()
     host.grant_once("ctx-1", 1, "card", (entry,))
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-1"):
+    with bind_approval_grants(host, "ctx-1", 1, step="step-1"):
         assert _decide(requirement, lineage).permits_effect
     # A file write's later call of the same Step still reads it.
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-1"):
+    with bind_approval_grants(host, "ctx-1", 1, step="step-1"):
         assert _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-2"):
+    with bind_approval_grants(host, "ctx-1", 1, step="step-2"):
         assert not _decide(requirement, lineage).permits_effect
 
 
-def test_allow_once_on_a_subscription_holds_for_its_observations_in_its_goal() -> None:
+def test_a_registration_takes_the_allow_once_its_watch_records() -> None:
     requirement, target = _leaving_for(EscalationKind.READ_PROTECTED)
     entry = AlwaysAllowEntry(kind=EscalationKind.READ_PROTECTED, target=target)
     lineage = _lineage()
-    host = GoalApprovalGrants()
+    host = HostApprovalGrants()
     host.grant_once("ctx-1", 1, "card", (entry,))
-    with bind_allow_once_goal(
-        host, "ctx-1", 1, step="step-1", subscription="event:watch"
+    with bind_approval_grants(
+        host, "ctx-1", 1, step="step-1", registers_subscription=True
     ):
         assert _decide(requirement, lineage).permits_effect
-
-    def observe(subscription: str, goal_epoch: int) -> bool:
-        return resolve_context_permissions(
-            lineage,
-            (requirement,),
-            goal_epoch=goal_epoch,
-            granted=host.subscription_entries("ctx-1", goal_epoch, subscription),
-            **_ROOTS,
-        ).permits_effect
-
-    # Every later observation of that subscription reads it, outside any Step.
-    assert observe("event:watch", 1)
-    assert observe("event:watch", 1)
-    assert not observe("event:other", 1)
-    # A later Step still asks for the same item.
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-2"):
+        # The watch it registers records exactly what the call took.
+        assert registration_allow_once() == (entry,)
+    # Nothing else reads it: not a later Step, nor a call that registers nothing.
+    with bind_approval_grants(host, "ctx-1", 1, step="step-2"):
         assert not _decide(requirement, lineage).permits_effect
-    # The next goal holds nothing for the subscription.
-    assert not observe("event:watch", 2)
+        assert registration_allow_once() == ()
 
 
-def test_allow_once_answered_on_a_subscriptions_card_covers_its_firings() -> None:
+def test_allow_once_answered_on_a_scheduled_commands_card_covers_one_firing() -> None:
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
     lineage = _lineage()
-    host = GoalApprovalGrants()
-    record_answer_grants(
-        host,
-        "ctx-1",
-        1,
-        message_id="card",
-        once=True,
-        entries=(entry,),
-        subscription="event:schedule",
-    )
+    host = HostApprovalGrants()
+    host.grant_once("ctx-1", 1, "card", (entry,))
 
-    def fire(subscription: str, goal_epoch: int) -> bool:
-        with bind_allow_once_goal(
-            host, "ctx-1", goal_epoch, reads_subscription=subscription
-        ):
+    def fire() -> bool:
+        with bind_approval_grants(host, "ctx-1", 1):
             return _decide(requirement, lineage).permits_effect
 
-    # Every later firing of that subscription reads it.
-    assert fire("event:schedule", 1)
-    assert fire("event:schedule", 1)
-    # No other subscription, Step or goal does.
-    assert not fire("event:other", 1)
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-1"):
+    # The firing that asked takes it; the next firing asks again.
+    assert fire()
+    assert not fire()
+
+
+def test_allow_once_on_a_scheduled_commands_card_never_carries_to_next_goal() -> None:
+    requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
+    entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
+    lineage = _lineage()
+    host = HostApprovalGrants()
+    host.grant_once("ctx-1", 1, "card", (entry,))
+
+    # The next goal epoch evicts the earlier goal's grant and asks again.
+    with bind_approval_grants(host, "ctx-1", 2):
         assert not _decide(requirement, lineage).permits_effect
-    assert not fire("event:schedule", 2)
+    # Even an out-of-order check against the old epoch cannot revive it.
+    with bind_approval_grants(host, "ctx-1", 1):
+        assert not _decide(requirement, lineage).permits_effect

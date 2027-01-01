@@ -1,0 +1,85 @@
+[change]
+schema_version = 2
+id = "one-subscription-is-stored-once"
+
+[change.source]
+kind = "human_direction"
+summary = "The code of a subscription's action is written five times at each firing. A timer is stored apart from its subscription, as a second state for what the subscription already says. The list of triggers, the activity and the start of a file watch read every past firing. A repeated resume of a webhook or file trigger answers that it is used up, and the diagnostics report counts most timers as other subscriptions."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Directed on 2026-12-25 that one fact has one definition and one stored form, beginning with messages. On 2026-12-26 the coordinator of that work accepted the design for subscriptions and their firings under this direction, with all six steps, an optional limit with a cursor for the public activity list, and raw history without separate schedule entries for new events."
+
+[change.contract]
+version = 1
+approved_base = "1b9b3fc2f0f2dd30a952e8a85bd7a597d6f78649" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A repeated request to resume answers what the first one answered, and the diagnostics report counts a wake by the kind of its source."
+acceptance = ["A resumed webhook, file and timer trigger each give the same answer to the same request twice.", "A wake by an interval timer, a single time and a cron time each count as a timer."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The list of triggers and the start of a file watch cost the same after one firing and after ten thousand."
+acceptance = ["Both read the same number of rows and no past firing.", "A trigger shows the times, the source readiness and the reason of its pause that it showed before."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A timer is part of its subscription: one row says what it waits for."
+acceptance = ["The former and the new rules fire at the same times with the same ordinals for the same random sequences of firings, misses, pauses, resumes, cancellations and restarts.", "A Host killed around a firing or a resume records it exactly once.", "A store of release 0.1.4 opens after its one upgrade with the next times that release would have used."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "What occurred is stored once, as the row of the occurrence, and the activity is read by the page."
+acceptance = ["The log entry and the Inbox entry name that row, and a wake shows the Agent the same text.", "The public activity list takes an optional limit and a cursor; without them it answers as before.", "Each waiting firing is submitted with a constant number of reads."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "The code of an action is stored once."
+acceptance = ["The registration, the occurrences and their CodeRuns name it.", "The Agent, the pages and raw history show the code they showed before."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "The Dashboard and the public API describe a subscription with the same types."
+acceptance = ["The public API changes only by the optional limit and cursor, and the Plugin interface is unchanged.", "The Dashboard shows what it showed before."]
+
+[change.contract.autonomy]
+allowed = ["Choose names, modules and the stored form of the references", "Change forms that no release has written in place", "Adapt tests that name removed types without changing what they promise"]
+requires_confirmation = ["Any other change of user-visible behaviour", "Any other change of the public API, or any change of the Plugin interface", "Any change to the released store generation number"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Answer a repeated resume from the fact it committed, and classify a wake by its source."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Remove the Commands and fields that nothing sends or reads."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-002"]
+action = "Keep the time of registration, the time of the last firing and the state of the file source in rows, and read them there."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-003"]
+action = "Keep the time a timer waits for in its subscription, and remove the schedule row."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-004"]
+action = "Keep each occurrence as one row and let the log, the Inbox, the activity and the file watch read it."
+
+[[change.execution.steps]]
+id = "STEP-006"
+requirements = ["REQ-005"]
+action = "Keep the code of an action in one row that its registration, its occurrences and its CodeRuns name."
+
+[[change.execution.steps]]
+id = "STEP-007"
+requirements = ["REQ-006"]
+action = "Let the Dashboard use the public types of a subscription."

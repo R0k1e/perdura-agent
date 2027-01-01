@@ -9,6 +9,7 @@ rather than carried.
 from __future__ import annotations
 
 import pytest
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_state
 from hypothesis import given
 from hypothesis import strategies as st
@@ -21,7 +22,6 @@ from perdura.abi.plugin.gateway_profile_generation import (
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.gateways import (
     GatewayProfile,
     GatewayProfileId,
@@ -36,7 +36,7 @@ _PROFILE_ID = GatewayProfileId("telegram:main")
 
 class _Runtime:
     def __init__(self, gateways: InstanceGatewayState) -> None:
-        self.state = InstanceState(
+        self.state = instance_rows(
             settings=build_empty_instance_state().settings,
             gateways=gateways,
         )

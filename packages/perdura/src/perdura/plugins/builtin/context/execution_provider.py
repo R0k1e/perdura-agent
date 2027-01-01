@@ -3,22 +3,23 @@
 from __future__ import annotations
 
 import posixpath
-import secrets
 from collections.abc import Sequence
 
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.context_operations import (
+from perdura.abi.execution.context_operation_names import (
     DELEGATED_CONTEXT_OPERATIONS,
-    ContextCaller,
-    ContextFetchRequest,
     ContextHostOperation,
+)
+from perdura.abi.execution.context_operations import (
+    ContextFetchRequest,
+    context_caller,
     parse_context_request,
     require_context_operations,
 )
+from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import (
     PRIVATE_DOWNLOADS_ROOT_RELATIVE,
-    FileAccess,
     attachment_basename,
 )
 from perdura.abi.json import JsonObject
@@ -36,29 +37,6 @@ from pydantic import TypeAdapter
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
-_LOCAL_OPERATIONS = frozenset(
-    {
-        ContextHostOperation.LIST,
-        ContextHostOperation.SEARCH,
-        ContextHostOperation.REFERENCE,
-        ContextHostOperation.SETTINGS_SCHEMA,
-        ContextHostOperation.SETTINGS,
-        ContextHostOperation.CONFIGURE,
-        ContextHostOperation.SECRETS,
-        ContextHostOperation.CANCEL,
-        ContextHostOperation.PAUSE,
-        ContextHostOperation.RESUME,
-        ContextHostOperation.HISTORY,
-        ContextHostOperation.DELIVERIES,
-        ContextHostOperation.CLOSE,
-        ContextHostOperation.REOPEN,
-        ContextHostOperation.RENAME,
-        ContextHostOperation.REVISE,
-        ContextHostOperation.CANCEL_SUBSCRIPTION,
-    }
-)
-
-
 class ContextExecutionProvider:
     @classmethod
     def operation_declarations(cls) -> Sequence[KernelOperationRegistration]:
@@ -68,11 +46,7 @@ class ContextExecutionProvider:
                 KernelMethodBinding(cls._execute, operation, owner_type=cls),
                 module=operation.value.rsplit(".", 1)[0],
                 prepare=KernelPreparationBinding(cls._prepare, owner_type=cls),
-                ceiling=SyscallCeiling.STEP
-                if operation in {ContextHostOperation.CREATE, ContextHostOperation.OPEN}
-                else SyscallCeiling.LOCAL
-                if operation in _LOCAL_OPERATIONS
-                else SyscallCeiling.SETTLE,
+                ceiling=SyscallCeiling.LOCAL,
             )
             for operation in ContextHostOperation
             if operation not in DELEGATED_CONTEXT_OPERATIONS
@@ -93,20 +67,13 @@ class ContextExecutionProvider:
         request = parse_context_request(
             operation, _JSON_OBJECT.validate_python(arguments)
         )
-        caller = ContextCaller(
-            context_id=native.context_id,
-            run_id=native.run_id,
-            operation_id=native.operation_id,
-        )
         prepared = await native.context_operations.prepare(
-            operation, request, caller=caller, ctx=context
+            operation, request, ctx=context
         )
         if not isinstance(request, ContextFetchRequest):
             return prepared
         try:
-            return await self._prepare_fetch(
-                prepared, request, caller=caller, context=context
-            )
+            return await self._prepare_fetch(prepared, request, context=context)
         except BaseException:
             prepared.close()
             raise
@@ -116,14 +83,13 @@ class ContextExecutionProvider:
         prepared: PreparedEffectPort,
         request: ContextFetchRequest,
         *,
-        caller: ContextCaller,
         context: StepKernelCtx,
     ) -> PreparedEffectPort:
         """Copy one delivery into the caller's own Files root as a Host download."""
 
         native = require_context_operations(context)
         delivered = await native.context_operations.delivered_file(
-            caller, request, preparation=True
+            context_caller(context), request, preparation=True
         )
         if request.to is None:
             directory = str(context.private_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE)
@@ -165,11 +131,7 @@ class ContextExecutionProvider:
     ) -> str:
         native = require_context_operations(context)
         delivered = await native.context_operations.delivered_file(
-            ContextCaller(
-                context_id=native.context_id,
-                run_id=native.run_id,
-                operation_id=native.operation_id,
-            ),
+            context_caller(context),
             request,
             preparation=False,
         )
@@ -178,22 +140,19 @@ class ContextExecutionProvider:
         authority = StepWriteAuthority(context)
         directory = await destination.acquire(context)
         try:
-            saved = await directory.reserve(filename, authority)
+            stage = await directory.stage(
+                filename,
+                handle_token(context.operation_id),
+                authority,
+            )
             try:
-                stage = await saved.stage(secrets.token_hex(8), authority)
-                try:
-                    async with authority.admit_filesystem_route(
-                        stage.target, required_access=FileAccess.READ_WRITE
-                    ):
-                        stage.stream.write(delivered.content)
-                    await stage.commit(authority)
-                finally:
-                    stage.close()
+                await stage.write(delivered.content)
+                saved = await stage.commit(authority)
             finally:
-                saved.close()
+                stage.close()
         finally:
             directory.close()
-        return str(saved.path)
+        return str(saved)
 
     async def shutdown(self) -> None:
         return None

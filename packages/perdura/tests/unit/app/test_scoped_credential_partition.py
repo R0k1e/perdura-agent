@@ -10,11 +10,12 @@ an opaque reference.
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
 from helpers.config_service import build_test_config_service
-from helpers.context_plugin_services import _harness
+from helpers.context_plugin_services import _harness, _Now
 from helpers.setup_service import FakeInstanceActorRef
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.plugin.delivery import DeliveryPolicy
@@ -34,6 +35,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.app.plugin_host.runtime_config_binding import opaque_secret_names
 from perdura.app.secret_operations import resolve_context_secrets
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import (
     ContextPluginConfigPatchRequest,
@@ -43,9 +45,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
@@ -66,11 +68,11 @@ _SUBMITTED_PASSWORD = "typed-in-by-the-agent"  # pragma: allowlist secret
 
 
 class _ContextRuntime(Protocol):
-    states: dict[ContextId, ContextState]
+    states: _Now
     commands: list[Command]
 
     async def configuration_for(
-        self, state: ContextState, run_id: RunId | None = None
+        self, state: ContextNow, run_id: RunId | None = None
     ) -> ResolvedContext: ...
 
 
@@ -185,10 +187,13 @@ class _ContextWrite:
         configuration = await self.runtime.configuration_for(
             self.runtime.states[ContextId("leaf")]
         )
-        return resolve_context_secrets(
-            backend=self.backend,
-            configuration=configuration,
-            names=opaque_secret_names(self.config_values),
+        return await with_secrets(
+            partial(
+                resolve_context_secrets,
+                backend=self.backend,
+                configuration=configuration,
+                names=opaque_secret_names(self.config_values),
+            )
         )
 
 
@@ -196,7 +201,7 @@ async def _write_context_scope_configuration(tmp_path: Path) -> _ContextWrite:
     service, runtime, backend, _materializer = _harness(tmp_path, agent=True)
     caller = ContextCaller(
         context_id=ContextId("leaf"),
-        run_id=RunId("agent"),
+        run_id=None,
         operation_id=OperationId("configure"),
     )
     await service.configure_agent(
@@ -294,7 +299,6 @@ async def _write_instance_profile(
         plugin_bindings=(binding,),
     )
     backend = SecretOperationBackend(
-        tmp_path / "instance-secret-operations.json",
         LocalSecretBackend(tmp_path / "instance-secrets.json"),
     )
     config = build_test_config_service(
@@ -325,7 +329,9 @@ async def _write_instance_profile(
     )
     committed = commands.read(runtime, str(_PLATFORM))
     stored = {
-        name: settings.resolve_instance_secret(runtime, name)
+        name: await with_secrets(
+            partial(settings.resolve_instance_secret, runtime, name)
+        )
         for name in opaque_secret_names(committed)
     }
     return committed, stored

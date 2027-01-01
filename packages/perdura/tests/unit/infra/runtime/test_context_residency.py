@@ -1,5 +1,8 @@
 """Host residency starts from canonical directory state and releases every owner."""
 
+import errno
+from dataclasses import replace
+
 import pytest
 from anyio import (
     Event,
@@ -10,10 +13,10 @@ from anyio import (
 )
 from anyio.lowlevel import checkpoint
 from helpers.context_execution import (
-    bind_responsible,
-    read_responsible,
     responsible_descriptor,
 )
+from helpers.held_contexts import HeldContext
+from helpers.instance_rows import instance_rows, with_views
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context import ExecutionSettings
@@ -22,6 +25,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -30,29 +34,30 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.resting_contexts import ContextRest
 from perdura.bootstrap.application_host import ShutdownClock
+from perdura.infra.runtime import context_residency
 from perdura.infra.runtime.context_residency import (
     ContextResidencyCoordinator,
     ContextResidencyView,
 )
 from perdura.infra.runtime.stop_budget import HOST_STOP_CONTEXT_UNWIND_CEILING_SECONDS
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.context.admission import admit_run
+from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.lifecycle_commands import (
     FinalizeContextClose,
     ReopenContext,
     RequestContextClose,
-    lifecycle_command_definitions,
-    lifecycle_message_definitions,
 )
+from perdura.kernel.context.lifecycle_rows import finalize_close, reopen, request_close
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.resolution import (
+    BuiltContext,
     ContextLineage,
     ResolvedContext,
     resolve_context,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -60,36 +65,18 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.instance.settings_models import InstanceSettingsState
-from perdura.kernel.run.models import RunInvocation
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     RuntimeComponentId,
 )
 
 
 class StopListening(Exception):
     pass
-
-
-class RetainedDrivers:
-    def __init__(self) -> None:
-        self.opened: list[ContextId] = []
-        self.released: list[ContextId] = []
-
-    @property
-    def driver_registry(self) -> "RetainedDrivers":
-        return self
-
-    async def open_context(self, context_id: ContextId) -> None:
-        self.opened.append(context_id)
-
-    async def release_context(self, context_id: ContextId) -> None:
-        self.released.append(context_id)
 
 
 class Ports:
@@ -100,10 +87,22 @@ class Ports:
         fail_open: ContextId | None = None,
         stale_configuration: ContextId | None = None,
     ):
-        self.frozen_configuration: ResolvedContext | None = None
-        self.frozen_drivers = RetainedDrivers()
         self.fail_release: set[ContextId] = set()
         self.fail_driver: set[ContextId] = set()
+        # A closing Context here waits until each named Context is CLOSED.
+        self.waits_for: dict[ContextId, frozenset[ContextId]] = {}
+        # Contexts whose code has not settled.
+        self.running_code: set[ContextId] = set()
+        # Contexts with nothing to do, and what keeps one of them open.
+        self.resting: set[ContextId] = set()
+        # Finished child Agents, whose close is requested when they are asked.
+        self.over: set[ContextId] = set()
+        # How often each Context's rows, or its owner, are refused at first.
+        self.refused_reads: dict[ContextId, int] = {}
+        self.refused_openings: dict[ContextId, int] = {}
+        self.with_process: set[ContextId] = set()
+        self.with_session: set[ContextId] = set()
+        self.with_command: set[ContextId] = set()
         self.fail_close = fail_close
         self.wait_for_cancel = False
         self.listening = Event()
@@ -115,11 +114,13 @@ class Ports:
         self.join_on_release: ContextId | None = None
         self.pending_wake: Event | None = None
         self._wake_delivered = False
+        # The Contexts the pending wake names; none names the Instance.
+        self.wake_names: frozenset[ContextId] = frozenset()
         self.fail_open = fail_open
         self.stale_configuration = stale_configuration
         self.events: list[tuple[str, ContextId | None]] = []
         self.diagnostics: list[RuntimeDiagnosticDraft] = []
-        self.states: dict[ContextId, ContextState] = {}
+        self.states: dict[ContextId, ContextNow] = {}
         entries = []
         for raw in ("root", "broken", "healthy"):
             owner = ContextId(raw)
@@ -129,12 +130,10 @@ class Ports:
                 parent_context_id=parent,
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 title=raw,
-                goal="",
+                instructions="",
                 opened_message_id=MessageId(f"open-{raw}"),
             )
-            self.states[owner] = ContextState(
-                record=record,
-            )
+            self.states[owner] = ContextNow(position=LogPosition(0), record=record)
             entries.append(
                 ContextDirectoryEntry(
                     intent=ContextProvisioningIntent(
@@ -145,7 +144,7 @@ class Ports:
                         else AgentRole.WORKSPACE,
                         operation_id=OperationId(f"provision-{raw}"),
                         title=raw,
-                        goal="",
+                        instructions="",
                         initial_responsible=responsible_descriptor(owner),
                         parent_endpoint=None
                         if parent is None
@@ -157,7 +156,7 @@ class Ports:
                     opened_message_id=MessageId(f"open-{raw}"),
                 )
             )
-        self.instance = InstanceState(
+        self.instance = instance_rows(
             settings=InstanceSettingsState(),
             contexts=ContextDirectory(
                 personal_context_id=ContextId("root"), entries=tuple(entries)
@@ -176,14 +175,14 @@ class Ports:
         self.events.append(("subscribe", None))
         return self
 
-    async def receive(self) -> LogPosition:
+    async def receive(self) -> ContextChanges:
         if self.wait_for_cancel:
             self.listening.set()
             await sleep_forever()
         if self.pending_wake is not None and not self._wake_delivered:
             self._wake_delivered = True
             await self.pending_wake.wait()
-            return LogPosition(1)
+            return ContextChanges(self.wake_names, unscoped=not self.wake_names)
         if self.pending_wake is not None:
             await self.closed.wait()
         else:
@@ -197,19 +196,52 @@ class Ports:
         if self.fail_close:
             raise OSError("Subscription close failed")
 
-    async def current(self, owner: ContextId) -> ContextState:
-        return (await self.snapshot(owner)).current_view()
+    async def open_again(self, context_id: ContextId) -> ContextOwnerFailure | None:
+        if not self.refused_openings.get(context_id):
+            return None
+        self.refused_openings[context_id] -= 1
+        return ContextOwnerFailure.DISK_FULL
 
-    async def snapshot(self, owner: ContextId) -> ContextState:
-        self.events.append(("snapshot", owner))
+    async def now(self, owner: ContextId) -> ContextNow:
+        self.events.append(("now", owner))
+        if self.refused_reads.get(owner):
+            self.refused_reads[owner] -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
         return self.states[owner]
 
-    async def configuration_for(self, state: ContextState) -> ResolvedContext:
+    async def read(self, context_id: ContextId, question: object) -> bool:
+        del question
+        return context_id in self.running_code
+
+    async def rests(self, context_id: ContextId) -> ContextRest:
+        self.events.append(("judged", context_id))
+        if context_id in self.over:
+            self.over.discard(context_id)
+            self.states[context_id] = lifecycle_edit(
+                self.states[context_id], RequestContextClose
+            )
+            return ContextRest.CLOSES
+        return ContextRest.RESTS if context_id in self.resting else ContextRest.BUSY
+
+    def materialized_runtimes(
+        self, context_id: ContextId
+    ) -> tuple[ContextResidencyView, ...]:
+        del context_id
+        return (self,)
+
+    def holds_sessions(self, context_id: ContextId) -> bool:
+        return context_id in self.with_session
+
+    async def release_owner(self, context_id: ContextId) -> bool:
+        self.events.append(("owner-release", context_id))
+        return context_id not in self.with_command
+
+    async def read_configuration(self, state: ContextNow) -> ResolvedContext:
         if state.record.context_id == self.stale_configuration:
             self.stale_configuration = None
-            self.states[state.record.context_id] = self.states[
-                state.record.context_id
-            ].model_copy(update={"log_position": LogPosition(1)})
+            self.states[state.record.context_id] = replace(
+                self.states[state.record.context_id], position=LogPosition(1)
+            )
             raise ContextCommandRefused("Context changed while reading configuration")
         nodes = (
             (state.record,)
@@ -218,15 +250,17 @@ class Ports:
         )
         return resolve_context(ContextLineage(nodes=nodes))
 
-    async def prepare_configuration(self, configuration: ResolvedContext) -> None:
+    async def prepare_configuration(
+        self, configuration: ResolvedContext
+    ) -> BuiltContext:
         self.events.append(("prepare", configuration.lineage[-1].context_id))
+        return BuiltContext(configuration)
 
     async def release_views(self, context_id: ContextId) -> None:
         self.events.append(("views-release", context_id))
 
     def runtime_for(self, configuration: ResolvedContext) -> ContextResidencyView:
-        if configuration == self.frozen_configuration:
-            return self.frozen_drivers
+        del configuration
         return self
 
     @property
@@ -273,9 +307,6 @@ class Ports:
     async def stop(self, owner: ContextId) -> None:
         self.events.append(("observer-stop", owner))
 
-    async def recover_context(self, owner: ContextId) -> None:
-        self.events.append(("secret-recovery", owner))
-
     def publish(self, diagnostic: RuntimeDiagnosticDraft) -> None:
         self.diagnostics.append(diagnostic)
 
@@ -283,7 +314,10 @@ class Ports:
         self.events.append(("begin-settlement", context_id))
 
     async def descendants_closed(self, context_id: ContextId) -> bool:
-        return True
+        return all(
+            self.states[item].record.lifecycle is ContextLifecycle.CLOSED
+            for item in self.waits_for.get(context_id, ())
+        )
 
     async def reclaim_cache(self) -> None:
         self.events.append(("reclaim", None))
@@ -297,9 +331,6 @@ class Ports:
     async def release_creator(self, context_id: ContextId) -> None:
         del context_id
 
-    async def reclaim_workspace(self, context_id: ContextId) -> bool:
-        return False
-
     async def finalize(self, context_id: ContextId, expected_revision: int) -> None:
         self.events.append(("finalize", context_id))
         self.states[context_id] = lifecycle_edit(
@@ -312,6 +343,7 @@ class Ports:
         *,
         stop_clock: ShutdownClock | None = None,
         cleanup_timeout_seconds: float = 1,
+        rest_seconds: float = 3600,
     ) -> ContextResidencyCoordinator:
         return ContextResidencyCoordinator(
             instance=lambda: self.instance,
@@ -320,9 +352,11 @@ class Ports:
             memory=MemoryPorts(self),
             transports=self,
             observers=self,
-            secrets=self,
             closing=self,
-            reclaim_workspace=self.reclaim_workspace,
+            rests=self.rests,
+            release_owner=self.release_owner,
+            holds_process=self.with_process.__contains__,
+            rest_seconds=rest_seconds,
             reclaim_cache=self.reclaim_cache,
             evict_environment=self.evict_environment,
             subscribe=self.subscribe,
@@ -344,8 +378,10 @@ class MemoryPorts:
 
 
 def lifecycle_edit(
-    state: ContextState, model, *, ancestors: tuple[ContextRecord, ...] = ()
-) -> ContextState:
+    state: ContextNow, model, *, ancestors: tuple[ContextRecord, ...] = ()
+) -> ContextNow:
+    """Who the Context is once the product's lifecycle Command decided on it."""
+
     lineage = (
         {"lineage": ContextLineage(nodes=(*ancestors, state.record))}
         if model is ReopenContext
@@ -363,16 +399,14 @@ def lifecycle_edit(
         ),
         **lineage,
     )
-    definition = next(
-        item for item in lifecycle_command_definitions() if item.input_model is model
-    )
-    (fact,) = definition.decision(request, state)
-    message = next(
-        item for item in lifecycle_message_definitions() if item.name == fact.meta.name
-    )
-    updated = message.reducer(state, fact)
-    assert isinstance(updated, ContextState)
-    return updated
+    held = HeldContext(state.record)
+    decide = {
+        RequestContextClose: request_close,
+        FinalizeContextClose: finalize_close,
+        ReopenContext: reopen,
+    }[model]
+    held.write(lambda tx: decide(tx, request))
+    return replace(state, record=held.ask(context_now).record)
 
 
 async def test_subscribe_precedes_catchup_and_each_driver_is_opened_once() -> None:
@@ -384,9 +418,6 @@ async def test_subscribe_precedes_catchup_and_each_driver_is_opened_once() -> No
     for owner in ports.states:
         assert ports.events.count(("driver-open", owner)) == 1
         assert ports.events.count(("driver-release", owner)) == 1
-        assert ports.events.index(("secret-recovery", owner)) < ports.events.index(
-            ("observer-start", owner)
-        )
         assert ports.events.index(("observer-stop", owner)) < ports.events.index(
             ("driver-release", owner)
         )
@@ -403,7 +434,7 @@ async def test_residency_refreshes_a_snapshot_changed_before_configuration_read(
     with pytest.raises(StopListening):
         await ports.coordinator().run()
 
-    assert ports.events.count(("snapshot", owner)) >= 2
+    assert ports.events.count(("now", owner)) >= 2
     assert ("driver-open", owner) in ports.events
     assert ("observer-start", owner) in ports.events
     assert ports.diagnostics == []
@@ -429,6 +460,35 @@ async def test_bad_provider_is_released_and_does_not_stop_sibling_context() -> N
     assert ("observer-start", ContextId("healthy")) in ports.events
     assert ports.diagnostics[0].code is RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED
     assert ports.diagnostics[0].context_id == ContextId("broken")
+
+
+async def test_a_read_that_lacked_descriptors_is_visited_again_without_an_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(context_residency, "TRY_AGAIN_SECONDS", 0.001)
+    ports = Ports()
+    owner = ContextId("broken")
+    ports.refused_reads[owner] = 3
+    with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS), pytest.raises(StopListening):
+        await ports.coordinator().run()
+    assert ports.refused_reads[owner] == 0
+    assert ("observer-start", owner) in ports.events
+    # Stated once, however often it is asked.
+    assert [item.context_id for item in ports.diagnostics] == [owner]
+
+
+async def test_a_store_refused_for_now_is_opened_again_without_an_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(context_residency, "TRY_AGAIN_SECONDS", 0.001)
+    ports = Ports()
+    owner = ContextId("broken")
+    ports.refused_openings[owner] = 3
+    with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS), pytest.raises(StopListening):
+        await ports.coordinator().run()
+    assert ("observer-start", owner) in ports.events
+    # Its owner stated the failure already.
+    assert ports.diagnostics == []
 
 
 async def test_subscription_cleanup_failure_does_not_skip_context_cleanup() -> None:
@@ -516,7 +576,7 @@ async def test_subscription_failure_unwinds_a_held_transport_open() -> None:
     """Losing close notifications cannot leave the residency owner stuck."""
 
     class FailedSubscriptionPorts(Ports):
-        async def receive(self) -> LogPosition:
+        async def receive(self) -> ContextChanges:
             await self.transport_open_entered.wait()
             raise StopListening()
 
@@ -553,10 +613,10 @@ async def test_a_wake_while_an_open_context_owner_is_unavailable_keeps_residency
     class UnavailableOwnerPorts(Ports):
         unavailable: ContextId | None = None
 
-        async def snapshot(self, owner: ContextId) -> ContextState:
+        async def now(self, owner: ContextId) -> ContextNow:
             if owner == self.unavailable:
                 raise ContextRuntimeUnavailableError(owner)
-            return await super().snapshot(owner)
+            return await super().now(owner)
 
     ports = UnavailableOwnerPorts()
     coordinator = ports.coordinator()
@@ -588,12 +648,9 @@ async def test_closed_parent_releases_open_child_transport_driver_and_observer()
     await coordinator.reconcile()
     root = ContextId("root")
     state = ports.states[root]
-    ports.states[root] = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
+    ports.states[root] = replace(
+        state,
+        record=state.record.model_copy(update={"lifecycle": ContextLifecycle.CLOSED}),
     )
     ports.events.clear()
     await coordinator.reconcile()
@@ -672,76 +729,19 @@ async def test_a_failed_driver_release_keeps_the_view_until_it_settles() -> None
     )
 
 
-async def test_unsettled_run_prevents_resource_release_and_finalization() -> None:
+async def test_unsettled_code_prevents_resource_release_and_finalization() -> None:
     ports = Ports()
     coordinator = ports.coordinator()
     await coordinator.reconcile()
     owner = ContextId("healthy")
-    initial = bind_responsible(ports.states[owner])
-    lineage = ContextLineage(
-        nodes=(ports.states[ContextId("root")].record, initial.record)
-    )
-    admitted = admit_run(
-        initial,
-        RunInvocation(
-            context_id=owner, run_id=RunId("one"), operation_id=OperationId("admit")
-        ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(initial),
-        system_recovery_ceiling=3,
-    )
-    ports.states[owner] = lifecycle_edit(admitted, RequestContextClose)
+    ports.states[owner] = lifecycle_edit(ports.states[owner], RequestContextClose)
+    ports.running_code.add(owner)
     ports.events.clear()
     await coordinator.reconcile()
     assert ports.states[owner].record.lifecycle is ContextLifecycle.CLOSING
     assert ("begin-settlement", owner) in ports.events
     assert ("driver-release", owner) not in ports.events
     assert ("finalize", owner) not in ports.events
-
-
-async def test_reopened_context_acquires_and_releases_its_retained_run_driver_view() -> (
-    None
-):
-    ports = Ports()
-    owner = ContextId("healthy")
-    initial = bind_responsible(ports.states[owner])
-    lineage = ContextLineage(
-        nodes=(ports.states[ContextId("root")].record, initial.record)
-    )
-    configuration = resolve_context(lineage)
-    admitted = admit_run(
-        initial,
-        RunInvocation(
-            context_id=owner,
-            run_id=RunId("retained"),
-            operation_id=OperationId("retained-invocation"),
-        ),
-        lineage,
-        configuration=configuration,
-        responsible=read_responsible(initial),
-        system_recovery_ceiling=3,
-    )
-    ports.states[owner] = admitted.model_copy(
-        update={
-            "record": admitted.record.model_copy(
-                update={
-                    "revision": admitted.record.revision + 1,
-                    "declarations": ContextDeclarations(
-                        settings=ExecutionSettings(default_model_id="new-model")
-                    ),
-                }
-            )
-        }
-    )
-    ports.frozen_configuration = configuration
-    coordinator = ports.coordinator()
-    await coordinator.reconcile()
-    await coordinator.reconcile()
-    with pytest.raises(StopListening):
-        await coordinator.run()
-    assert ports.frozen_drivers.opened == [owner]
-    assert ports.frozen_drivers.released == [owner]
 
 
 async def test_explicit_reopen_reacquires_residency_and_close_releases_it_again() -> (
@@ -770,6 +770,181 @@ async def test_explicit_reopen_reacquires_residency_and_close_releases_it_again(
     for sibling in (ContextId("root"), ContextId("broken")):
         assert ports.events.count(("driver-open", sibling)) == 1
         assert ports.states[sibling].record.lifecycle is ContextLifecycle.OPEN
+
+
+def _visited(ports: Ports) -> set[ContextId | None]:
+    # One visit reads the state of a Context more than once, and prepares it once.
+    return {owner for event, owner in ports.events if event == "prepare"}
+
+
+async def test_a_closed_context_is_judged_without_opening_its_owner() -> None:
+    ports = Ports()
+    owner = ContextId("healthy")
+    closing = lifecycle_edit(ports.states[owner], RequestContextClose)
+    ports.states[owner] = lifecycle_edit(closing, FinalizeContextClose)
+    await ports.coordinator().reconcile()
+
+    assert ("judged", owner) not in ports.events
+    assert ("driver-open", owner) not in ports.events
+    assert ("evict-environment", owner) in ports.events
+    assert ("observer-start", ContextId("broken")) in ports.events
+
+
+async def test_an_advance_visits_the_context_it_names_and_no_other() -> None:
+    ports = Ports()
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    # Personal is every Context's ancestor: a message to it changes no record.
+    for owner in ports.states:
+        ports.events.clear()
+        await coordinator.reconcile(frozenset({owner}))
+        assert _visited(ports) == {owner}
+
+
+async def test_a_changed_record_visits_the_descendants_that_read_it() -> None:
+    ports = Ports()
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    root = ContextId("root")
+    record = ports.states[root].record
+    ports.states[root] = replace(
+        ports.states[root],
+        record=record.model_copy(update={"revision": record.revision + 1}),
+    )
+    ports.events.clear()
+    await coordinator.reconcile(frozenset({root}))
+    assert _visited(ports) == set(ports.states)
+
+
+async def test_a_context_that_failed_to_open_is_visited_at_every_advance() -> None:
+    broken = ContextId("broken")
+    ports = Ports(fail_open=broken)
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    ports.fail_open = None
+    ports.events.clear()
+    await coordinator.reconcile(frozenset({ContextId("healthy")}))
+    assert ("observer-start", broken) in ports.events
+    ports.events.clear()
+    await coordinator.reconcile(frozenset({ContextId("healthy")}))
+    assert _visited(ports) == {ContextId("healthy")}
+
+
+async def test_a_closing_context_is_visited_at_every_advance_until_it_closes() -> None:
+    ports = Ports()
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    owner = ContextId("healthy")
+    ports.states[owner] = lifecycle_edit(ports.states[owner], RequestContextClose)
+    ports.fail_release.add(owner)
+    await coordinator.reconcile(frozenset({owner}))
+    assert ports.states[owner].record.lifecycle is ContextLifecycle.CLOSING
+    ports.fail_release.clear()
+    await coordinator.reconcile(frozenset({ContextId("root")}))
+    assert ports.states[owner].record.lifecycle is ContextLifecycle.CLOSED
+
+
+async def test_a_waiting_parent_closes_at_the_advance_of_its_last_child() -> None:
+    ports = Ports()
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    root = ContextId("root")
+    children = (ContextId("broken"), ContextId("healthy"))
+    ports.waits_for[root] = frozenset(children)
+    ports.states[root] = lifecycle_edit(ports.states[root], RequestContextClose)
+    await coordinator.reconcile(frozenset({root}))
+    for child in children:
+        assert ports.states[root].record.lifecycle is ContextLifecycle.CLOSING
+        closing = lifecycle_edit(ports.states[child], RequestContextClose)
+        ports.states[child] = lifecycle_edit(closing, FinalizeContextClose)
+        await coordinator.reconcile(frozenset({child}))
+    assert ports.states[root].record.lifecycle is ContextLifecycle.CLOSED
+
+
+async def test_an_open_child_agent_is_asked_at_every_advance_until_it_closes() -> None:
+    ports = Ports()
+    child = ContextId("healthy")
+    entries = tuple(
+        entry.model_copy(
+            update={
+                "intent": entry.intent.model_copy(update={"layer": AgentRole.CHILD})
+            }
+        )
+        if entry.intent.context_id == child
+        else entry
+        for entry in ports.instance.contexts.entries
+    )
+    ports.instance = with_views(
+        ports.instance,
+        contexts=ports.instance.contexts.model_copy(update={"entries": entries}),
+    )
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    ports.events.clear()
+    await coordinator.reconcile(frozenset({ContextId("root")}))
+    assert _visited(ports) == {ContextId("root"), child}
+    # Over at last, it closes with everything it had open, and its environment
+    # is given back.
+    ports.over.add(child)
+    ports.events.clear()
+    await coordinator.reconcile(frozenset({ContextId("root")}))
+    assert ports.states[child].record.lifecycle is ContextLifecycle.CLOSED
+    assert ("driver-release", child) in ports.events
+    await coordinator.reconcile(frozenset({child}))
+    assert ("evict-environment", child) in ports.events
+    # A message restored it: it is asked and served again.
+    ports.states[child] = lifecycle_edit(
+        ports.states[child],
+        ReopenContext,
+        ancestors=(ports.states[ContextId("root")].record,),
+    )
+    ports.events.clear()
+    await coordinator.reconcile(frozenset({child}))
+    assert ("observer-start", child) in ports.events
+
+
+async def test_a_child_that_is_over_at_a_host_start_opens_nothing() -> None:
+    ports = Ports()
+    child = ContextId("healthy")
+    ports.over.add(child)
+    await ports.coordinator().reconcile()
+    assert ports.states[child].record.lifecycle is ContextLifecycle.CLOSED
+    assert ("driver-open", child) not in ports.events
+    assert ("observer-start", child) not in ports.events
+
+
+@pytest.mark.parametrize("names", [frozenset(), frozenset({ContextId("healthy")})])
+async def test_a_wake_during_a_pass_is_reconciled_after_it(
+    names: frozenset[ContextId],
+) -> None:
+    """A wake the pass consumed is due next; one that names none concerns all."""
+
+    ports = Ports()
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    held = ContextId("broken")
+    ports.hold_transport_open = held
+    ports.wake_names = names
+    ports.pending_wake = Event()
+    ports.events.clear()
+
+    async def drive() -> None:
+        with pytest.raises(StopListening):
+            await coordinator.run()
+
+    with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        async with create_task_group() as tasks:
+            tasks.start_soon(drive)
+            await ports.transport_open_entered.wait()
+            ports.pending_wake.set()
+            await checkpoint()
+            ports.owner_joined.set()
+            due = names or frozenset(ports.states)
+            while any(ports.events.count(("prepare", owner)) < 2 for owner in due):
+                await checkpoint()
+            ports.closed.set()
+    for owner in ports.states:
+        assert ports.events.count(("prepare", owner)) == (2 if owner in due else 1)
 
 
 class _ControlledMonotonic:
@@ -931,3 +1106,128 @@ async def test_failed_observer_stop_keeps_its_dependencies_and_close_pending(
     assert ports.events.index(("views-release", owner)) < ports.events.index(
         ("finalize", owner)
     )
+
+
+class QuietPorts(Ports):
+    """Ports on which nothing more advances, unless the test says so."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.wait_for_cancel = True
+        self.closed_owner = Event()
+
+    async def release_owner(self, context_id: ContextId) -> bool:
+        released = await super().release_owner(context_id)
+        self.closed_owner.set()
+        return released
+
+
+async def test_a_close_whose_cleanup_outlasts_its_time_ends_without_an_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(context_residency, "TRY_AGAIN_SECONDS", 0.001)
+    ports = QuietPorts()
+    owner = ContextId("healthy")
+    ports.states[owner] = lifecycle_edit(ports.states[owner], RequestContextClose)
+    stops: list[ContextId] = []
+
+    async def stop(context_id: ContextId) -> None:
+        stops.append(context_id)
+        if len(stops) <= 3:
+            await sleep_forever()
+
+    monkeypatch.setattr(ports, "stop", stop)
+    async with create_task_group() as running:
+        running.start_soon(ports.coordinator(cleanup_timeout_seconds=0.01).run)
+        with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await ports.closed.wait()
+        running.cancel_scope.cancel()
+
+    assert ports.states[owner].record.lifecycle is ContextLifecycle.CLOSED
+    # Stated once, however often it is tried.
+    assert len([item for item in ports.diagnostics if item.context_id == owner]) == 1
+
+
+async def test_a_resting_context_opens_at_the_advance_that_ends_its_rest() -> None:
+    owner = ContextId("healthy")
+    ports = Ports()
+    ports.resting.add(owner)
+    coordinator = ports.coordinator()
+    await coordinator.reconcile()
+    assert ("driver-open", owner) not in ports.events
+    assert ("observer-start", owner) not in ports.events
+    assert ("observer-start", ContextId("broken")) in ports.events
+    ports.events.clear()
+    await coordinator.reconcile(frozenset({ContextId("root")}))
+    assert _visited(ports) == {ContextId("root")}
+    # An advance that leaves it nothing to do does not open it either.
+    await coordinator.reconcile(frozenset({owner}))
+    assert ("driver-open", owner) not in ports.events
+    ports.resting.clear()
+    await coordinator.reconcile(frozenset({owner}))
+    assert ports.events.count(("observer-start", owner)) == 1
+
+
+async def test_a_context_that_rested_long_enough_closes_and_can_open_again() -> None:
+    owner = ContextId("healthy")
+    ports = QuietPorts()
+    coordinator = ports.coordinator(rest_seconds=0.01)
+    async with create_task_group() as tasks:
+        tasks.start_soon(coordinator.run)
+        with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await ports.contexts_serving.wait()
+            ports.resting.add(owner)
+            await ports.closed_owner.wait()
+        tasks.cancel_scope.cancel()
+    released = [item for item in ports.events if item[0] == "owner-release"]
+    assert released == [("owner-release", owner)]
+    end = ports.events.index(released[0])
+    for step in ("observer-stop", "driver-release", "transport-release"):
+        assert ports.events.index((step, owner)) < end
+    assert ports.diagnostics == []
+    ports.resting.clear()
+    ports.events.clear()
+    await coordinator.reconcile(frozenset({owner}))
+    assert ("driver-open", owner) in ports.events
+    assert ("observer-start", owner) in ports.events
+
+
+@pytest.mark.parametrize("kept", ["with_process", "with_session"])
+async def test_what_only_a_process_keeps_leaves_a_resting_context_open(
+    kept: str,
+) -> None:
+    owner = ContextId("healthy")
+    ports = QuietPorts()
+    coordinator = ports.coordinator(rest_seconds=0.01)
+    async with create_task_group() as tasks:
+        tasks.start_soon(coordinator.run)
+        with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await ports.contexts_serving.wait()
+            getattr(ports, kept).add(owner)
+            # The other one closes, so this one was asked in the same round.
+            ports.resting.update({owner, ContextId("broken")})
+            await ports.closed_owner.wait()
+            assert ("owner-release", owner) not in ports.events
+            assert ("observer-stop", owner) not in ports.events
+            ports.closed_owner = Event()
+            getattr(ports, kept).clear()
+            await ports.closed_owner.wait()
+        tasks.cancel_scope.cancel()
+    assert ("owner-release", owner) in ports.events
+
+
+async def test_an_owner_with_a_command_is_closed_at_the_next_rest() -> None:
+    owner = ContextId("healthy")
+    ports = QuietPorts()
+    ports.resting.add(owner)
+    ports.with_command.add(owner)
+    coordinator = ports.coordinator(rest_seconds=0.01)
+    async with create_task_group() as tasks:
+        tasks.start_soon(coordinator.run)
+        with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await ports.closed_owner.wait()
+            ports.closed_owner = Event()
+            ports.with_command.clear()
+            await ports.closed_owner.wait()
+        tasks.cancel_scope.cancel()
+    assert ports.events.count(("owner-release", owner)) == 2

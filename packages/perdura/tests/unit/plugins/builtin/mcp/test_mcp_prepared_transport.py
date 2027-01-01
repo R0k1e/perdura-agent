@@ -11,6 +11,7 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import EffectDeparture
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
@@ -127,11 +128,19 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
         contacts.append("blocked")
         return "must not contact"
 
+    departed: list[str] = []
+
+    def departure(tool: str) -> EffectDeparture:
+        async def depart() -> None:
+            departed.append(tool)
+
+        return depart
+
     enqueue = driver_module.enqueue_with_policy
 
     async def observed_enqueue(queue, item, **kwargs):
         await enqueue(queue, item, **kwargs)
-        if item.payload.get("tool_name") == "blocked":
+        if item.call is not None and item.call.tool_name == "blocked":
             queued.set()
 
     monkeypatch.setattr(driver_module, "enqueue_with_policy", observed_enqueue)
@@ -171,10 +180,9 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
             )
             try:
                 first = await resource.start_tool_call(
-                    "hold",
-                    {},
-                    ctx,
-                    private_root=ctx.private_root,
+                    driver_module.MCPToolCall(
+                        "hold", {}, ctx.private_root, departure("hold")
+                    ),
                     deadline=deadline,
                     authorize=authorize,
                 )
@@ -182,10 +190,9 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
                     started.wait(), RUNTIME_OBSERVATION_BUDGET_SECONDS
                 )
                 second = await resource.start_tool_call(
-                    "blocked",
-                    {},
-                    ctx,
-                    private_root=ctx.private_root,
+                    driver_module.MCPToolCall(
+                        "blocked", {}, ctx.private_root, departure("blocked")
+                    ),
                     deadline=deadline,
                     authorize=authorize,
                 )
@@ -201,13 +208,20 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
                 release.set()
                 # The connection's own follow-up request is refused too, so it
                 # ends and both calls report the revocation.
-                for call_id in (first, second):
+                for answered in (first, second):
                     with pytest.raises(PermissionError):
                         await asyncio.wait_for(
-                            resource.tool_call_future(call_id),
-                            RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                            answered, RUNTIME_OBSERVATION_BUDGET_SECONDS
                         )
-                assert contacts == ["hold"]
+                # The transport cancelled the session; that cancels nobody who
+                # closes it.
+                closing = asyncio.create_task(resource.close())
+                await asyncio.wait(
+                    {closing}, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+                )
+                assert closing.done() and not closing.cancelled()
+                # A restart reads a call that never departed as not started.
+                assert (contacts, departed) == (["hold"], ["hold"])
             finally:
                 release.set()
                 await resource.close()

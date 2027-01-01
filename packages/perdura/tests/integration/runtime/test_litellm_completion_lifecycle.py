@@ -38,8 +38,6 @@ if TYPE_CHECKING:
 else:
     RateLimitError = _litellm_bind("litellm.exceptions", "RateLimitError")
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 
 def _service(
     *,
@@ -446,10 +444,11 @@ async def test_cancellation_awaits_stream_release(
     monkeypatch.setattr(
         module.litellm, "aresponses" if responses else "acompletion", invoke
     )
-    async with anyio.create_task_group() as group:
-        group.start_soon(_complete, _service(responses=responses))
-        await entered.wait()
-        group.cancel_scope.cancel()
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        async with anyio.create_task_group() as group:
+            group.start_soon(_complete, _service(responses=responses))
+            await entered.wait()
+            group.cancel_scope.cancel()
     assert stream.closed
 
 

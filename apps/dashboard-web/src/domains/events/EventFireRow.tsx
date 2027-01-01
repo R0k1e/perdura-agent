@@ -1,24 +1,23 @@
 import { Cluster, Grid, Inline, Text } from "@/primitives/StyleUtilities";
-import type { DashboardEventFiredViewOutput } from "@/generated/ui/schemas";
+import type { EventFiredViewOutput } from "@/generated/ui/schemas";
 import { CodeBlock } from "@/primitives/CodeBlock";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { t } from "@/infra/i18n/t";
 import { shortId } from "@/infra/shortId";
-import { formatTimestamp, outcomeClassOf, outcomeLabel } from "./eventsFormat";
+import { formatAbsoluteInstant } from "@/primitives/timeFormat";
+import { outcomeClassOf, outcomeLabel } from "./eventsFormat";
 import type { EventActivity } from "./eventsFormat";
 
-type EventOccurrence = DashboardEventFiredViewOutput["occurrence"];
+type EventOccurrence = EventFiredViewOutput["occurrence"];
 
 
 function describeOccurrence(item: EventActivity): string | null {
-  if (item.kind === "source_rejected") return item.rejection;
+  if ("rejection" in item) return item.rejection;
+  if ("unreadable" in item) return t("events.fireTimeline.unreadable", { record: item.unreadable.key });
   const execution = item.execution;
-  if (execution.kind === "msg") return t("events.fireTimeline.msgDelivered");
-  if (execution.kind === "code") {
-    if (execution.error != null) return t("events.fireTimeline.codeFailed", { error: execution.error });
-    return execution.phase === "settled" ? t("events.fireTimeline.codeSettled") : t("events.fireTimeline.codeRunning");
-  }
-  return null;
+  if (execution.kind === "wake") return t("events.fireTimeline.agentWoken");
+  if (execution.error != null) return t("events.fireTimeline.codeFailed", { error: execution.error });
+  return execution.phase === "settled" ? t("events.fireTimeline.codeSettled") : t("events.fireTimeline.codeRunning");
 }
 
 /**
@@ -43,7 +42,7 @@ const OCCURRENCE_CHARACTER_BUDGET = 20_000;
  *    guarantee this renderer holds, so the failure is caught and stated rather
  *    than crashing the detail that was opened to read it.
  *  - Length is bounded. A payload over the budget is cut and carries its own
- *    omission marker, exactly like a cut `args_excerpt` in Step Detail: the
+ *    omission marker, exactly like a cut `args_excerpt` in CodeRun Detail: the
  *    result is deliberately not parseable JSON, because a cut object dressed up
  *    as a whole one is the more dangerous of the two.
  *  - Encoding is already settled before this point. The value reached the client
@@ -127,12 +126,12 @@ function occurrenceSummary(occurrence: EventOccurrence): string | null {
 export function EventFireRow({ item }: { item: EventActivity }) {
   const outcome = outcomeClassOf(item);
   const description = describeOccurrence(item);
-  const summary = "rejection" in item ? null : occurrenceSummary(item.occurrence);
+  const summary = "rejection" in item || "unreadable" in item ? null : occurrenceSummary(item.occurrence);
   const payload = boundedOccurrenceText(item);
   return (
     <Grid columns="single" gap="tight" className="ev-fire">
       <Cluster className="ev-fire-head">
-        <Text as="strong" role="metadata" weight="semibold" className="ev-fire-at">{formatTimestamp(item.occurred_at)}</Text>
+        {"unreadable" in item ? null : <Text as="strong" role="metadata" weight="semibold" className="ev-fire-at">{formatAbsoluteInstant(item.occurred_at)}</Text>}
         <Inline as="span" align="center" className={`perdura-text-tag perdura-text-regular ${`ev-outcome is-${outcome}`}`}>{outcomeLabel(item)}</Inline>
         {description === null ? null : <Text role="supporting" className="ev-fire-text">{description}</Text>}
 

@@ -1,17 +1,34 @@
 """Predispatch redaction masks caller literals without materializing references."""
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
-from helpers.run_canonical_code import canonical_source_executor
+from helpers.code_call_operations import CodeCallContext, open_code_call_context
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import CommandId, SecretName
 
 
+@pytest.fixture
+async def context(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
+    opened = await open_code_call_context(tmp_path)
+    try:
+        yield opened
+    finally:
+        await opened.held.close()
+
+
+async def _executor(context: CodeCallContext):
+    call = await context.records_call("process.start", phase=OperationPhase.EXECUTING)
+    return context.executor(call)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "arguments, expected",
     [
@@ -38,60 +55,56 @@ from perdura.primitive.identities import CommandId, SecretName
         ),
     ],
 )
-def test_plaintext_redaction_uses_only_the_secret_container(
-    tmp_path, arguments, expected
+async def test_plaintext_redaction_uses_only_the_secret_container(
+    context, arguments, expected
 ):
-    executor, _ports = canonical_source_executor(tmp_path, ("pass",))
+    executor = await _executor(context)
     assert executor.secret_replacements(arguments) == expected
+
+
+@pytest.mark.anyio
+async def test_a_literal_in_a_parameter_the_tool_declares_secret_is_masked(
+    context: CodeCallContext,
+) -> None:
+    call = await context.records_call("mail.connect", phase=OperationPhase.EXECUTING)
+    executor = context.executor(call, secret_parameters=("login",))
+
+    assert executor.secret_replacements(
+        {"login": "typed-by-hand", "host": "mail.example.com"}
+    ) == (("typed-by-hand", "<secret:agent-input>"),)
 
 
 def _commit(backend, owner_kind, owner_id, command, value):
     command_id = CommandId(command)
-    prepared = backend.set(
+    return backend.set(
         command_id,
         SecretBindingKey(owner_kind=owner_kind, owner_id=owner_id, name="credential"),
         value,
     )
-    assert prepared.revision is not None
-    backend.mark_committed(command_id)
-    return prepared.revision
 
 
-def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
-    tmp_path, monkeypatch
+@pytest.mark.anyio
+async def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
+    context, monkeypatch
 ):
-    executor, ports = canonical_source_executor(tmp_path, ("pass",))
-    backend = executor.secret_backend
+    executor = await _executor(context)
+    backend = executor.secrets.backend
     revision = _commit(
         backend,
         SecretBindingOwnerKind.CONTEXT,
-        executor.context_id,
+        executor.call.context_id,
         "original",
         "selected-plaintext",
     )
-    record = ports.state.record.model_copy(
-        update={
-            "declarations": ContextDeclarations(
-                secret_bindings=(
-                    InstanceSecretBinding(
-                        binding_identity=derive_secret_binding_id(
-                            CommandId(
-                                "snapshot-fixture:test_run_secret_replacements.py"
-                            ),
-                            SecretName("credential"),
-                        ),
-                        name=SecretName("credential"),
-                        revision=revision,
-                    ),
-                )
-            )
-        }
+    binding = InstanceSecretBinding(
+        binding_identity=derive_secret_binding_id(
+            CommandId("snapshot-fixture:test_run_secret_replacements.py"),
+            SecretName("credential"),
+        ),
+        name=SecretName("credential"),
+        revision=revision,
     )
-    configuration = resolve_context(ContextLineage(nodes=(record,)))
-    run = ports.state.run(executor.run_id).model_copy(
-        update={"configuration": configuration}
-    )
-    ports.state = ports.state.model_copy(update={"runs": (run,)})
+    await context.held.store.step(lambda tx: tx.put(binding))
     arguments = {
         "env": {"MODE": OpaqueSecretRef(name="credential").model_dump(mode="json")}
     }
@@ -103,16 +116,12 @@ def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
 
     monkeypatch.setattr(backend, "resolve", refuse_read)
     assert executor.secret_replacements(arguments) == ()
-    ports.state = ports.state.model_copy(
-        update={
-            "record": record.model_copy(update={"declarations": ContextDeclarations()})
-        }
-    )
+    await context.held.store.step(lambda tx: tx.delete(binding))
     assert executor.secret_replacements(arguments) == ()
     _commit(
         backend,
         SecretBindingOwnerKind.CONTEXT,
-        executor.context_id,
+        executor.call.context_id,
         "later",
         "new-plaintext",
     )
@@ -127,6 +136,7 @@ def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
     assert reads == []
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "owner_kind, owner_id",
     [
@@ -134,12 +144,12 @@ def test_opaque_redaction_never_reads_a_bound_value_or_an_old_revision(
         (SecretBindingOwnerKind.INSTANCE, str(LOCAL_INSTANCE_ID)),
     ],
 )
-def test_opaque_redaction_never_falls_back_to_a_foreign_scope(
-    tmp_path, owner_kind, owner_id
+async def test_opaque_redaction_never_falls_back_to_a_foreign_scope(
+    context, owner_kind, owner_id
 ):
-    executor, _ports = canonical_source_executor(tmp_path, ("pass",))
+    executor = await _executor(context)
     _commit(
-        executor.secret_backend, owner_kind, owner_id, "foreign", "foreign-plaintext"
+        executor.secrets.backend, owner_kind, owner_id, "foreign", "foreign-plaintext"
     )
     assert (
         executor.secret_replacements(

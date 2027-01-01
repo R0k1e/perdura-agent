@@ -26,9 +26,9 @@ let workspace = {
   selectedContextTarget: {
     connectionId: "backend-a",
     contextId: "context-123",
-    runId: "run-9",
+    inferenceId: "run-9",
   } as
-    | { connectionId: string; contextId: string; runId?: string }
+    | { connectionId: string; contextId: string; inferenceId?: string }
     | null,
   selectedPluginTarget: null as string | null,
 };
@@ -61,8 +61,10 @@ vi.mock("@/shell/DocumentCenterSurface", () => ({
 }));
 vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+  useMutation: () => ({ error: null, isPending: false, mutate: vi.fn() }),
 }));
 vi.mock("./pluginRouteQueries", () => ({
+  usePluginDependencyQuery: () => ({ data: undefined }),
   pluginCatalogQueryKey: (...parts: unknown[]) => parts,
   usePluginCatalogQuery: (...args: unknown[]) => mockUsePluginCatalogQuery(...args),
   usePluginConfigurationQuery: () => ({
@@ -207,7 +209,7 @@ describe("InstancePluginSettingsSurface", () => {
       selectedContextTarget: {
         connectionId: "backend-a",
         contextId: "context-123",
-        runId: "run-9",
+        inferenceId: "run-9",
       },
       selectedPluginTarget: null,
     };
@@ -318,7 +320,7 @@ describe("InstancePluginSettingsSurface", () => {
       selectedContextTarget: {
         connectionId: "backend-a",
         contextId: "context-123",
-        runId: "run-9",
+        inferenceId: "run-9",
       },
       selectedPluginTarget: null,
     };

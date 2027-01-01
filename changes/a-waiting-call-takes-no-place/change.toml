@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-waiting-call-takes-no-place"
+
+[change.source]
+kind = "agent_direction"
+summary = "Code that ended while a person had not decided on one of its calls keeps its process among the running ones until the person answers. With one place, the code of another Agent had not begun after 40 seconds; 16 such calls stop the code of every other Agent for as long as nobody answers."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27: a call that only waits for a person is no open work of the process, read from the stored state of the call and not from its kind. Code that still runs while it waits is a change of its own. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A call that ended code left waiting for an approval keeps no other Agent from running code."
+acceptance = ["The process of the ended code gives its place back while the card is open.", "An approval carries the call out once and its end is told once, whether the process is still there or was closed at rest meanwhile."]
+
+[change.contract.autonomy]
+allowed = ["Update the document that describes when a process rests"]
+requires_confirmation = ["Closing a session a waiting command needs", "Any new notice to the Agent"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Let the code lane take a process for idle when every open call of its Context waits for an approval, and prove it with one place on a real Host."

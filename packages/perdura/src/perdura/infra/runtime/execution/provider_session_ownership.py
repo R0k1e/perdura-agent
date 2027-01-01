@@ -11,28 +11,11 @@ from perdura.infra.runtime.execution.provider_owned_tool_effects import (
     proof_owner_operation,
     provider_syscall_matches,
 )
+from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.execution.handle_authorities import (
-    HeldObjectAuthority,
     ResourceAuthorityIndex,
 )
-from perdura.primitive.identities import ContextId, RunId
-
-
-@runtime_checkable
-class ExecutionRegistrarIndex(Protocol):
-    def resolve_runtime_execution_registrar(
-        self,
-        operation_name: str,
-        *,
-        chain: ContributionOwnerChain,
-    ) -> PluginKernelOpRegistrar | None: ...
-
-    def resolve_runtime_held_object_authority(
-        self,
-        handle_type: str,
-        *,
-        chain: ContributionOwnerChain,
-    ) -> HeldObjectAuthority | None: ...
+from perdura.primitive.identities import ContextId
 
 
 @runtime_checkable
@@ -42,7 +25,6 @@ class ShellSessionProof(Protocol):
         *,
         session_id: str,
         context_id: str,
-        run_id: str,
     ) -> bool: ...
 
 
@@ -54,7 +36,6 @@ class McpSessionProof(Protocol):
         session_id: str,
         server_name: str | None,
         context_id: str,
-        run_id: str,
     ) -> bool: ...
 
 
@@ -70,8 +51,8 @@ class RuntimeProviderSessionOwnership:
     index: ResourceAuthorityIndex
     chain: ContributionOwnerChain
 
-    def _runtime_index(self) -> ExecutionRegistrarIndex:
-        if not isinstance(self.index, ExecutionRegistrarIndex):
+    def _runtime_index(self) -> RuntimeDriverRegistry:
+        if not isinstance(self.index, RuntimeDriverRegistry):
             raise TypeError(
                 "Provider ownership requires the runtime's actual registrar index"
             )
@@ -87,15 +68,12 @@ class RuntimeProviderSessionOwnership:
         *,
         session_id: str,
         context_id: ContextId,
-        run_id: RunId,
     ) -> bool:
         driver = self._runtime_index().resolve_runtime_held_object_authority(
             "ShellSessionHandle", chain=self.chain
         )
         return isinstance(driver, ShellSessionProof) and driver.shell_session_is_owned(
-            session_id=session_id,
-            context_id=context_id,
-            run_id=run_id,
+            session_id=session_id, context_id=context_id
         )
 
     def mcp_session_is_owned(
@@ -104,16 +82,12 @@ class RuntimeProviderSessionOwnership:
         session_id: str,
         server_name: str | None,
         context_id: ContextId,
-        run_id: RunId,
     ) -> bool:
         driver = self._runtime_index().resolve_runtime_held_object_authority(
             "MCPHandle", chain=self.chain
         )
         return isinstance(driver, McpSessionProof) and driver.mcp_session_is_owned(
-            session_id=session_id,
-            server_name=server_name,
-            context_id=context_id,
-            run_id=run_id,
+            session_id=session_id, server_name=server_name, context_id=context_id
         )
 
     async def provider_effect_is_owned(

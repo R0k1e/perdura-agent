@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-identity-im-fixes"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member brings the IM, mailbox and email tests and code in line with native Inference identity on the integrated test branch."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "7d53fcb5cdb0ed1fe01c3a4759b38612374551ce" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The the IM, mailbox and email tests that failed after Inference identity was admitted pass, with product defects fixed in the owner of the rule and tests moved to native objects."
+acceptance = ["Each failing test in this area passes in a targeted run."]
+
+[change.contract.autonomy]
+allowed = ["Change native runtime code and tests in this area"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Group failures by root cause, prove each product defect with a test, fix it, then port remaining tests."

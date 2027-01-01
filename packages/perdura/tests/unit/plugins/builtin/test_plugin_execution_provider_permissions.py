@@ -60,7 +60,7 @@ async def test_leaf_delegates_closed_request_to_same_host_preparation(
         _execute=execute,
         requirements=(requirement,),
     )
-    host = SimpleNamespace(prepare_plugin=AsyncMock(return_value=prepared))
+    host = SimpleNamespace(prepare_host_operation=AsyncMock(return_value=prepared))
     context = SimpleNamespace(run_owned_operations=host)
     registration = next(
         item for item in PluginExecutionProvider().ops() if item.name == operation.value
@@ -68,7 +68,9 @@ async def test_leaf_delegates_closed_request_to_same_host_preparation(
     assert registration.prepare is not None
     result = await registration.prepare(arguments, context)
     assert result is prepared
-    called_operation, request, called_context = host.prepare_plugin.await_args.args
+    called_operation, request, called_context = (
+        host.prepare_host_operation.await_args.args
+    )
     assert called_operation is operation
     assert type(request) is expected
     assert called_context is context
@@ -77,7 +79,7 @@ async def test_leaf_delegates_closed_request_to_same_host_preparation(
 
 @pytest.mark.asyncio
 async def test_invalid_plugin_request_is_refused_before_host_preparation():
-    host = SimpleNamespace(prepare_plugin=AsyncMock())
+    host = SimpleNamespace(prepare_host_operation=AsyncMock())
     context = SimpleNamespace(run_owned_operations=host)
     registration = next(
         item
@@ -89,4 +91,4 @@ async def test_invalid_plugin_request_is_refused_before_host_preparation():
         await registration.prepare(
             {"name": "weather", "version": "1.0.0", "path": "/foreign"}, context
         )
-    host.prepare_plugin.assert_not_awaited()
+    host.prepare_host_operation.assert_not_awaited()

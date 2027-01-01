@@ -8,8 +8,7 @@ import { t } from "@/infra/i18n/t";
 import { queryKeys } from "@/infra/query/keys";
 import { ObservabilityBreadcrumb } from "./ObservabilityBreadcrumb";
 import { ObservabilityVerdict, buildVerdict } from "./ObservabilityVerdict";
-import { SystemView } from "./SystemView";
-import { StepChannel } from "./RunStepAxis";
+import { SystemView, useSelectAttention } from "./SystemView";
 import { displayContext, fmtIsoClock } from "./SystemViewPrimitives";
 import {
   useAttentionQuery,
@@ -35,14 +34,14 @@ function ConnectionDiagnostics() {
   // its own snapshot alone (see observabilityScope.ts).
   const [scope, setScope] = useState<ObservabilityScope>(EMPTY_SCOPE);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [channel, setChannel] = useState<StepChannel>(StepChannel.TOKENS);
 
   const healthQuery = useRuntimeHealthQuery();
   const statsQuery = useSystemSummaryQuery();
-  const attentionQuery = useAttentionQuery({ contextId: null, runId: null });
+  const attentionQuery = useAttentionQuery({ contextId: null, inferenceId: null });
   const contextsQuery = useObservabilityContextsQuery();
   const runsQuery = useObservabilityContextRunsQuery(scope.contextId);
 
+  const selectAttention = useSelectAttention(setScope);
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({
       queryKey: queryKeys.observabilityForConnection(connectionId),
@@ -58,10 +57,10 @@ function ConnectionDiagnostics() {
     (context) => context.context_id === scope.contextId,
   );
   const selectedRun = (runsQuery.data ?? []).find(
-    (run) => run.run_id === scope.runId,
+    (run) => run.inference_id === scope.inferenceId,
   );
   const contextLabel = selectedContext === undefined ? scope.contextId : displayContext(selectedContext);
-  const runLabel = selectedRun?.name || scope.runId;
+  const runLabel = selectedRun?.name || scope.inferenceId;
 
   return (
     <Stack gap="0" className="context-diagnostics">
@@ -69,30 +68,23 @@ function ConnectionDiagnostics() {
         <><Button variant="ghost" onClick={refresh}>{t("observability.verdict.refresh")}</Button><span className={`chip observability-stream${streaming ? "" : " is-off"}`}><i aria-hidden="true" />{t(streaming ? "observability.verdict.streamFollowing" : "observability.verdict.streamDisconnected")}</span><Button variant="ghost" aria-pressed={historyOpen} onClick={() => setHistoryOpen((open) => !open)}>{t("personal.recordedMessages")}</Button><ObservabilityBreadcrumb
           contextId={scope.contextId}
           contextLabel={contextLabel}
-          onSelectBackend={() => setScope({ contextId: null, runId: null, stepIdx: null })}
+          onSelectBackend={() => setScope({ contextId: null, inferenceId: null })}
           onSelectContext={() =>
-            setScope({ contextId: scope.contextId, runId: null, stepIdx: null })
+            setScope({ contextId: scope.contextId, inferenceId: null })
           }
-          runId={scope.runId}
+          inferenceId={scope.inferenceId}
           runLabel={runLabel}
         /></>
       }</Cluster>
       <ObservabilityVerdict
         onSelect={(selection) =>
-          setScope({
-            contextId: selection.contextId,
-            runId: selection.runId,
-            stepIdx: selection.stepIdx,
-      stepId: selection.stepId,
-          })
+          selectAttention(selection)
         }
         sampledAt={fmtIsoClock(statsQuery.data?.timestamp)}
         verdict={verdict}
       />
       <div className="context-diagnostics-body">
         {historyOpen && connectionId !== null ? <RecordedMessageHistory connectionId={connectionId} contextId={scope.contextId} /> : <SystemView key={connectionId}
-          channel={channel}
-          onSelectChannel={setChannel}
           onSelectScope={setScope}
           scope={scope}
         />}

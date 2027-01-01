@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from threading import Lock
 from typing import Protocol, runtime_checkable
 
 import anyio
-from anyio.to_thread import run_sync
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import (
+    EffectDeparture,
+    HandleWork,
+    PreparedHandleWork,
+)
 from perdura.abi.execution.syscall import SyscallResult
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.notice.message import Message
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.browser import BrowserConfig, project_browser_config_values
 from perdura.abi.plugin.config_provider import PluginConfigProvider
 from perdura.abi.plugin.configuration import (
@@ -48,10 +52,12 @@ from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
     PermissionTargetEvidence,
     PluginKernelOpContextScope,
+    PluginKernelOpProcessScope,
     PluginKernelOpRegistrar,
     PluginKernelOpRunScope,
     PluginKernelOpShutdown,
     PreparedEffectPort,
+    effect_needs_its_code,
 )
 from perdura.abi.plugin.im_config_view import IMPluginConfigView
 from perdura.abi.plugin.manifest import PluginManifest
@@ -97,13 +103,27 @@ from perdura.abi.plugin.security import SecretBindingMetadataReader
 from perdura.abi.plugin.ui import PluginUiResolver
 from perdura.abi.plugin.web_search_configuration import project_web_search_config_values
 from perdura.abi.tool.handle_status import SessionState
+from perdura.app.plugin_host.runtime_context import PluginRuntimeContext
+from perdura.app.secret_reads import (
+    keeping_secrets,
+    off_the_event_loop,
+    secrets_at_hand,
+    with_secrets,
+)
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
-    RunResourceAuthority,
+    HeldSessionAuthority,
 )
 from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel
 from returns.result import Result
+
+
+@runtime_checkable
+class ProviderImplementation(Protocol):
+    """Loads something the first request of a provider needs."""
+
+    def __call__(self) -> object: ...
 
 
 @runtime_checkable
@@ -118,12 +138,26 @@ class _ReferenceCallable(Protocol):
     def __call__(self, *args: object, **kwargs: object) -> object: ...
 
 
+type SecretReads = Callable[[], tuple[Callable[[], object], ...]]
+"""What a package reads of the secret store, one read for each value."""
+
+
+def with_its_secrets(work: HandleWork) -> HandleWork:
+    """The same work, which goes on with the secrets its start had at hand."""
+
+    return replace(work, run=keeping_secrets(work.run))
+
+
 class _OnceValue[Runtime]:
     """One resource-owned synchronous attempt with success publication and retry."""
 
-    def __init__(self, create: Callable[[], Runtime]) -> None:
+    def __init__(
+        self, create: Callable[[], Runtime], *, secret_reads: SecretReads
+    ) -> None:
         self._create = create
+        self.secret_reads = secret_reads
         self._lock = Lock()
+        # The attempt that runs, or the one that succeeded.
         self._attempt: Future[Runtime] | None = None
         self._value: Runtime | None = None
 
@@ -132,27 +166,45 @@ class _OnceValue[Runtime]:
         return self._value
 
     def get(self) -> Runtime:
+        while True:
+            attempt = self._attempted()
+            error = attempt.exception()
+            if error is None or isinstance(error, Exception):
+                return attempt.result()
+            # It ended for its own caller alone, which may begin it again.
+
+    def _attempted(self) -> Future[Runtime]:
+        """The attempt of this caller, which succeeded, or that of another one."""
+
         with self._lock:
-            if self._value is not None:
-                return self._value
-            attempt = self._attempt
-            owner = attempt is None
-            if attempt is None:
-                attempt = Future()
-                self._attempt = attempt
-        if not owner:
-            return attempt.result()
+            if self._attempt is not None:
+                return self._attempt
+            attempt = self._attempt = Future[Runtime]()
         try:
             value = self._create()
         except BaseException as error:
-            attempt.set_exception(error)
             with self._lock:
                 self._attempt = None
+            attempt.set_exception(error)
             raise
-        with self._lock:
-            self._value = value
+        self._value = value
         attempt.set_result(value)
-        return value
+        return attempt
+
+    @asynccontextmanager
+    async def entered(self) -> AsyncIterator[Runtime]:
+        """Give the value to one call, with the secrets its package reads at hand."""
+
+        while True:
+            attempt = await with_secrets(self._attempted)
+            if attempt.done() and attempt.exception() is None:
+                break
+            # Another thread creates it, which may take as long as a person does.
+            # When it fails, this call makes an attempt of its own.
+            with suppress(Exception):
+                await asyncio.shield(asyncio.wrap_future(attempt))
+        async with secrets_at_hand(*self.secret_reads()):
+            yield attempt.result()
 
 
 class DeferredRuntime[Runtime](_OnceValue[Runtime]):
@@ -162,7 +214,7 @@ class DeferredRuntime[Runtime](_OnceValue[Runtime]):
         self,
         package: PluginModulePackage,
         reference: PluginCallableReference,
-        context: object,
+        context: PluginRuntimeContext,
         expected: type[Runtime],
         resolve_reference: Callable[
             [PluginModulePackage, PluginCallableReference], object
@@ -186,18 +238,20 @@ class DeferredRuntime[Runtime](_OnceValue[Runtime]):
                 )
             return value
 
-        super().__init__(create)
+        super().__init__(create, secret_reads=context.secret_reads)
 
 
 class DeferredLLMService:
     """Prepare one provider off-loop before its inference deadline starts."""
 
-    def __init__(self, create: Callable[[], ILLMService]) -> None:
-        self._service = _OnceValue(create)
+    def __init__(
+        self, create: Callable[[], ILLMService], *, secret_reads: SecretReads
+    ) -> None:
+        self._service = _OnceValue(create, secret_reads=secret_reads)
 
     async def prepare(self) -> None:
         if self._service.acquired is None:
-            await run_sync(self._service.get)
+            await off_the_event_loop(self._service.get)
 
     async def complete(
         self,
@@ -212,20 +266,19 @@ class DeferredLLMService:
         run_id: RunId | None = None,
         step_id: StepId | None = None,
     ) -> Result[ModelCompletion, ProviderError]:
-        service = self._service.acquired
-        if service is None:
-            service = await run_sync(self._service.get)
-        return await service.complete(
-            messages,
-            deadline=deadline,
-            stream_idle_timeout_seconds=stream_idle_timeout_seconds,
-            model_name=model_name,
-            temperature=temperature,
-            request_kwargs=request_kwargs,
-            context_id=context_id,
-            run_id=run_id,
-            step_id=step_id,
-        )
+        await self.prepare()
+        async with self._service.entered() as service:
+            return await service.complete(
+                messages,
+                deadline=deadline,
+                stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                model_name=model_name,
+                temperature=temperature,
+                request_kwargs=request_kwargs,
+                context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
+            )
 
 
 class _DeferredProviderFactory:
@@ -234,7 +287,8 @@ class _DeferredProviderFactory:
 
     def __call__(self, config: ProviderInferenceConfig, model_name: str) -> ILLMService:
         return DeferredLLMService(
-            lambda: self._runtime.get().factory(config, model_name)
+            lambda: self._runtime.get().factory(config, model_name),
+            secret_reads=self._runtime.secret_reads,
         )
 
 
@@ -255,7 +309,8 @@ class _DeferredCallback:
 
 
 def provider_spec(
-    declaration: PluginProviderSurfaceDocument, runtime: DeferredRuntime[ProviderSpec]
+    declaration: PluginProviderSurfaceDocument,
+    runtime: DeferredRuntime[ProviderSpec],
 ) -> ProviderSpec:
     metadata = declaration.metadata
     capabilities: list[ProviderCapability] = []
@@ -307,12 +362,14 @@ class DeferredHook:
         self._runtime = runtime
 
     async def run(self, hook_input: HookInput, /) -> HookResult:
-        return await self._runtime.get().run(hook_input)
+        async with self._runtime.entered() as hook:
+            return await hook.run(hook_input)
 
 
 @dataclass(frozen=True)
 class _ScopedPreparedEffect:
     prepared: PreparedEffectPort
+    entered: Callable[[], AbstractAsyncContextManager[object]]
     open_scopes: Callable[[], Awaitable[None]]
 
     @property
@@ -336,6 +393,10 @@ class _ScopedPreparedEffect:
         return self.prepared.refusal_aliases
 
     @property
+    def needs_its_code(self) -> bool:
+        return effect_needs_its_code(self.prepared)
+
+    @property
     def display(self) -> RequestDisplay | None:
         return self.prepared.display
 
@@ -344,8 +405,9 @@ class _ScopedPreparedEffect:
         return self.prepared.target_evidence
 
     async def invoke(self, ctx: StepKernelCtx) -> SyscallResult | JsonValue:
-        await self.open_scopes()
-        return await self.prepared.invoke(ctx)
+        async with self.entered():
+            await self.open_scopes()
+            return await self.prepared.invoke(ctx)
 
     def close(self) -> None:
         self.prepared.close()
@@ -416,8 +478,9 @@ class DeferredRegistrar:
         self, declaration: PluginOperationDocument
     ) -> KernelOperationRegistration:
         async def invoke(*args: object, **kwargs: object) -> object:
-            await self._open_scopes()
-            return await self._operation(declaration.name).provider(*args, **kwargs)
+            async with self._runtime.entered():
+                await self._open_scopes()
+                return await self._operation(declaration.name).provider(*args, **kwargs)
 
         def admission(context: object) -> None:
             callback = self._operation(declaration.name).admission
@@ -430,6 +493,12 @@ class DeferredRegistrar:
         async def prepare(
             arguments: JsonObject, context: StepKernelCtx
         ) -> PreparedEffectPort:
+            async with self._runtime.entered():
+                return await prepared_effect(arguments, context)
+
+        async def prepared_effect(
+            arguments: JsonObject, context: StepKernelCtx
+        ) -> PreparedEffectPort:
             callback = self._operation(declaration.name).prepare
             if callback is None:
                 raise ValueError(
@@ -437,7 +506,11 @@ class DeferredRegistrar:
                     f"{declaration.name}"
                 )
             prepared = await callback(arguments, context)
-            return _ScopedPreparedEffect(prepared, self._open_scopes)
+            if isinstance(prepared, PreparedHandleWork):
+                return self._opened_first(prepared)
+            return _ScopedPreparedEffect(
+                prepared, self._runtime.entered, self._open_scopes
+            )
 
         return KernelOperationRegistration(
             name=declaration.name,
@@ -449,6 +522,27 @@ class DeferredRegistrar:
             enforcement=declaration.enforcement,
             scope_argument=declaration.scope_argument,
         )
+
+    def _opened_first(self, work: PreparedHandleWork) -> PreparedHandleWork:
+        """The same work, whose driver has its scopes open when it is entered."""
+
+        if (queue := work.queue) is not None:
+
+            async def queued(ctx: StepKernelCtx, depart: EffectDeparture) -> HandleWork:
+                async with self._runtime.entered():
+                    await self._open_scopes()
+                    return with_its_secrets(await queue(ctx, depart))
+
+            return replace(work, queue=queued)
+        if (begin := work.begin) is not None:
+
+            async def begun(ctx: StepKernelCtx) -> HandleWork:
+                async with self._runtime.entered():
+                    await self._open_scopes()
+                    return with_its_secrets(await begin(ctx))
+
+            return replace(work, begin=begun)
+        return work
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
         return tuple(
@@ -482,6 +576,11 @@ class DeferredRegistrar:
         if isinstance(registrar, PluginKernelOpRunScope):
             await registrar.release_run(context_id, run_id)
 
+    async def release_process(self, context_id: ContextId) -> None:
+        registrar = self._runtime.acquired
+        if isinstance(registrar, PluginKernelOpProcessScope):
+            await registrar.release_process(context_id)
+
     async def shutdown(self) -> None:
         registrar = self._runtime.acquired
         if isinstance(registrar, PluginKernelOpShutdown):
@@ -507,20 +606,18 @@ class DeferredRegistrar:
             return registrar.recorded_end(identity, context_id=context_id)
         return None
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
         registrar = self._runtime.acquired
-        if isinstance(registrar, RunResourceAuthority):
-            return registrar.held_by(context_id=context_id, run_id=run_id)
+        if isinstance(registrar, HeldSessionAuthority):
+            return registrar.held_by(context_id=context_id)
         return ()
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
         registrar = self._runtime.acquired
-        if isinstance(registrar, RunResourceAuthority):
-            await registrar.release_held(resource, context_id=context_id, run_id=run_id)
+        if isinstance(registrar, HeldSessionAuthority):
+            await registrar.release_held(resource, context_id=context_id)
 
 
 @runtime_checkable
@@ -756,7 +853,10 @@ class DeferredMemory:
     def with_filesystem(self, filesystem: MemoryFilesystemPort) -> MemoryRuntime:
         return DeferredMemory(
             self._declaration,
-            _OnceValue(lambda: self._runtime.get().with_filesystem(filesystem)),
+            _OnceValue(
+                lambda: self._runtime.get().with_filesystem(filesystem),
+                secret_reads=self._runtime.secret_reads,
+            ),
             root=self._root,
         )
 
@@ -764,7 +864,10 @@ class DeferredMemory:
         captured = deepcopy(dict(values))
         return DeferredMemory(
             self._declaration,
-            _OnceValue(lambda: self._runtime.get().with_plugin_configuration(captured)),
+            _OnceValue(
+                lambda: self._runtime.get().with_plugin_configuration(captured),
+                secret_reads=self._runtime.secret_reads,
+            ),
             root=self._root,
         )
 
@@ -774,16 +877,17 @@ class DeferredMemory:
             _OnceValue(
                 lambda: self._runtime.get().bind_runtime(
                     root=root, context_id=context_id
-                )
+                ),
+                secret_reads=self._runtime.secret_reads,
             ),
             root=root,
         )
 
     async def initialize(self) -> None:
-        runtime = self._runtime.acquired
-        if runtime is None:
-            runtime = await run_sync(self._runtime.get)
-        await runtime.initialize()
+        if self._runtime.acquired is None:
+            await off_the_event_loop(self._runtime.get)
+        async with self._runtime.entered() as runtime:
+            await runtime.initialize()
 
     async def shutdown(self) -> None:
         runtime = self._runtime.acquired
@@ -791,13 +895,16 @@ class DeferredMemory:
             await runtime.shutdown()
 
     async def upsert(self, record: MemoryRecord) -> str:
-        return await self._runtime.get().upsert(record)
+        async with self._runtime.entered() as runtime:
+            return await runtime.upsert(record)
 
     async def get(self, path: str) -> MemoryRecord:
-        return await self._runtime.get().get(path)
+        async with self._runtime.entered() as runtime:
+            return await runtime.get(path)
 
     async def delete(self, path: str) -> bool:
-        return await self._runtime.get().delete(path)
+        async with self._runtime.entered() as runtime:
+            return await runtime.delete(path)
 
     async def search(
         self,
@@ -807,12 +914,14 @@ class DeferredMemory:
         limit: int = 10,
         offset: int = 0,
     ) -> list[MemorySearchHit]:
-        return await self._runtime.get().search(
-            query, filters=filters, limit=limit, offset=offset
-        )
+        async with self._runtime.entered() as runtime:
+            return await runtime.search(
+                query, filters=filters, limit=limit, offset=offset
+            )
 
     async def build_context_snapshot(self) -> MemoryContextSnapshot:
-        return await self._runtime.get().build_context_snapshot()
+        async with self._runtime.entered() as runtime:
+            return await runtime.build_context_snapshot()
 
     def shown_root_index_grant(self) -> tuple[str, str] | None:
         runtime = self._runtime.acquired
@@ -836,7 +945,8 @@ class DeferredPort:
         self._runtime = runtime
 
     async def invoke(self, context: PluginPortContext) -> BaseModel:
-        return await self._runtime.get().invoke(context)
+        async with self._runtime.entered() as port:
+            return await port.invoke(context)
 
 
 class DeferredContent:
@@ -863,31 +973,6 @@ class DeferredContent:
         if result is not None and not isinstance(result, str):
             raise TypeError("Plugin data-plane provider must return text or None")
         return result
-
-
-class DeferredGuide:
-    def __init__(
-        self,
-        package: PluginModulePackage,
-        reference: PluginCallableReference,
-        resolve_reference: Callable[
-            [PluginModulePackage, PluginCallableReference], object
-        ],
-    ) -> None:
-        self._package = package
-        self._reference = reference
-        self._resolve_reference = resolve_reference
-
-    def __call__(self, message: Message, context: AgentViewContext) -> tuple[str, ...]:
-        callback = self._resolve_reference(self._package, self._reference)
-        if not isinstance(callback, _ReferenceCallable):
-            raise TypeError("Plugin message guide is not callable")
-        result = callback(message, context)
-        if not isinstance(result, tuple) or not all(
-            isinstance(item, str) for item in result
-        ):
-            raise TypeError("Plugin message guide must return a tuple of strings")
-        return tuple(str(item) for item in result)
 
 
 class DeferredBrowserReader:

@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "late-code-after-the-one-call-path"
+
+[change.source]
+kind = "human_direction"
+summary = "Integration tests with scripted answers pass on a fast machine and fail on a slow one: code that outlives its window ends as an input of its own, and a Host that stops later is asked once more. Single cases were repaired as they appeared; the class is to be found and repaired as a whole."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Directed that a failure under load is traced to its cause and repaired instead of retried. The coordinating Agent named this class of tests; the repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "4defb7c6726212fc8c84c8ee1a79479ef7ab5e21" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "One command runs a list of test files as a slow machine would: scripted code outlives its window, or a Host stays open before it stops."
+acceptance = ["Both delays are off by default and need no change of product code.", "The command records which file passed and failed under which delay."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The integration tests that use scripted answers or count requests give the same result under each delay."
+acceptance = ["Every such file ran under each delay, and the ones a delay cannot reach are named.", "A test that assumed an order waits for the fact it needs and keeps what it proves.", "A product fault has a test that fails before its repair."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A script gives its next program only when the program before it has ended."
+acceptance = ["A script of several programs passes when each one outlives its window."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Removing the scratch of a private home changes nothing outside that scratch."
+acceptance = ["A directory that a linked folder of the Host home leads to keeps its permissions when the private home opens and closes."]
+
+[change.contract.autonomy]
+allowed = ["Change the shared test helpers and the tests that a delay shows to depend on speed", "Add the command and its description to the testing page", "Keep the removal of private home scratch from following a link, as the coordinating Agent directed"]
+requires_confirmation = ["Any relaxed expectation", "Any change of product behaviour that a person or an Agent sees"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Build the command, run every file under each delay, and repair the causes in the shared helpers where possible; remove the scratch of a private home without following a link."

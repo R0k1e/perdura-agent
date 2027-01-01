@@ -29,8 +29,6 @@ from perdura.plugins.builtin.telegram.adapter import TelegramAdapter
 from perdura.plugins.gateway.common.attachments import MAX_INGRESS_BYTES
 from perdura.primitive.identities import ResourceId
 
-pytestmark = pytest.mark.contract_family("runtime.gateway")
-
 
 def _update(update_id: int, *, media: bool = False) -> dict[str, object]:
     message: dict[str, object] = {

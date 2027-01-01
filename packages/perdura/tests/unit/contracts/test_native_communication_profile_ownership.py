@@ -12,7 +12,7 @@ from perdura.abi.plugin.im_profile import resolve_im_profile_owner
 from perdura.abi.plugin.messaging_identity import email_account_from_profile
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from pydantic import ValidationError
 

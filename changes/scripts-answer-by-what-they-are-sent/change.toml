@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "scripts-answer-by-what-they-are-sent"
+
+[change.source]
+kind = "agent_direction"
+summary = "Two integration test files depend on an order that the Host does not promise: a cancellation is answered by its place in the script although a reminder can come first, and a pause is expected to name the error of one firing although firings run beside each other."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 as part of the repair of tests that fail on Linux. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "b9b72a86f2e41586053a7288899d81c28ee57718" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The tests of a cancelled activation and of a paused trigger pass in every order that the Host allows."
+acceptance = ["The message that cancels an activation is answered by its text, also when a reminder comes first.", "A pause may name the error of any firing that failed."]
+
+[change.contract.autonomy]
+allowed = ["Extend shared test helpers"]
+requires_confirmation = ["A change of product behaviour"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Answer the cancellation by its text and accept the error of any firing."

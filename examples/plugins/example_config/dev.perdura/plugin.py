@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.context import (
@@ -12,7 +13,12 @@ from perdura.abi.plugin.declarations import (
     PluginToolSurfaceDeclaration,
     kernel_registrar_document,
 )
-from perdura.abi.plugin.host_ports import KernelOperationRegistration, kernel_op
+from perdura.abi.plugin.host_ports import (
+    KernelOperationRegistration,
+    KernelPreparationBinding,
+    PreparedEffect,
+    kernel_op,
+)
 from perdura.abi.plugin.module_reference import PluginCallableReference
 from perdura.abi.tool.definition import Tool, tool_contract
 from perdura.abi.tool.specification import (
@@ -23,7 +29,7 @@ from perdura.abi.tool.specification import (
     ToolReturnKind,
     ToolTier,
 )
-from pydantic import TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 
 class ExampleConfigStateTool(Tool):
@@ -48,13 +54,26 @@ class ExampleConfigStateTool(Tool):
         )
 
 
+class ConfigStateRequest(BaseModel):
+    """The checked arguments of config_state(): it takes none."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
 class ExampleConfigDriver:
     def __init__(self, secrets: PluginSecretService) -> None:
         self._secrets = secrets
 
     @classmethod
     def operation_declarations(cls) -> tuple[KernelOperationRegistration, ...]:
-        return (kernel_op("example_config.state", cls._state),)
+        return (
+            kernel_op(
+                "example_config.state",
+                cls._state,
+                prepare=KernelPreparationBinding(cls._prepare_state, owner_type=cls),
+                ceiling=SyscallCeiling.LOCAL,
+            ),
+        )
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
         return tuple(
@@ -64,8 +83,18 @@ class ExampleConfigDriver:
     async def shutdown(self) -> None:
         return None
 
-    async def _state(self, arguments: JsonObject, context: object) -> JsonObject:
-        del arguments, context
+    async def _prepare_state(
+        self, arguments: JsonObject, context: object
+    ) -> PreparedEffect[ConfigStateRequest]:
+        """Check the arguments and name the permissions the call needs: none."""
+
+        del context
+        return PreparedEffect(
+            ConfigStateRequest.model_validate(arguments), self._state, requirements=()
+        )
+
+    async def _state(self, request: ConfigStateRequest, context: object) -> JsonObject:
+        del request, context
         api_key = (
             self._secrets.read("EXAMPLE_API_KEY")
             if self._secrets.configured("EXAMPLE_API_KEY")

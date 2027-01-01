@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "one-view-follow-up"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the consolidation plan, line B on the Context side: the Host tests that were moved to one view of a Context are run, and what the move broke is corrected."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "59bbfc198e1efb5ac4a4e3eb66d6ced27b9ebd62" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every Host test that was moved to the one view of a Context runs and checks what it checked before the move."
+acceptance = ["Each corrected test passes against a running Host.", "No assertion becomes less exact.", "The product does not change."]
+
+[change.contract.autonomy]
+allowed = ["Correct test helpers and tests"]
+requires_confirmation = ["The product changes", "A test is deleted whose behaviour no other test proves"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Run the moved tests in groups and correct each one the move broke."

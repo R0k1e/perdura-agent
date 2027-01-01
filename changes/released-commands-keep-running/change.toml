@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "released-commands-keep-running"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: one form per fact, by replacement and with no feature lost. A command a released build ran on a timer keeps running after the upgrade."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "a496a368c58e7f9d0eb20b9c87f084f072662c9b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A live released timer subscription with a `spawn` action becomes a function action that runs the same command with the same arguments through `shell.spawn`, under the permission rules in force when it runs, keeping its name, source, counts and next time."
+acceptance = ["On a v0.1.4 capture the command runs at its time exactly once per firing after the upgrade.", "A used-up or cancelled released command never runs again.", "A firing a released build had selected but not started runs once; one it had started is not run again."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A released subscription that v0.1.4 paused stays paused after the upgrade and runs again once resumed."
+acceptance = ["On the v0.1.4 paused capture the subscription is paused after the upgrade and its command runs after a resume through the Dashboard API."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A released `code` action keeps the earlier cancel-and-tell only where no current form can run it, with the reason written in the conversion notes."
+acceptance = ["The reason is stated with an example."]
+
+[change.contract.autonomy]
+allowed = ["Choose the generated function's name and body", "Choose the v0.1.4 captures"]
+requires_confirmation = ["Changing product code outside the released-store conversion"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Convert released `spawn` subscriptions in retired_waits_and_actions_upgrade.py, carry a selected pending firing to the pending firings, and prove it on new v0.1.4 captures."

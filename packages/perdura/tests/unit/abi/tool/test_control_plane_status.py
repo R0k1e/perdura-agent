@@ -156,7 +156,6 @@ async def test_unsubscribe_returns_cancelled() -> None:
     handle = EventSubscriptionHandle(
         subscription_id="sub-1",
         source={"kind": "timer", "schedule": "every", "seconds": 5, "max_fires": 3},
-        action={"kind": "msg", "text": "wake"},
     )
 
     returned = await handle.unsubscribe()

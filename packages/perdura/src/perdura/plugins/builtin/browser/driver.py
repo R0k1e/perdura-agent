@@ -21,8 +21,9 @@ import asyncio
 import errno
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, AsyncExitStack, contextmanager
+from functools import partial
 from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
@@ -34,29 +35,31 @@ from perdura.abi.execution.agent_failure import (
     FailureClause,
     call_label,
     call_outcome_sentence,
+    exception_text,
     stated_text_sentence,
 )
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import expected_syscall_error
+from perdura.abi.execution.handle_work import (
+    HandleWork,
+    HandleWorkFailed,
+    PreparedHandleWork,
+    handle_token,
+)
 from perdura.abi.execution.held_grant import HeldObservation, grant_held_resource
 from perdura.abi.execution.network import (
     NetworkDestinationRequirement,
     NetworkEgressPort,
 )
 from perdura.abi.execution.network_proxy import StreamingProxyConnection
-from perdura.abi.execution.operation_identity import OperationId
-from perdura.abi.execution.run_owned_operations import (
-    require_run_owned_operations,
-)
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationOutcomeUnknown,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallResult,
 )
 from perdura.abi.execution.syscall_budget import (
     SyscallBudget,
@@ -86,6 +89,8 @@ from perdura.abi.plugin.implementation import (
 )
 from perdura.abi.plugin.manifest import plugin_name
 from perdura.abi.plugin.network_permission import (
+    HeldEndpointEgressPort,
+    HeldEndpoints,
     HostBrowserEgressProjectionPort,
     ResourceNetworkEgressPort,
     refuse_unaddressable_destination,
@@ -94,6 +99,7 @@ from perdura.abi.plugin.permission import (
     BrowserWorkspacePermissionObject,
     NetworkEndpointPermissionObject,
     NetworkNamespace,
+    PageAction,
     PermissionLevel,
     PermissionRequirement,
     PluginBindingPermissionObject,
@@ -114,12 +120,9 @@ from perdura.abi.plugin.ui import (
     PluginUiUnavailable,
     parse_plugin_ui_url,
 )
+from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle_ready import (
-    BrowserWaitIdentity,
     BrowserWaitKind,
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
 )
 from perdura.abi.tool.handle_status import SessionState
 from perdura.plugins.builtin.browser.browser import BrowserSession, PageHandle
@@ -144,12 +147,11 @@ from perdura.plugins.builtin.browser.locator_members import (
     ResultAdapter,
     bind_member_arguments,
 )
-from perdura.plugins.builtin.browser.locator_surface_generated import (
+from perdura.plugins.builtin.browser.locator_surface import (
     KEYBOARD_MEMBERS,
     LOCATOR_MEMBERS,
     MOUSE_MEMBERS,
     PAGE_MEMBERS,
-    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     SESSION_MEMBERS,
     TOUCHSCREEN_MEMBERS,
 )
@@ -159,18 +161,16 @@ from perdura.plugins.builtin.browser.navigation_policy import (
 )
 from perdura.plugins.builtin.browser.operation_budget import (
     CLOSE_BOUND_MS,
+    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     DurableTimeout,
+    durable_timeout,
     member_ceiling,
+    native_timeout,
+    requested_timeout_ms,
 )
 from perdura.plugins.builtin.browser.plugin_ui_route import (
     PLUGIN_UI_ROUTE_PATTERN,
     plugin_ui_route,
-)
-from perdura.plugins.tool.handle_completion_tasks import (
-    CompletionSettlement,
-    HandleCompletionTasks,
-    HandleOperationCancelled,
-    await_operation_outcome,
 )
 from perdura.primitive.identities import ContextId, RunId
 from returns.result import Failure
@@ -222,6 +222,7 @@ class LocatorReplay(Protocol):
         chain: object,
         arguments: object,
         deadline: LocalDeadline,
+        native_limit: DurableTimeout | None = None,
     ) -> dict[str, object]: ...
 
     async def condition_held_at_start(
@@ -242,6 +243,7 @@ class LocatorReplay(Protocol):
         chain: object,
         arguments: object,
         held_at_start: bool | None,
+        native_limit: DurableTimeout | None = None,
     ) -> dict[str, object]: ...
 
 
@@ -264,19 +266,6 @@ PLAYWRIGHT_LAUNCH = PluginImplementationReference(
 
 # History navigation is resolved from the Host-held Chromium page.
 _HISTORY_STEP = {"go_back": -1, "go_forward": 1}
-
-
-@runtime_checkable
-class BrowserSessionIdentity(FDResource, Protocol):
-    """Structural contract for resources returned by `BrowserDriver.open`.
-
-    The kernel-op layer above the `open`/`read`/`write`/`close` seam needs
-    only the durable `browser_id` identity; behavior tests substitute the
-    seam with fixture resources, so the layer must not demand the concrete
-    Playwright-backed `BrowserResource`.
-    """
-
-    browser_id: str
 
 
 def _require_network_egress(ctx: StepKernelCtx) -> NetworkEgressPort:
@@ -310,12 +299,27 @@ def _is_benign_proxy_disconnect(error: Exception) -> bool:
     return isinstance(error, OSError) and error.errno == errno.ENOTCONN
 
 
+def _nothing_held() -> frozenset[tuple[str, int]]:
+    return frozenset()
+
+
+def page_endpoint(url: str) -> tuple[str, int] | None:
+    """The host and port an HTTP address reaches, None for any other address."""
+
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"} or parts.hostname is None:
+        return None
+    return parts.hostname, parts.port or (443 if scheme == "https" else 80)
+
+
 class BrowserNetworkProxy:
     """One Browser-owned loopback proxy and all accepted connection tasks."""
 
     def __init__(self, egress: NetworkEgressPort, *, browser_id: str) -> None:
-        self._egress = egress
-        self._background = self._resource_route(egress)
+        self._held: HeldEndpoints = _nothing_held
+        self._given = egress
+        self._bind(egress)
         self._actions = 0
         self._browser_id = browser_id
         self._server: asyncio.Server | None = None
@@ -323,20 +327,26 @@ class BrowserNetworkProxy:
         self._denials: list[NetworkEgressDenied] = []
 
     def refresh_authority(self, egress: NetworkEgressPort) -> None:
-        self._egress = egress
-        self._background = self._resource_route(egress)
+        self._given = egress
+        if isinstance(egress, HeldEndpointEgressPort):
+            egress = egress.holding(self._held)
+        self._bind(egress)
 
-    def _resource_route(self, egress: NetworkEgressPort) -> NetworkEgressPort | None:
-        """The route the page's own requests take while no action is running.
+    def _bind(self, egress: NetworkEgressPort) -> None:
+        """Set the routes of requests made during an action and of the page's own.
 
         The page belongs to this session, not to the Step whose call last
         reached it: while the proxy is open its requests are admitted under the
-        Context's current permissions and never ask a person.
+        Context's current permissions and never ask a person. A request made
+        during an action asks through its call. That call may end before the
+        request is admitted; the request is then the page's own.
         """
 
+        self._egress = egress
+        self._background: NetworkEgressPort | None = None
         if isinstance(egress, ResourceNetworkEgressPort):
-            return egress.resource_background(self._is_open)
-        return None
+            self._egress = egress.live_or_resource_background(self._is_open)
+            self._background = egress.resource_background(self._is_open)
 
     def _is_open(self) -> bool:
         return self._server is not None
@@ -350,6 +360,20 @@ class BrowserNetworkProxy:
             yield
         finally:
             self._actions -= 1
+
+    def hold(self, held: HeldEndpoints) -> None:
+        """Admit the endpoints the session's pages hold without asking."""
+
+        self._held = held
+        self.refresh_authority(self._given)
+
+    def allowed_once(self) -> frozenset[tuple[str, int]]:
+        """What a person allowed the current call once, on its own cards."""
+
+        given = self._given
+        if isinstance(given, HeldEndpointEgressPort):
+            return given.allowed_once()
+        return frozenset()
 
     def _route(self) -> NetworkEgressPort:
         background = self._background
@@ -540,7 +564,7 @@ class BrowserResource(FDResource):
         processes: LaunchedProcesses,
         browser_id: str,
         context_id: str,
-        authorization_execution_id: str,
+        authorization_run_id: RunId | None,
         on_close: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._playwright = playwright
@@ -548,33 +572,107 @@ class BrowserResource(FDResource):
         self._context = context
         self._pages: dict[str, Page] = {}
         self._page_locks: dict[str, asyncio.Lock] = {}
+        # The host each page holds since a call that reached it was admitted.
+        self._held: dict[str, tuple[str, int]] = {}
         self._network_proxy = network_proxy
+        network_proxy.hold(self.held_endpoints)
         self._processes = processes
         self.browser_id: str = browser_id
         self.context_id: str = context_id
-        self.authorization_execution_id = authorization_execution_id
+        self.authorization_run_id = authorization_run_id
         self.created_at: float = time.time()
         self.last_activity_at: float = self.created_at
         self._on_close = on_close
         self._op_lock = asyncio.Lock()
         self._closed = False
-        self._waits: dict[str, asyncio.Task[dict[str, object]]] = {}
+        self._waits: set[asyncio.Task[dict[str, object]]] = set()
         self._plugin_ui_refusal: PluginUiUnavailable | None = None
-        self.navigation_policy = BrowserNavigationPolicy()
+        self.navigation_policy = BrowserNavigationPolicy(self.end_page)
 
     def refresh_authority(
-        self, egress: NetworkEgressPort, *, execution_id: str
+        self, egress: NetworkEgressPort, *, run_id: RunId | None
     ) -> None:
         """Use this call's authority while retaining the Context's resource."""
 
         self._network_proxy.refresh_authority(egress)
-        self.authorization_execution_id = execution_id
+        self.authorization_run_id = run_id
+
+    def hold(self, page_id: str) -> None:
+        """The page holds the host a person allowed the call that reached it once.
+
+        It keeps holding it while it stays there; a page on another host, or
+        one a rule admitted, holds nothing.
+        """
+
+        page = self._pages.get(page_id)
+        endpoint = None if page is None else page_endpoint(page.url)
+        if endpoint is not None and (
+            self._held.get(page_id) == endpoint
+            or endpoint in self._network_proxy.allowed_once()
+        ):
+            self._held[page_id] = endpoint
+        else:
+            self._held.pop(page_id, None)
+
+    def holds(self, page_id: str, url: str) -> bool:
+        """Whether the page still shows the host it holds, and `url` is there.
+
+        Allow once on reaching a host covers that page until it leaves it.
+        """
+
+        held = self._held.get(page_id)
+        page = self._pages.get(page_id)
+        return (
+            held is not None
+            and page is not None
+            and not page.is_closed()
+            and page_endpoint(page.url) == held
+            and page_endpoint(url) == held
+        )
+
+    def held_endpoints(self) -> frozenset[tuple[str, int]]:
+        return frozenset(
+            endpoint
+            for page_id, endpoint in self._held.items()
+            if (page := self._pages.get(page_id)) is not None
+            and not page.is_closed()
+            and page_endpoint(page.url) == endpoint
+        )
 
     def page(self, page_id: str) -> Page:
         live = self._pages.get(page_id)
         if live is None:
             raise BrowserPageNotHeld(browser_id=self.browser_id, page_id=page_id)
+        self.navigation_policy.require_served(live)
         return live
+
+    async def end_page(self, page: Page) -> None:
+        """Close one page, or end the session when that close does not end.
+
+        Chromium drops a page close sent while the page commits a navigation,
+        and Playwright then waits for it without a limit. The context close of
+        the session ends such a page.
+        """
+
+        try:
+            with anyio.fail_after(CLOSE_BOUND_MS / 1000):
+                await page.close()
+        except Exception as error:
+            if page.is_closed():
+                return
+            logger.warning(
+                "Browser page close did not end; closing its session "
+                "location=driver.py:BrowserResource.end_page "
+                "reason={reason} after at most {bound_ms} ms "
+                "context=browser_id={browser_id!r} page_id={page_id!r}",
+                reason=type(error).__name__,
+                bound_ms=CLOSE_BOUND_MS,
+                browser_id=self.browser_id,
+                page_id=next(
+                    (key for key, held in self._pages.items() if held is page), None
+                ),
+            )
+            await self.close()
 
     def page_lock(self, page_id: str) -> asyncio.Lock:
         lock = self._page_locks.get(page_id)
@@ -583,25 +681,21 @@ class BrowserResource(FDResource):
             self._page_locks[page_id] = lock
         return lock
 
-    def register_wait(
-        self, wait_id: str, task: asyncio.Task[dict[str, object]]
-    ) -> None:
-        self._waits[wait_id] = task
+    def start_wait(
+        self, wait: Coroutine[object, object, dict[str, object]]
+    ) -> asyncio.Task[dict[str, object]]:
+        """Run one wait on a page of this session; closing the session ends it."""
 
-    def forget_wait(self, wait_id: str) -> None:
-        self._waits.pop(wait_id, None)
-
-    async def cancel_wait(self, wait_id: str) -> None:
-        task = self._waits.pop(wait_id, None)
-        if task is None or task.done():
-            return
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        task = asyncio.create_task(wait, name=f"browser-wait-{self.browser_id}")
+        self._waits.add(task)
+        task.add_done_callback(self._waits.discard)
+        return task
 
     async def _cancel_waits(self) -> None:
         waits = tuple(self._waits)
-        for wait_id in waits:
-            await self.cancel_wait(wait_id)
+        for wait in waits:
+            wait.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
 
     async def close(self) -> None:
         async with self._op_lock:
@@ -611,6 +705,7 @@ class BrowserResource(FDResource):
             on_close = self._on_close
             self._on_close = None
             self._pages.clear()
+            self._held.clear()
             await self.navigation_policy.close()
             await self._cancel_waits()
             if on_close is not None:
@@ -671,23 +766,6 @@ class BrowserResource(FDResource):
         return refusal
 
 
-def _require_playwright_resource(
-    session: BrowserSessionIdentity, *, context: str
-) -> BrowserResource:
-    """Narrow a session resource to the Playwright-backed implementation.
-
-    The concrete `read`/`write`/`close` bodies drive a real Playwright page;
-    only they demand the nominal type. The seam above them stays structural
-    so tests can substitute fixture resources.
-    """
-    if not isinstance(session, BrowserResource):
-        raise TypeError(
-            f"{context}: expected BrowserResource, got "
-            f"resource_type={getattr(session, 'resource_type', None)!r}"
-        )
-    return session
-
-
 class BrowserDriver(ResourceDriver):
     """VFS driver for Playwright browser automation.
 
@@ -717,7 +795,6 @@ class BrowserDriver(ResourceDriver):
         self._ended: dict[str, SessionState] = {}
         self._ended_owner: dict[str, str] = {}
         self._plugin_ui: PluginUiResolver | None = None
-        self._completions = HandleCompletionTasks()
 
     def bind_plugin_ui(self, resolver: PluginUiResolver) -> None:
         """Let a page that navigates to a reserved Plugin UI URL reach its UI.
@@ -745,26 +822,23 @@ class BrowserDriver(ResourceDriver):
         )
 
     async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
+        """A Context opens no browser until its code creates one."""
 
     async def release_context(self, context_id: ContextId) -> None:
-        try:
-            await self._completions.release_context(context_id)
-        finally:
-            with anyio.CancelScope(shield=True):
-                async with AsyncExitStack() as cleanup:
-                    for resource in tuple(self._sessions.values()):
-                        if resource.context_id == str(context_id):
-                            logger.info(
-                                "[browser] closing session on Context release; "
-                                "context_id={} browser_id={}",
-                                context_id,
-                                resource.browser_id,
-                            )
-                            cleanup.push_async_callback(resource.close)
+        with anyio.CancelScope(shield=True):
+            async with AsyncExitStack() as cleanup:
+                for resource in tuple(self._sessions.values()):
+                    if resource.context_id == str(context_id):
+                        logger.info(
+                            "[browser] closing session on Context release; "
+                            "context_id={} browser_id={}",
+                            context_id,
+                            resource.browser_id,
+                        )
+                        cleanup.push_async_callback(resource.close)
 
     async def shutdown(self) -> None:
-        await self._completions.shutdown()
+        """Releasing each Context has closed its browsers."""
 
     held_handle_types: ClassVar[frozenset[str]] = frozenset(
         {
@@ -775,16 +849,13 @@ class BrowserDriver(ResourceDriver):
         }
     )
 
-    def held_by(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[HeldResource, ...]:
+    def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
         """Every live browser session held by this Context, across executions.
 
         Pages are not listed. A session adopts pages no Handle ever named, a
         popup among them, so a page ends with its session or by its own close.
         """
 
-        del run_id
         return tuple(
             HeldResource(
                 handle_type=BrowserSession.contract.handle_type,
@@ -795,11 +866,10 @@ class BrowserDriver(ResourceDriver):
         )
 
     async def release_held(
-        self, resource: HeldResource, *, context_id: ContextId, run_id: RunId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
-        """Close one browser session `held_by` returned for the same Task."""
+        """Close one browser session `held_by` returned for the same Context."""
 
-        del run_id
         browser_id = str(dict(resource.identity)["browser_id"])
         held = self._sessions.get(browser_id)
         if held is None or held.context_id != str(context_id):
@@ -874,11 +944,17 @@ class BrowserDriver(ResourceDriver):
 
         async def execute(value: BrowserCreate, current: StepKernelCtx) -> JsonValue:
             resource = await self.open({}, current, prepared_config=value.config)
-            if not isinstance(resource, BrowserSessionIdentity):
+            if not isinstance(resource, BrowserResource):
                 raise TypeError("Browser create requires a session identity")
             return {"browser_id": resource.browser_id}
 
-        return PreparedEffect(intent, execute, (requirement,), ownership=(requirement,))
+        return PreparedEffect(
+            intent,
+            execute,
+            (requirement,),
+            ownership=(requirement,),
+            needs_its_code=True,
+        )
 
     def _require_held_session(
         self, request: BrowserSessionCall, ctx: StepKernelCtx
@@ -912,7 +988,6 @@ class BrowserDriver(ResourceDriver):
     ) -> PreparedEffectPort:
         intent = BrowserSessionCall.model_validate(arguments)
         resource = self._require_held_session(intent, ctx)
-        requirement = self._workspace_requirement(ctx)
 
         async def execute(
             value: BrowserSessionCall, current: StepKernelCtx
@@ -924,7 +999,9 @@ class BrowserDriver(ResourceDriver):
                 location="browser.close result",
             )
 
-        return PreparedEffect(intent, execute, (requirement,), ownership=(requirement,))
+        # Ending what is held needs no permission, so a rule stored later
+        # does not keep a browser open.
+        return PreparedEffect(intent, execute, ())
 
     def _plugin_requirement(
         self,
@@ -1054,7 +1131,11 @@ class BrowserDriver(ResourceDriver):
                     )
 
                 return PreparedEffect(
-                    intent, execute_session, (requirement,), ownership=(requirement,)
+                    intent,
+                    execute_session,
+                    (requirement,),
+                    ownership=(requirement,),
+                    needs_its_code=True,
                 )
             request = BrowserCallWire.model_validate(arguments)
             resource = driver._require_held_session(
@@ -1064,6 +1145,12 @@ class BrowserDriver(ResourceDriver):
             if page.is_closed():
                 raise ValueError("Browser page is closed")
             wire = parse_wire_arguments(request.arguments)
+            if (
+                ctx.run_id is None
+                and member.playwright_timeout
+                and member.adapter is not ResultAdapter.ASYNC_HANDLE
+            ):
+                requested_timeout_ms(wire.pop("timeout", None), call=member.operation)
             bind_member_arguments(member, (), dict(wire))
             if request.chain is not None:
                 parse_chain(request.chain)
@@ -1077,10 +1164,12 @@ class BrowserDriver(ResourceDriver):
                 else PermissionLevel.READ_WRITE
             )
             workspace = driver._workspace_requirement(ctx)
+            # What the page holds was admitted with the call that reached it.
             requirements = [
                 requirement
                 for frame in page.frames
-                if (
+                if not resource.holds(request.page_id, frame.url)
+                and (
                     requirement := driver._passive_frame_requirement(
                         page, frame, resource, ctx, level
                     )
@@ -1091,16 +1180,25 @@ class BrowserDriver(ResourceDriver):
             # operation on the exact Context-owned browser workspace.
             if not requirements:
                 requirements.append(workspace.model_copy(update={"level": level}))
+            display: PageAction | None = None
             if member.name == "goto":
                 destination = wire.get("url")
                 if not isinstance(destination, str):
                     raise ValueError("Browser navigation requires a URL")
                 require_http_navigation(destination)
-                target = driver._url_requirement(
-                    destination, resource, ctx, PermissionLevel.READ_WRITE
+                target = (
+                    None
+                    if resource.holds(request.page_id, destination)
+                    else driver._url_requirement(
+                        destination, resource, ctx, PermissionLevel.READ_WRITE
+                    )
                 )
                 if target is not None:
                     requirements.append(target)
+                    endpoint = page_endpoint(destination)
+                    if endpoint is not None:
+                        # Allow once covers the page until it leaves the host.
+                        display = PageAction(url=destination, host=endpoint[0])
             step = _HISTORY_STEP.get(member.name)
             history_target: str | None = None
             if step is not None:
@@ -1113,16 +1211,18 @@ class BrowserDriver(ResourceDriver):
                 destination_index = index + step
                 if 0 <= destination_index < len(entries):
                     history_target = entries[destination_index]
-                    target = driver._url_requirement(
-                        history_target, resource, ctx, PermissionLevel.READ_WRITE
+                    target = (
+                        None
+                        if resource.holds(request.page_id, history_target)
+                        else driver._url_requirement(
+                            history_target, resource, ctx, PermissionLevel.READ_WRITE
+                        )
                     )
                     if target is not None:
                         requirements.append(target)
             complete = tuple(dict.fromkeys(requirements))
 
-            async def execute_page(
-                value: BrowserCall, current: StepKernelCtx
-            ) -> JsonValue:
+            async def call_page(value: BrowserCall, current: StepKernelCtx) -> object:
                 async def recheck() -> None:
                     held = driver._require_held_session(
                         BrowserSessionCall(browser_id=value.browser_id), current
@@ -1150,15 +1250,46 @@ class BrowserDriver(ResourceDriver):
                             )
 
                 await recheck()
+                answer = await driver._call_member(
+                    member,
+                    dict(value.arguments()),
+                    current,
+                    held=(resource, page, value.page_id),
+                    before_effect=recheck,
+                )
+                resource.hold(value.page_id)
+                return answer
+
+            evidence = tuple(
+                PermissionTargetEvidence(
+                    object=requirement.object, reason="Host-held browser destination"
+                )
+                for requirement in complete
+            )
+            if member.adapter is ResultAdapter.ASYNC_HANDLE:
+
+                async def begin(current: StepKernelCtx) -> HandleWork:
+                    work = await call_page(intent, current)
+                    if not isinstance(work, HandleWork):
+                        raise TypeError("A browser wait is Handle work")
+                    return work
+
+                return PreparedHandleWork(
+                    provider_input=intent,
+                    begin=begin,
+                    requirements=complete,
+                    timeout_seconds=driver._wait_limit(
+                        member, request.arguments, ctx
+                    ).operation_seconds,
+                    ownership=(workspace,),
+                    target_evidence=evidence,
+                )
+
+            async def execute_page(
+                value: BrowserCall, current: StepKernelCtx
+            ) -> JsonValue:
                 return validate_json_value(
-                    await driver._call_member(
-                        member,
-                        dict(value.arguments()),
-                        current,
-                        held=(resource, page, value.page_id),
-                        before_effect=recheck,
-                    ),
-                    location="browser member result",
+                    await call_page(value, current), location="browser member result"
                 )
 
             return PreparedEffect(
@@ -1166,13 +1297,8 @@ class BrowserDriver(ResourceDriver):
                 execute_page,
                 complete,
                 ownership=(workspace,),
-                target_evidence=tuple(
-                    PermissionTargetEvidence(
-                        object=requirement.object,
-                        reason="Host-held browser destination",
-                    )
-                    for requirement in complete
-                ),
+                target_evidence=evidence,
+                display=display,
             )
 
         return prepare
@@ -1331,9 +1457,9 @@ class BrowserDriver(ResourceDriver):
             # no longer a live source.
             resource.refresh_authority(
                 _require_network_egress(ctx),
-                execution_id=str(ctx.run_id or ""),
+                run_id=ctx.run_id,
             )
-        await resource.navigation_policy.check(page)
+        resource.navigation_policy.check(page)
         root = page
         chain = args.get("chain")
         arguments = args.get("arguments") or {}
@@ -1343,16 +1469,18 @@ class BrowserDriver(ResourceDriver):
         if member.adapter is ResultAdapter.ASYNC_HANDLE:
 
             async def start() -> object:
-                if before_effect is not None:
-                    await before_effect()
-                return await self._start_browser_wait(
-                    member,
-                    args,
-                    ctx,
-                    resource=resource,
-                    root=root,
-                    arguments=arguments,
-                )
+                with resource.navigation_policy.serving(page):
+                    if before_effect is not None:
+                        await before_effect()
+                    return await self._start_browser_wait(
+                        member,
+                        args,
+                        ctx,
+                        resource=resource,
+                        page=page,
+                        root=root,
+                        arguments=arguments,
+                    )
 
             async with resource.page_lock(lock_id):
                 if member.permission is PermissionClass.GATED:
@@ -1362,6 +1490,16 @@ class BrowserDriver(ResourceDriver):
                 return await start()
 
         async def execute() -> object:
+            native_limit = (
+                native_timeout(
+                    arguments.get("timeout") if isinstance(arguments, dict) else None,
+                    call=member.operation,
+                    setting=ctx.settings.operation_timeout,
+                )
+                if ctx.run_id is None
+                else None
+            )
+
             async def dispatch() -> object:
                 if before_effect is not None:
                     await before_effect()
@@ -1371,6 +1509,7 @@ class BrowserDriver(ResourceDriver):
                     chain=chain,
                     arguments=arguments,
                     deadline=ctx.deadline,
+                    native_limit=native_limit,
                 )
 
             navigated = asyncio.Event()
@@ -1380,7 +1519,11 @@ class BrowserDriver(ResourceDriver):
 
             if member.input_device is None:
                 navigation_budget = SyscallBudget.of(
-                    ctx.deadline, member_ceiling(member)
+                    ctx.deadline,
+                    member_ceiling(member),
+                    stated=None
+                    if native_limit is None
+                    else native_limit.operation_seconds,
                 )
                 dispatched_at = time.monotonic()
                 page.on("framenavigated", on_navigation)
@@ -1396,23 +1539,54 @@ class BrowserDriver(ResourceDriver):
                             )
                             with anyio.move_on_after(remaining):
                                 await navigated.wait()
-                        await resource.navigation_policy.check(page)
+                        resource.navigation_policy.check(page)
+                        if (
+                            native_limit is not None
+                            and isinstance(error, TimeoutError)
+                            and member.effect is ToolEffect.MUTATE
+                        ):
+                            with anyio.CancelScope(shield=True):
+                                await resource.end_page(page)
+                            raise OperationOutcomeUnknown(
+                                expected_syscall_error(
+                                    call_outcome_sentence(
+                                        member.operation,
+                                        CallOutcome.OUTCOME_UNKNOWN,
+                                        "it did not finish and its owning page was closed",
+                                    ),
+                                    category=SyscallErrorCategory.TIMEOUT,
+                                    summary=f"{member.operation} outcome is unknown; owning page closed",
+                                    code=SyscallErrorCode(
+                                        "browser_call_outcome_unknown"
+                                    ),
+                                    details={
+                                        "operation": member.operation,
+                                        "page_closed": True,
+                                    },
+                                )
+                            ) from error
                         raise
                 finally:
                     page.remove_listener("framenavigated", on_navigation)
-                await resource.navigation_policy.check(page)
+                resource.navigation_policy.check(page)
             else:
-                budget = SyscallBudget.of(ctx.deadline, member_ceiling(member))
+                budget = SyscallBudget.of(
+                    ctx.deadline,
+                    member_ceiling(member),
+                    stated=None
+                    if native_limit is None
+                    else native_limit.operation_seconds,
+                )
                 try:
                     with anyio.fail_after(budget.allowed_seconds):
                         answer = await dispatch()
                 except BaseException as error:
                     # Remote input can continue after its Python await is cancelled.
-                    with anyio.CancelScope(shield=True):
-                        with anyio.fail_after(CLOSE_BOUND_MS / 1000):
-                            await page.close()
+                    if not resource.navigation_policy.withdrawn(page):
+                        with anyio.CancelScope(shield=True):
+                            await resource.end_page(page)
                     if isinstance(error, Exception):
-                        await resource.navigation_policy.check(page)
+                        resource.navigation_policy.check(page)
                     if isinstance(error, TimeoutError):
                         raise OperationOutcomeUnknown(
                             expected_syscall_error(
@@ -1434,17 +1608,21 @@ class BrowserDriver(ResourceDriver):
                             )
                         ) from error
                     raise
-                await resource.navigation_policy.check(page)
+                resource.navigation_policy.check(page)
             resource.last_activity_at = time.time()
             return answer
+
+        async def serve() -> object:
+            with resource.navigation_policy.serving(page):
+                return await execute()
 
         async with resource.page_lock(lock_id):
             if member.permission is PermissionClass.GATED:
                 answer = await self._run_browser_write(
-                    ctx, resource, member.operation, args, execute
+                    ctx, resource, member.operation, args, serve
                 )
             else:
-                answer = await execute()
+                answer = await serve()
             if not isinstance(answer, dict):
                 return answer
             report = self._report(resource, page)
@@ -1470,6 +1648,20 @@ class BrowserDriver(ResourceDriver):
                         }
             return {**answer, **report}
 
+    def _wait_limit(
+        self, member: LocatorMember, arguments: object, ctx: StepKernelCtx
+    ) -> DurableTimeout:
+        """The one limit of a wait: Playwright's own, and the Operation's."""
+
+        if ctx.run_id is None:
+            return durable_timeout(
+                arguments.get("timeout") if isinstance(arguments, dict) else None,
+                call=member.operation,
+                setting=ctx.settings.operation_timeout,
+            )
+        replay = self._implementations.resolve(LOCATOR_REPLAY)
+        return replay.wait_metadata(member, arguments)[1]
+
     async def _start_browser_wait(
         self,
         member: LocatorMember,
@@ -1477,222 +1669,79 @@ class BrowserDriver(ResourceDriver):
         ctx: StepKernelCtx,
         *,
         resource: BrowserResource,
+        page: Page,
         root: object,
         arguments: object,
-    ) -> dict[str, object]:
+    ) -> HandleWork:
+        """Start one wait, so that nothing the page does next is missed."""
+
         replay = self._implementations.resolve(LOCATOR_REPLAY)
-        summary, timeout = replay.wait_metadata(member, arguments)
-        wait_kind_raw = summary["wait_kind"]
-        try:
-            wait_kind = BrowserWaitKind(str(wait_kind_raw))
-        except ValueError as error:
-            raise ValueError(
-                f"unsupported browser wait kind: {wait_kind_raw!r}"
-            ) from error
-        wait_id = uuid.uuid4().hex[:12]
-        operation_id = OperationId(f"handle:browser:{ctx.context_id}:{wait_id}")
-        browser_id = str(args.get("browser_id") or "")
-        page_id = str(args.get("page_id") or "")
-        identity = BrowserWaitIdentity(
-            wait_id=wait_id,
-            browser_id=browser_id,
-            page_id=page_id,
-            wait_kind=wait_kind,
-            event=str(summary.get("event") or ""),
-            state=str(summary.get("state") or ""),
-        )
+        limit = self._wait_limit(member, arguments, ctx)
+        native_limit = limit if ctx.run_id is None else None
+        if native_limit is not None and isinstance(arguments, dict):
+            arguments = {**arguments, "timeout": native_limit.playwright_ms}
+        summary, _timeout = replay.wait_metadata(member, arguments)
+        wait_id = handle_token(ctx.operation_id)
+        chain = args.get("chain")
         held_at_start = await replay.condition_held_at_start(
-            root,
-            member,
-            chain=args.get("chain"),
-            arguments=arguments,
-            deadline=ctx.deadline,
-        )
-        task = asyncio.create_task(
-            replay.wait_member(
-                root,
-                member,
-                chain=args.get("chain"),
-                arguments=arguments,
-                held_at_start=held_at_start,
-            ),
-            name=f"browser-wait-{wait_id}",
-        )
-        resource.register_wait(wait_id, task)
-        task.add_done_callback(lambda _future: resource.forget_wait(wait_id))
-        operations = require_run_owned_operations(ctx)
-        try:
-            await operations.submit_handle_operation(
-                HandleOperationSubmission(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=member.operation,
-                    timeout_seconds=timeout.operation_seconds,
-                )
-            )
-        except BaseException:
-            await resource.cancel_wait(wait_id)
-            raise
-        self._completions.register_context_work(
-            operation_id,
-            run_id=ctx.run_id,
-            context_id=ContextId(str(ctx.context_id)),
-            close=lambda: resource.cancel_wait(wait_id),
-        )
-        task.add_done_callback(
-            lambda future: self._schedule_browser_wait_completion(
-                future,
-                run_id=ctx.run_id,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                operation=member.operation,
-                context_id=ContextId(str(ctx.context_id)),
-                timeout_seconds=timeout.operation_seconds,
-            )
-        )
-        return {
-            "value": {
-                "operation_id": str(operation_id),
-                "wait_id": wait_id,
-                "browser_id": browser_id,
-                "page_id": page_id,
-                "wait_kind": summary["wait_kind"],
-                "event": summary.get("event", ""),
-                "wait_state": summary.get("state", ""),
-            }
-        }
-
-    def _schedule_browser_wait_completion(
-        self,
-        future: asyncio.Future[dict[str, object]],
-        *,
-        run_id: RunId,
-        operations,
-        operation_id: OperationId,
-        identity: BrowserWaitIdentity,
-        operation: str,
-        context_id: ContextId,
-        timeout_seconds: float | None,
-    ) -> None:
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete_browser_wait(
-                future,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                operation=operation,
-                timeout_seconds=timeout_seconds,
-            ),
-            run_id=run_id,
-            context_id=context_id,
-            settlement=CompletionSettlement(
-                operations=operations,
-                identity=identity,
-                operation=operation,
-            ),
+            root, member, chain=chain, arguments=arguments, deadline=ctx.deadline
         )
 
-    @staticmethod
-    async def _complete_browser_wait(
-        future: asyncio.Future[dict[str, object]],
-        *,
-        operations,
-        operation_id: OperationId,
-        identity: BrowserWaitIdentity,
-        operation: str,
-        timeout_seconds: float | None,
-    ) -> None:
-        try:
-            result = await await_operation_outcome(future)
-        except HandleOperationCancelled:
-            await operations.complete_handle_operation(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=operation,
-                    status=OperationOutcome.CANCELLED,
-                    error=SyscallError(
-                        category=SyscallErrorCategory.EXTERNAL,
-                        code=SyscallErrorCode("browser_wait_cancelled"),
-                        developer=DeveloperDiagnostic(
-                            summary=f"Browser wait {identity.wait_id!r} was cancelled"
-                        ),
-                        agent_sentence=stated_text_sentence(
-                            None,
-                            "The browser wait was cancelled",
-                            FailureClause.DID_NOT_COMPLETE,
-                            subject="This call",
-                        ),
-                        details={},
-                    ),
+        async def served() -> dict[str, object]:
+            with resource.navigation_policy.serving(page):
+                return await replay.wait_member(
+                    root,
+                    member,
+                    chain=chain,
+                    arguments=arguments,
+                    held_at_start=held_at_start,
+                    native_limit=native_limit,
                 )
-            )
-        except Exception as error:
-            timed_out = type(error).__name__ == "TimeoutError"
-            status = (
-                OperationOutcome.TIMED_OUT if timed_out else OperationOutcome.FAILED
-            )
-            code = "browser_wait_timed_out" if timed_out else "browser_wait_failed"
-            await operations.complete_handle_operation(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=operation,
-                    status=status,
-                    error=SyscallError(
-                        category=(
-                            SyscallErrorCategory.TIMEOUT
-                            if timed_out
-                            else SyscallErrorCategory.EXTERNAL
-                        ),
-                        code=SyscallErrorCode(code),
-                        developer=DeveloperDiagnostic(
-                            summary=(
-                                f"Browser wait {identity.wait_id!r} timed out"
-                                + (
-                                    ""
-                                    if timeout_seconds is None
-                                    else f" after {timeout_seconds:g} seconds"
-                                )
-                                + f": {type(error).__name__}: {error}"
-                                if timed_out
-                                else f"Browser wait {identity.wait_id!r} failed: "
-                                f"{type(error).__name__}: {error}"
-                            )
-                        ),
-                        agent_sentence=stated_text_sentence(
-                            None,
-                            "The browser wait timed out"
-                            + (
-                                ""
-                                if timeout_seconds is None
-                                else f" after {timeout_seconds:g} seconds"
-                            )
-                            + f": {type(error).__name__}: {error}"
-                            if timed_out
-                            else f"The browser wait failed: "
-                            f"{type(error).__name__}: {error}",
-                            FailureClause.DID_NOT_COMPLETE,
-                            subject="This call",
-                        ),
-                        details=(
-                            {"timeout_seconds": timeout_seconds} if timed_out else {}
-                        ),
-                    ),
+
+        wait = resource.start_wait(served())
+        stopped = partial(
+            _stopped_wait, wait_id=wait_id, seconds=limit.operation_seconds
+        )
+
+        async def run() -> JsonValue:
+            try:
+                await asyncio.wait((wait,))
+            finally:
+                if not wait.done():
+                    wait.cancel()
+            if wait.cancelled():
+                # The page's session closed under the wait.
+                raise HandleWorkFailed(
+                    stopped(OperationOutcome.CANCELLED),
+                    outcome=OperationOutcome.CANCELLED,
                 )
-            )
-        else:
-            await operations.complete_handle_operation(
-                HandleCompletionWithResult(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=operation,
-                    status=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=result),
+            error = wait.exception()
+            if error is None:
+                return validate_json_value(
+                    wait.result(), location="browser wait result"
                 )
+            outcome = (
+                OperationOutcome.TIMED_OUT
+                if type(error).__name__ == "TimeoutError"
+                else OperationOutcome.FAILED
             )
+            raise HandleWorkFailed(stopped(outcome, error=error), outcome=outcome)
+
+        return HandleWork(
+            handle={
+                "value": {
+                    "operation_id": str(ctx.operation_id),
+                    "wait_id": wait_id,
+                    "browser_id": str(args.get("browser_id") or ""),
+                    "page_id": str(args.get("page_id") or ""),
+                    "wait_kind": BrowserWaitKind(str(summary["wait_kind"])).value,
+                    "event": str(summary.get("event") or ""),
+                    "wait_state": str(summary.get("state") or ""),
+                }
+            },
+            run=run,
+            stopped=stopped,
+        )
 
     async def browser_create(
         self,
@@ -1700,7 +1749,7 @@ class BrowserDriver(ResourceDriver):
         ctx: StepKernelCtx,
     ) -> dict[str, object]:
         resource = await self.open(args, ctx)
-        if not isinstance(resource, BrowserSessionIdentity):
+        if not isinstance(resource, BrowserResource):
             raise TypeError(
                 "BrowserDriver.browser_create: expected browser session resource "
                 f"resource_type={getattr(resource, 'resource_type', None)!r}"
@@ -1737,9 +1786,7 @@ class BrowserDriver(ResourceDriver):
                     f"owner_context_id={existing.context_id!r}, "
                     f"current_run_id={current_run_id!r}"
                 )
-            existing.refresh_authority(
-                _require_network_egress(ctx), execution_id=current_run_id
-            )
+            existing.refresh_authority(_require_network_egress(ctx), run_id=ctx.run_id)
             logger.debug(
                 f"[browser] reconnected run_id={current_run_id!r} browser_id={browser_id!r}"
             )
@@ -1764,7 +1811,7 @@ class BrowserDriver(ResourceDriver):
             processes,
             new_id,
             str(ctx.context_id or ""),
-            current_run_id,
+            ctx.run_id,
         )
         await resource.navigation_policy.install(context)
         await context.route(
@@ -1780,11 +1827,11 @@ class BrowserDriver(ResourceDriver):
         ctx: StepKernelCtx,
         *,
         browser_id: str,
-    ) -> BrowserSessionIdentity:
+    ) -> BrowserResource:
         if not browser_id:
             raise ValueError("browser operation: browser_id is required")
         resource = await self.open({"connect_id": browser_id}, ctx)
-        if not isinstance(resource, BrowserSessionIdentity):
+        if not isinstance(resource, BrowserResource):
             raise TypeError(
                 "BrowserDriver._resolve_identity_resource: expected browser session "
                 f"resource, got resource_type={getattr(resource, 'resource_type', None)!r}"
@@ -1804,11 +1851,8 @@ class BrowserDriver(ResourceDriver):
         ctx: StepKernelCtx,
         args: dict[str, object],
     ) -> tuple[BrowserResource, Page, str]:
-        resource = _require_playwright_resource(
-            await self._resolve_identity_resource(
-                ctx, browser_id=str(args.get("browser_id") or "")
-            ),
-            context="BrowserDriver._resolve_page",
+        resource = await self._resolve_identity_resource(
+            ctx, browser_id=str(args.get("browser_id") or "")
         )
         page_id = str(args.get("page_id") or "")
         if not page_id:
@@ -1820,11 +1864,8 @@ class BrowserDriver(ResourceDriver):
         args: dict[str, object],
         ctx: StepKernelCtx,
     ) -> dict[str, object]:
-        resource = _require_playwright_resource(
-            await self._resolve_identity_resource(
-                ctx, browser_id=str(args.get("browser_id") or "")
-            ),
-            context="BrowserDriver.browser_new_page",
+        resource = await self._resolve_identity_resource(
+            ctx, browser_id=str(args.get("browser_id") or "")
         )
         async with resource._op_lock:
             page = await asyncio.wait_for(resource._context.new_page(), timeout=20)
@@ -1840,6 +1881,7 @@ class BrowserDriver(ResourceDriver):
             if not page.is_closed():
                 continue
             resource._pages.pop(page_id)
+            resource._held.pop(page_id, None)
         return list(resource._pages)
 
     def _report(self, resource: BrowserResource, page: Page) -> dict[str, object]:
@@ -1863,16 +1905,12 @@ class BrowserDriver(ResourceDriver):
         browser_id = str(args.get("browser_id") or "")
         if not browser_id:
             raise ValueError("browser.close: browser_id is required")
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("browser.close: run_id is required")
         if not self._is_authorized_browser_identity_access(
             str(ctx.context_id), browser_id
         ):
             raise RuntimeError(
                 "[BrowserDriver] live session access denied: "
-                f"browser_id={browser_id!r}, "
-                f"current_run_id={current_run_id!r}"
+                f"browser_id={browser_id!r}, context_id={ctx.context_id!r}"
             )
         resource = self._sessions.get(browser_id)
         self._end_session(browser_id, SessionState.CLOSED)
@@ -1953,7 +1991,7 @@ class BrowserDriver(ResourceDriver):
         processes: LaunchedProcesses,
         browser_id: str,
         context_id: str,
-        authorization_execution_id: str,
+        authorization_run_id: RunId | None,
     ) -> BrowserResource:
         browser.on("disconnected", lambda *_args: self._on_disconnected(browser_id))
         return BrowserResource(
@@ -1964,18 +2002,22 @@ class BrowserDriver(ResourceDriver):
             processes,
             browser_id,
             context_id,
-            authorization_execution_id,
+            authorization_run_id,
             on_close=self._remove_session,
         )
 
     async def _remove_session(self, browser_id: str) -> None:
         self._end_session(browser_id, SessionState.CLOSED)
 
-    async def close(self, session: BrowserSessionIdentity, ctx: StepKernelCtx) -> None:
+    async def close(self, session: BrowserResource, ctx: StepKernelCtx) -> None:
         del ctx
-        resource = _require_playwright_resource(session, context="BrowserDriver.close")
-        self._end_session(resource.browser_id, SessionState.CLOSED)
-        await resource.close()
+        if not isinstance(session, BrowserResource):
+            raise TypeError(
+                "BrowserDriver.close: expected BrowserResource, got "
+                f"resource_type={getattr(session, 'resource_type', None)!r}"
+            )
+        self._end_session(session.browser_id, SessionState.CLOSED)
+        await session.close()
         return None
 
     async def _run_browser_write(
@@ -2008,3 +2050,39 @@ class BrowserDriver(ResourceDriver):
             if refusal is not None:
                 raise refusal from error
             raise
+
+
+def _stopped_wait(
+    outcome: OperationOutcome,
+    *,
+    wait_id: str,
+    seconds: float | None,
+    error: BaseException | None = None,
+) -> SyscallError:
+    """What a wait that ended without its condition tells the Agent."""
+
+    timed_out = outcome is OperationOutcome.TIMED_OUT
+    if outcome is OperationOutcome.CANCELLED:
+        code, ended = "browser_wait_cancelled", "was cancelled"
+    elif timed_out:
+        code, ended = "browser_wait_timed_out", "timed out"
+        if seconds is not None:
+            ended = f"{ended} after {seconds:g} seconds"
+    else:
+        code, ended = "browser_wait_failed", "failed"
+    if error is not None:
+        ended = f"{ended}: {exception_text(error, named=True)}"
+    return SyscallError(
+        category=SyscallErrorCategory.TIMEOUT
+        if timed_out
+        else SyscallErrorCategory.EXTERNAL,
+        code=SyscallErrorCode(code),
+        developer=DeveloperDiagnostic(summary=f"Browser wait {wait_id!r} {ended}"),
+        agent_sentence=stated_text_sentence(
+            None,
+            f"The browser wait {ended}",
+            FailureClause.DID_NOT_COMPLETE,
+            subject="This call",
+        ),
+        details={"timeout_seconds": seconds} if timed_out else {},
+    )

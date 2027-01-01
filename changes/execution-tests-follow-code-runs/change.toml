@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "execution-tests-follow-code-runs"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of the consolidation plan: the tests of answers, permissions, change lines, calls and rendering leave the deleted Commands of Runs and Steps."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "744f6835fa2540fcda340e87c6227f8ba46e24af" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "What the kernel tests proved with a Run or a Step is proven without one."
+acceptance = ["Each behaviour that still exists has a test on the Commands the Host sends, or a named test that already proves it.", "No test imports a deleted Command.", "The product does not change."]
+
+[change.contract.autonomy]
+allowed = ["Port, replace and delete the kernel tests of the deleted Commands"]
+requires_confirmation = ["The product changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Port each case to the row Commands and the lived Context fixture, or delete it where a named test proves it."

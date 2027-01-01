@@ -1,14 +1,19 @@
 """Canonical admission and native shell identity for a command App port."""
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.syscall import AppPortOperationOrigin, SyscallRequest
+from perdura.abi.execution.syscall import (
+    AppPortOperationOrigin,
+    SyscallName,
+    SyscallRequest,
+)
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.handle_ready import ShellInvocationIdentity
-from perdura.kernel.context.events.spawn import SHELL_INVOCATION
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.identities import OperationId
 from pydantic import ValidationError
+
+SHELL_INVOCATION = SyscallName("shell.invocation")
 
 
 def binding_for_app_origin(

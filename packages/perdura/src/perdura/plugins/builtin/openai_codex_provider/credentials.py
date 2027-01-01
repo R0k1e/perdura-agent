@@ -105,7 +105,7 @@ def read_codex_cli_login_state() -> tuple[str | None, str | None]:
     auth_file = default_codex_auth_file()
     try:
         raw_text = auth_file.read_text(encoding="utf-8")
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return (None, None)
     try:
         payload = json.loads(raw_text)

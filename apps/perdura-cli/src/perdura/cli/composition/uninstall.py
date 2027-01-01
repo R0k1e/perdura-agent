@@ -32,13 +32,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import typer
+from perdura.cli.context import cli_dependencies
 from perdura.infra.config.paths import instance_secrets_dir
 from perdura.infra.persistence.security.secrets.factory import KEYRING_INDEX_FILENAME
 from perdura.infra.persistence.security.secrets.keyring_backend import (
     KEYRING_SERVICE,
     KeyringSecretBackend,
 )
-from perdura.infra.plugin.user_declaration_cache import user_declaration_cache_root
 from perdura.infra.runtime.execution.task_environment_cache import remove_tree
 from perdura.infra.runtime.host_restart import host_restart_path
 from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path
@@ -53,6 +53,8 @@ LAUNCHER = Path(".local/bin/perdura")
 # The installer's key=value install record and its scoped uv and npm caches.
 INSTALL_RECORD = Path(".perdura.install")
 SCOPED_CACHE = Path(".cache/perdura-install")
+# Written by releases up to 0.1.4; no later Host reads or writes it.
+RELEASED_DECLARATION_CACHE = Path(".local/share/perdura/plugin-declarations")
 # What mise writes beside the versions it installs (installs/<tool>/ and installs/).
 MISE_BACKEND_RECORD = ".mise.backend.toml"
 MISE_INSTALLS_INDEX = ".mise-installs.toml"
@@ -73,6 +75,18 @@ class UninstallPlan:
     removals: tuple[Footprint, ...]
     kept: tuple[tuple[str, Path, str], ...]
     manual: tuple[tuple[str, str], ...]
+
+
+KEEP_DATA_OPTION = typer.Option(
+    False,
+    "--keep-data",
+    help="Keep the Instance directory, its lock and its keyring secrets.",
+)
+YES_OPTION = typer.Option(
+    False,
+    "--yes",
+    help="Remove the listed footprints without an interactive confirmation.",
+)
 
 
 def _remove_path(path: Path) -> None:
@@ -451,8 +465,8 @@ def plan_uninstall(
                 lambda: _remove_path(scoped_cache),
             )
         )
-    declaration_cache = user_declaration_cache_root(home)
-    if declaration_cache is not None and declaration_cache.exists():
+    declaration_cache = home / RELEASED_DECLARATION_CACHE
+    if declaration_cache.exists():
         removals.append(
             Footprint(
                 "Perdura Plugin declaration cache",
@@ -525,7 +539,13 @@ def _confirmed() -> bool:
         return False
 
 
-def uninstall_selected(*, instance_root: Path, keep_data: bool, yes: bool) -> int:
+def uninstall_command(
+    context: typer.Context,
+    keep_data: bool = KEEP_DATA_OPTION,
+    yes: bool = YES_OPTION,
+) -> int:
+    """List Perdura's footprints, confirm, then remove them."""
+    instance_root = cli_dependencies(context).store_root
     holder = InstanceLock.read_live_holder(instance_lock_path(instance_root))
     if holder is not None:
         print(
@@ -559,4 +579,4 @@ def uninstall_selected(*, instance_root: Path, keep_data: bool, yes: bool) -> in
     return 0
 
 
-__all__ = ["plan_uninstall", "uninstall_selected"]
+__all__ = ["plan_uninstall", "uninstall_command"]

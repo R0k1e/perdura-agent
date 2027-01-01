@@ -293,6 +293,25 @@ async def test_responses_merges_model_and_call_stop(
     assert captured["stop"] == ["<END>", "STOP"]
 
 
+@pytest.mark.asyncio
+async def test_an_empty_stop_string_leaves_the_other_stops_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _make_service(model_args={"stop": ""})
+    captured: dict[str, object] = {}
+    _patch_stream(
+        monkeypatch, [_delta("body STOP rest"), _completed(_usage())], captured
+    )
+
+    result = await _complete(
+        service, [{"role": "user", "content": "q"}], stop=["", "STOP"]
+    )
+
+    assert captured["stop"] == ["STOP"]
+    completion = result.unwrap()
+    assert (completion.content, completion.finish_reason) == ("body ", "stop")
+
+
 # ── INV-OR-8: non-streaming fallback ────────────────────────────────────────
 
 

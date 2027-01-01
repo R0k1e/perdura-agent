@@ -26,8 +26,8 @@ function stats(): RuntimeStatsViewOutput {
       kind: "seatbelt",
       file_enforcement: "strict",
     },
-    steps: { active_today: 0, total: 0 },
-    runs: { running: 0, suspended: 0, total: 0 },
+    code_runs: { running: 0, settled_today: 0, total: 0 },
+    inferences: { running: 0, suspended: 0, total: 0 },
     startup: { duration_ns: 0, phases: [] },
     storage: {
       state_bytes: { bytes: 0, sampled_at: "2026-08-10T09:00:00Z", unavailable_reason: null },

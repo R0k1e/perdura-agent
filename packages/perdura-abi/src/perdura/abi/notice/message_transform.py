@@ -13,12 +13,10 @@ from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
     MessageSource,
-    RuntimeMessageSource,
     require_closed_frozen_model,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.notice.message_visibility import MessageVisibility
-from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.temporal import (
     AgentVisibleTimestamp,
     validate_agent_visible_timestamp,
@@ -115,7 +113,7 @@ class WorkItemGoalBinding(BaseModel):
 
 
 class DeliveredHandleResult(BaseModel):
-    """The value an asynchronous Handle's ``get()`` returns, delivered unread.
+    """The value an asynchronous Handle awaits to, delivered unread.
 
     A wrapper rather than a bare value so that a result which is JSON ``null``
     stays distinct from no delivered result at all.
@@ -199,9 +197,6 @@ class HandleNameBinding(BaseModel):
     public_path: str
     identity: tuple[tuple[str, str], ...]
 
-    def identity_value(self, key: str) -> str | None:
-        return next((value for name, value in self.identity if name == key), None)
-
 
 class AgentViewContext(BaseModel):
     """Bounded immutable values available to pure projection code."""
@@ -233,9 +228,8 @@ class AgentViewContext(BaseModel):
     # the goal that replaces it in a visible Work lifecycle projection.
     work_item_goals: tuple[WorkItemGoalBinding, ...] = ()
     # Every handle.ready in this batch's inbox messages, paired with the result
-    # it delivers and the call that created its Handle -- what
-    # `HandleReadyPresentation` and `handle_ready_guide` read, supplied the same
-    # way `work_item_goals` is.
+    # it delivers and the call that created its Handle, supplied the same way
+    # `work_item_goals` is.
     handle_results: tuple[HandleResultBinding, ...] = ()
     delivery_model_disclosures: tuple[DeliveryModelDisclosureBinding, ...] = ()
     im_activation_user_actions: tuple[IMActivationUserActionBinding, ...] = ()
@@ -318,59 +312,6 @@ def mailbox_item_kind(name: str) -> MailboxItemKind:
     if name == MESSAGE_POSTED:
         return MailboxItemKind.MESSAGE
     return MailboxItemKind.RECORD
-
-
-def resolve_message_source_authority(
-    source: MessageSource,
-    endpoint_authorities: tuple[EndpointAuthorityBinding, ...],
-) -> MessageAuthority:
-    """The one resolver total over canonical state (MESSAGE-AUTHORITY-002).
-
-    A pure ABI-level function over ``MessageSource``/``EndpointAuthorityBinding``
-    alone, so a Plugin-owned guide contributor may resolve authority without
-    importing kernel.
-
-    A `RuntimeMessageSource` resolves to the content authority its producer
-    declared, `RUNTIME` or `EXTERNAL`. An `EndpointMessageSource` is looked
-    up in the supplied bindings, each already resolved by
-    `resolve_endpoint_authority` for a currently registered endpoint; an
-    endpoint with no registered descriptor -- absent from the bindings --
-    raises a boundary `ValueError` naming it. There is no default member, no
-    fallback, and no unresolved state.
-    """
-
-    if isinstance(source, RuntimeMessageSource):
-        return source.content_authority
-    for binding in endpoint_authorities:
-        if binding.endpoint_id == source.endpoint_id:
-            return binding.authority
-    raise ValueError(
-        "resolve_message_source_authority: no registered endpoint descriptor; "
-        f"endpoint_id={source.endpoint_id!r}"
-    )
-
-
-def viewer_open_work_items(
-    context: AgentViewContext,
-) -> tuple[WorkItemGoalBinding, ...]:
-    """The viewing Task's own open WorkItems, as the context binds them.
-
-    A pure ABI-level helper over ``AgentViewContext``/``WorkItemGoalBinding``
-    alone, so both a kernel guide contributor and a Plugin-owned guide
-    contributor (which may not import kernel, per the architecture DAG) can
-    share one authority instead of each re-deriving it.
-    """
-
-    viewer = context.viewer_endpoint_id
-    if viewer is None:
-        return ()
-    return tuple(
-        binding
-        for binding in context.work_item_goals
-        if binding.is_open
-        and binding.context_id
-        and context_endpoint_id(binding.context_id) == viewer
-    )
 
 
 class AgentVisibleMessageMeta(BaseModel):
@@ -573,17 +514,6 @@ def agent_visible_gist(data: JsonObject) -> JsonValue:
 
 
 @runtime_checkable
-class ContextGoalReference(Protocol):
-    """The current Context signature anchored to its committed opening Message."""
-
-    @property
-    def context_id(self) -> ContextId: ...
-
-    @property
-    def opened_message_id(self) -> MessageId: ...
-
-
-@runtime_checkable
 class AgentVisibleMessageCarrier(Protocol):
     """A sandbox-visible mailbox item exposing its identity through JSON meta.
 
@@ -681,14 +611,7 @@ class MessageGuideContributor(Protocol):
 
 
 class MessageGuideContribution(BaseModel):
-    """One named guide contribution targeting an exact canonical Message.
-
-    ``injection_rule`` is the author's static statement of the trigger — this
-    contributor runs when a Message of ``target`` is projected to the Agent —
-    and of what the contribution adds. The prose the contributor produces is
-    computed per Message against live state and cannot be stated in advance;
-    the rule can, and a bare ``contributor_id`` says nothing a reader can act on.
-    """
+    """One named guide contribution targeting an exact canonical Message."""
 
     model_config = ConfigDict(
         frozen=True,
@@ -753,6 +676,4 @@ __all__ = [
     "agent_visible_gist",
     "is_tool_result_envelope",
     "mailbox_item_kind",
-    "resolve_message_source_authority",
-    "viewer_open_work_items",
 ]

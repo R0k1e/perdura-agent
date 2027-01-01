@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-native-im-activation"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement native IM activation within the authorized v7 Runtime convergence plan. A native IM setup must be usable in code through the same exact account, conversation and canonical greeting."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "01d47d0be54677cc056553bbb4ccfafb90fcbf21" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A native IM activation uses the Context and originating CodeRun rather than a Step Run, and settles from its exact canonical greeting."
+acceptance = ["A native activation reads its actual terminal Handle result after the provider accepts the greeting or the verified setup person sends the first message. The same greeting and activation cannot settle twice."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An activation waiting for a required first incoming message exposes the current required action to the Agent."
+acceptance = ["An unsupported bot-first greeting yields the typed action for its verified setup person while the activation stays pending, and the exact person's first message completes it once."]
+
+[change.contract.autonomy]
+allowed = ["Carry native activation ownership through the existing delivery and attachment authorities and integrate its pending action with the native delivery notice member."]
+requires_confirmation = ["Changing the v7 inbox wake, account authorization or conversation binding rules."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove and fix native activation greeting identity, conditional completion and conversation membership."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Extend the integrated native delivery projection for the exact pending activation action; preserve nonterminal and terminal evidence."

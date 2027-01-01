@@ -1,15 +1,17 @@
 """Native Context residency opens durable owners without coupling sibling faults."""
 
+import threading
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
-from threading import Event
 
 import anyio
 import pytest
-from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
+from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.context_owner import bare_context_artifacts
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.notice.message import (
-    Message,
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
@@ -21,52 +23,31 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.dashboard_projection_families import families_for_message_names
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.runtime import context_supervisor
-from perdura.infra.runtime.context_supervisor import (
-    ContextActorArtifacts,
-    ContextSupervisor,
-)
+from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.ref import ActorClosedError
+from perdura.kernel.communication.channel_rows import is_member
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.definitions import (
-    OPEN_CONTEXT,
-    context_command_definitions,
-    context_message_definitions,
-)
+from perdura.kernel.context.commands import OPEN_CONTEXT
 from perdura.kernel.context.messages import CONTEXT_OPENED
 from perdura.kernel.context.models import (
     ContextDeclarations,
     ContextPluginConfiguration,
 )
-from perdura.kernel.context.plugin_commands import (
-    ConfigureContextPlugin,
-)
+from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
+from perdura.kernel.context.rows import WORK_ITEM
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
-    acknowledge_context_ready,
-    admit_context_intent,
 )
-from perdura.kernel.messaging.command import (
-    Command,
-    CommandDefinitionRegistry,
-)
-from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_publication import (
-    CurrentMessageDefinitionArtifacts,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
-from perdura.kernel.messaging.presentation_registry import (
-    MessageGuideContributionRegistry,
-)
+from perdura.kernel.messaging.message_log import MessageLogError
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
@@ -81,48 +62,11 @@ from perdura.primitive.identities import (
     PluginName,
     RuntimeComponentId,
 )
-from pydantic import BaseModel
-
-
-class Publications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        raise ValueError("No package publications in this traversal")
-
-    async def load_current(self, state: BaseModel) -> CurrentMessageDefinitionArtifacts:
-        return CurrentMessageDefinitionArtifacts(definitions=(), presentations=())
-
-
-class Artifacts:
-    async def build(self) -> ContextActorArtifacts:
-        registry = MessageDefinitionRegistry()
-        for definition in context_message_definitions():
-            registry.register(definition)
-        registry.close()
-        definitions, installer = compose_effective_message_definition_registry(registry)
-        commands = CommandDefinitionRegistry()
-        for definition in context_command_definitions(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5),
-            message_definitions=definitions,
-            skill_is_effective=no_effective_skills,
-            delivery_policies=fixture_delivery_policy,
-        ):
-            commands.register(definition)
-        commands.close()
-        return ContextActorArtifacts(
-            guides=MessageGuideContributionRegistry(),
-            commands=commands,
-            message_definitions=definitions,
-            publication_loader=Publications(),
-            publication_installer=installer,
-        )
 
 
 @pytest.mark.anyio
 async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ):
     owner = ContextId("opaque/../personal")
     directory = admit_context_intent(
@@ -136,7 +80,7 @@ async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Personal",
-            goal="Work",
+            instructions="Work",
         ),
         MessageId("provisioned"),
     )
@@ -147,7 +91,7 @@ async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
             activity=LogAdvanceHub(location="Context integration activity"),
             instance_root=tmp_path,
             directory=lambda: directory,
-            artifacts=Artifacts(),
+            artifacts=bare_context_artifacts(tmp_path),
             clock=lambda: OccurredAt(1),
             mailbox_capacity=4,
             command_timeout_seconds=5,
@@ -159,9 +103,9 @@ async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
         directory = acknowledge_context_ready(
             directory, owner, MessageId("provisioned"), opened
         )
-        state = await first.snapshot(owner)
+        state = await first.now(owner)
         assert state.record.opened_message_id == opened
-        assert state.work.items == ()
+        assert await first.read(owner, lambda rows: rows.all(WORK_ITEM)) == ()
         opening = await first.read_command_receipt(
             owner, derive_downstream_command_id(MessageId("provisioned"), OPEN_CONTEXT)
         )
@@ -176,16 +120,18 @@ async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
             for _, _, message in opening_facts
             if message.meta.name == CONTEXT_OPENED
         ) == (opened,)
-        assert state.log_position == opening.receipt.last_position
-        assert state.communication.is_member(
-            operator_channel_id(owner), context_endpoint_id(owner)
-        )
-        assert state.communication.is_member(
-            operator_channel_id(owner), dashboard_endpoint_id(owner)
-        )
+        assert state.position == opening.receipt.last_position
+        for endpoint in (context_endpoint_id(owner), dashboard_endpoint_id(owner)):
+            assert await first.read(
+                owner,
+                partial(
+                    is_member,
+                    channel_id=operator_channel_id(owner),
+                    endpoint_id=endpoint,
+                ),
+            )
         assert await first.ensure_context(directory.entries[0]) == opened
-        assert await first.snapshot(owner) == state
-        assert first.resident_state(owner) == state
+        assert await first.now(owner) == state
         subscription = first.subscribe(owner)
         configuration = ContextPluginConfiguration(
             name=PluginName("mail"),
@@ -216,40 +162,15 @@ async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
             == receipt
         )
         assert await subscription.receive() == receipt.last_position
-        committed = await first.snapshot(owner)
-        assert committed.log_position == receipt.last_position
+        committed = await first.now(owner)
+        assert committed.position == receipt.last_position
         assert await first.read_after(
             owner, opening.receipt.last_position, limit=100
         ) == (await first.get_message(owner, configuration.configuration_message_id),)
         await subscription.aclose()
-    entered = anyio.Event()
-    release = Event()
-    assemble = context_supervisor.assemble_current_context_state
-
-    def held_assembly(materialization):
-        anyio.from_thread.run_sync(entered.set)
-        if not release.wait(timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            raise TimeoutError("Current state assembly was not released")
-        return assemble(materialization)
-
-    monkeypatch.setattr(
-        context_supervisor, "assemble_current_context_state", held_assembly
-    )
     async with supervisor().running() as restarted:
-
-        async def open_owner() -> None:
-            assert await restarted.ensure_context(directory.entries[0]) == opened
-
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(open_owner)
-            try:
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    await entered.wait()
-                with pytest.raises(ContextRuntimeUnavailableError):
-                    restarted.resident_state(owner)
-            finally:
-                release.set()
-        recovered = await restarted.snapshot(owner)
+        assert await restarted.ensure_context(directory.entries[0]) == opened
+        recovered = await restarted.now(owner)
         assert recovered == committed
         assert recovered.record.declarations.plugin_configurations == (configuration,)
         message = await restarted.message(owner, opened)
@@ -271,7 +192,7 @@ async def test_missing_ready_store_is_unavailable_without_fabricating_a_new_stor
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Missing",
-            goal="",
+            instructions="",
         ),
         provisioning_message_id=MessageId("provisioned"),
     )
@@ -286,15 +207,16 @@ async def test_missing_ready_store_is_unavailable_without_fabricating_a_new_stor
         activity=LogAdvanceHub(location="Context integration activity"),
         instance_root=tmp_path,
         directory=lambda: directory,
-        artifacts=Artifacts(),
+        artifacts=bare_context_artifacts(tmp_path),
         clock=lambda: OccurredAt(1),
         mailbox_capacity=4,
         command_timeout_seconds=5,
         shutdown_timeout_seconds=5,
     )
     async with supervisor.running():
-        with pytest.raises(ContextRuntimeUnavailableError):
-            await supervisor.snapshot(owner)
+        with pytest.raises(ContextRuntimeUnavailableError) as raised:
+            await supervisor.now(owner)
+        assert isinstance(raised.value.__cause__, MessageLogError)
     assert tuple(tmp_path.iterdir()) == ()
 
 
@@ -314,7 +236,7 @@ async def test_uncommitted_intent_and_expired_supervisor_cannot_open_or_read(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Uncommitted",
-            goal="",
+            instructions="",
         ),
         provisioning_message_id=MessageId("invented"),
     )
@@ -323,7 +245,7 @@ async def test_uncommitted_intent_and_expired_supervisor_cannot_open_or_read(
         activity=LogAdvanceHub(location="Context integration activity"),
         instance_root=tmp_path,
         directory=lambda: directory,
-        artifacts=Artifacts(),
+        artifacts=bare_context_artifacts(tmp_path),
         clock=lambda: OccurredAt(1),
         mailbox_capacity=4,
         command_timeout_seconds=5,
@@ -353,7 +275,7 @@ async def test_a_committed_command_tells_a_change_reader_which_messages_it_appen
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Personal",
-            goal="Work",
+            instructions="Work",
         ),
         MessageId("provisioned"),
     )
@@ -362,7 +284,7 @@ async def test_a_committed_command_tells_a_change_reader_which_messages_it_appen
         activity=LogAdvanceHub(location="Context integration activity"),
         instance_root=tmp_path,
         directory=lambda: directory,
-        artifacts=Artifacts(),
+        artifacts=bare_context_artifacts(tmp_path),
         clock=lambda: OccurredAt(1),
         mailbox_capacity=4,
         command_timeout_seconds=5,
@@ -408,3 +330,117 @@ async def test_a_committed_command_tells_a_change_reader_which_messages_it_appen
                 names = observed.message_names.get(owner, frozenset())
         assert families_for_message_names(names) != families_for_message_names([])
         await changes.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_owner_that_opens_while_the_lifetime_ends_ends_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost Instance root stops the owners while requests are still served."""
+
+    owner = ContextId("personal")
+    directory = admit_context_intent(
+        ContextDirectory(),
+        ContextProvisioningIntent(
+            initial_responsible=responsible_descriptor(owner),
+            initial_declarations=ContextDeclarations(),
+            parent_endpoint=None,
+            context_id=owner,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            operation_id=OperationId("create"),
+            title="Personal",
+            instructions="Work",
+        ),
+        MessageId("provisioned"),
+    )
+    supervisor = ContextSupervisor(
+        diagnostics=BindableRuntimeDiagnosticSink(),
+        activity=LogAdvanceHub(location="Context integration activity"),
+        instance_root=tmp_path,
+        directory=lambda: directory,
+        artifacts=bare_context_artifacts(tmp_path),
+        clock=lambda: OccurredAt(1),
+        mailbox_capacity=4,
+        command_timeout_seconds=5,
+        shutdown_timeout_seconds=5,
+    )
+    opens, stopped = anyio.Event(), anyio.Event()
+    validate = SQLiteMessageLog.validate_typed_history
+
+    async def held(log: SQLiteMessageLog) -> None:
+        opens.set()
+        await stopped.wait()
+        await validate(log)
+
+    monkeypatch.setattr(SQLiteMessageLog, "validate_typed_history", held)
+
+    async def request() -> None:
+        with pytest.raises(ActorClosedError):
+            await supervisor.ensure_context(directory.entries[0])
+
+    async def serve() -> None:
+        async with supervisor.running():
+            requests.start_soon(request)
+            await opens.wait()
+
+    async with anyio.create_task_group() as requests:
+        requests.start_soon(serve)
+        await opens.wait()
+        await anyio.wait_all_tasks_blocked()
+        stopped.set()
+
+
+@pytest.mark.anyio
+async def test_a_new_context_opens_though_its_owner_is_released_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between the store of a new Context and its opening nobody asks its owner."""
+
+    owner = ContextId("personal")
+    directory = admit_context_intent(
+        ContextDirectory(),
+        ContextProvisioningIntent(
+            initial_responsible=responsible_descriptor(owner),
+            initial_declarations=ContextDeclarations(),
+            parent_endpoint=None,
+            context_id=owner,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            operation_id=OperationId("create"),
+            title="Personal",
+            instructions="Work",
+        ),
+        MessageId("provisioned"),
+    )
+    asked_on: list[threading.Thread] = []
+
+    def no_request(_context_id: ContextId) -> None:
+        asked_on.append(threading.current_thread())
+
+    supervisor = ContextSupervisor(
+        diagnostics=BindableRuntimeDiagnosticSink(),
+        activity=LogAdvanceHub(location="Context integration activity"),
+        instance_root=tmp_path,
+        directory=lambda: directory,
+        artifacts=replace(bare_context_artifacts(tmp_path), open_request=no_request),
+        clock=lambda: OccurredAt(1),
+        mailbox_capacity=4,
+        command_timeout_seconds=5,
+        shutdown_timeout_seconds=5,
+    )
+
+    def read_and_released(path, context_id, question, **options):
+        answer = read_context_rows(path, context_id, question, **options)
+        assert anyio.from_thread.run(supervisor.release, context_id)
+        return answer
+
+    monkeypatch.setattr(context_supervisor, "read_context_rows", read_and_released)
+    async with supervisor.running():
+        opened = await supervisor.ensure_context(directory.entries[0])
+        directory = acknowledge_context_ready(
+            directory, owner, MessageId("provisioned"), opened
+        )
+        assert (await supervisor.now(owner)).record.opened_message_id == opened
+    # The event loop writes what this reads, so no other thread may ask it.
+    assert set(asked_on) == {threading.current_thread()}

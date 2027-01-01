@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "awaited-handle-always-answers"
+
+[change.source]
+kind = "human_direction"
+summary = "A batch gate stalled in a test whose state wait took a lock of a Host that runs on another event loop. The Host released the lock without waking the test's loop, and the wait had no limit yet."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized one member that runs the whole state wait of the test helpers on the loop of the Host it observes, limits it from its first read, and repairs other test helpers that can lose a wake-up the same way."
+
+[change.contract]
+version = 1
+approved_base = "fc89f395e022f0561d26c0d970f181e7e69e3229" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test that waits for a Context's state always receives an answer or a failure within the shared observation limit, on whichever loop the Host runs."
+acceptance = ["A test proves that the wait runs on the loop of a worker lane's Host.", "A Context that never opens fails the wait at its limit.", "The unit tests of the helper pass."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "No shared test helper awaits an object of a Host from another loop."
+acceptance = ["An instrumented run of the tests that use such a Host names every remaining crossing."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the helpers find the loop of a Host", "Repair direct crossings in the tests that the instrumented run names"]
+requires_confirmation = ["Any change of product code", "Any longer wait limit"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Run the wait on the Host's loop, start its limit before the first read, and test both."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Record every Host object awaited from another loop in the affected tests and repair what the record names."

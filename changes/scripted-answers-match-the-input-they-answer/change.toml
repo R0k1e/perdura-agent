@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "scripted-answers-match-the-input-they-answer"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: a scripted answer in the vendor onboarding test went to the wrong inference in a parallel gate run."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized finding and fixing the causes of tests that failed only in parallel gate runs, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "daf98d3efe75fd29ee3cc83abf9fb033036b7135" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A scripted answer keyed on a person's Message goes to the inference that works on that Message, also when an earlier prompt already shows it."
+acceptance = ["The vendor onboarding test passes when its kickoff is posted while the preceding inference is prepared, and fails there without the change.", "No timeout is lengthened, no retry is added and no assertion is weakened."]
+
+[change.contract.autonomy]
+allowed = ["Extend shared test helpers"]
+requires_confirmation = ["A storage format change", "A change of Agent-visible behaviour beyond the stated outcome"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Match scripted answers on the Messages the input names, and force the early kickoff in the vendor test."

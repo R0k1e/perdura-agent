@@ -1,0 +1,60 @@
+[change]
+schema_version = 2
+id = "v7-execution-core"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member covers phase P1, the execution core."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "b916ad63eb906c983d2da1b8bbbbabc825800a39" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "CodeRuns of one Agent run concurrently as asyncio tasks on one resident event loop sharing one global namespace; each CodeRun settles once with value, output tail, traceback and its Operations."
+acceptance = ["A two-hour CodeRun does not block replies or new CodeRuns of the same Agent.", "Cancelling one CodeRun raises CancelledError in it only; others continue.", "Top-level name collisions with running CodeRuns are reported at submission."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every wake goes through one Inbox and one wake table with an atomic single-consumer claim; the Step fallback (_inference_origin returning None) is removed from the hot path."
+acceptance = ["Handle results, child results and cross-Agent messages wake through the Inbox without Step Runs.", "A result consumed by an awaiting coroutine does not wake the model.", "The consecutive no-progress limit counts CodeRuns per source."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The code tool waits for the CodeRun like a Bash tool: a default 30 s window, wait= and background= parameters, moving to the background on timeout without interruption; there is no absolute CodeRun deadline."
+acceptance = ["Inline results are returned within the same Inference and do not wake again.", "Operation timeouts raise TimeoutError in code; long-running reminders double from 10 minutes.", "deadline_at, fail_after, kill_at, SIGALRM deadlines and the uniform 300 s syscall cap are removed."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Resident processes are reclaimed after 15 idle minutes, commit the namespace at each settlement and before reclaim, and on a kill record where each CodeRun stopped."
+acceptance = ["After a Host restart running CodeRuns settle interrupted with committed Operations and their last line; the namespace restores from the last commit."]
+
+[change.contract.autonomy]
+allowed = ["Restructure execution, scheduling and sandbox modules", "Delete Step execution paths the plan lists for P1", "Rewrite or delete tests of removed mechanisms"]
+requires_confirmation = ["Changing stored data formats beyond the plan's migration rules"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-004"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

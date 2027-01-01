@@ -1,46 +1,12 @@
 """Pre-effect proofs against provider-held sessions and canonical Operations."""
 
-from typing import Protocol
-
-from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.im_operation import IMOperation
-from perdura.primitive.identities import ContextId, RunId
-
-
-class ProviderSessionOwnership(Protocol):
-    async def provider_effect_is_owned(
-        self,
-        identity: str,
-        arguments: JsonObject,
-        *,
-        syscall_name: str,
-        ctx: StepKernelCtx,
-    ) -> bool: ...
-
-    def shell_session_is_owned(
-        self, *, session_id: str, context_id: ContextId, run_id: RunId
-    ) -> bool: ...
-
-    def mcp_session_is_owned(
-        self,
-        *,
-        session_id: str,
-        server_name: str | None,
-        context_id: ContextId,
-        run_id: RunId,
-    ) -> bool: ...
-
 
 _PROVIDER_SYSCALLS = {
-    "shell.invocation.get": frozenset({"operation.result.read"}),
     "shell.invocation.observe": frozenset({"shell.invocation_observe"}),
     "shell.invocation.history": frozenset({"shell.invocation_history"}),
     "shell.invocation.cancel": frozenset({"shell.invocation_cancel"}),
-    "mcp.call.get": frozenset({"operation.result.read"}),
-    "package.get": frozenset({"operation.result.read"}),
-    "comms.email.connect.get": frozenset({"operation.result.read"}),
     "comms.email.connect.cancel": frozenset({"email.connect_cancel"}),
     "shell.session.close": frozenset({"shell.close"}),
     "shell.session.history": frozenset({"shell.session_history"}),

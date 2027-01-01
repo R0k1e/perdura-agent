@@ -25,7 +25,7 @@ export function GlobalAppsRoute() {
       {unavailable.length === 0 ? null : <p role="status">{t("personal.partialResults", { count: unavailable.length })}</p>}
       {applications.items.length === 0 ? <SurfaceEmptyState icon={<Browsers aria-hidden="true" size={24} />} title={t("personal.apps.emptyTitle")} body={t("personal.apps.emptyBody")} /> : <Grid columns="implicit" gap="loose" className="personal-submission-list">{applications.items.map((application) => <Row as="article" align="center" gap="loose" key={application.id} className="personal-submission-row">
         <Grid columns="implicit" gap="tight" className="personal-submission-content">
-          <Button variant="row" className="personal-submission-title" aria-label={t("personal.apps.open", { name: application.title })} onClick={() => openApp({ connectionId, contextId: application.context_id, runId: null }, application.id)}><strong>{application.title}</strong></Button>
+          <Button variant="row" className="personal-submission-title" aria-label={t("personal.apps.open", { name: application.title })} onClick={() => openApp({ connectionId, contextId: application.context_id, inferenceId: null }, application.id)}><strong>{application.title}</strong></Button>
           <Text role="metadata" truncate className="personal-submission-source">{owner(application.context_id)}</Text>
         </Grid>
       </Row>)}</Grid>}

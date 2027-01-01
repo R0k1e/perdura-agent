@@ -9,14 +9,14 @@ published. It does not own domain decisions, provider transport, Plugin policy,
 or recovery semantics.
 
 Startup opens and validates the Host process broker before resolving the
-process boundary or starting ZMQ-backed services. The start waits for the
+process boundary or starting the services that use it. The start waits for the
 broker child's readiness line or its exit, never for a figure of how long a
 start takes: a slow child on a loaded machine is still starting, a child that
 exits fails at once with its status, and only the launch backstop
 (`LAUNCH_BACKSTOP_SECONDS`) stops a child that is alive and silent. Each
 failure is one `ProcessBrokerStartFailed` naming the child's pid, what it
 awaited and why. Broker readiness failure refuses startup; the Host never
-starts a replacement broker after ZMQ initialization. A broker lost later
+starts a replacement broker. A broker lost later
 stops the Host to be started again ([Runtime model](runtime-model.md)).
 Shutdown drains `ProcessRegistry` before closing the broker.
 
@@ -45,7 +45,13 @@ five minutes or more starts again at once; quicker ends wait 1, 2, 4, 8 and
 the record and stated on standard error. The child's standard input is its
 lifeline: a supervisor given `--stop-on-stdin-eof` hands its own on,
 otherwise it holds a pipe's write end, so the Host stops however its
-supervisor ends. Only the child writes the Host log; it holds the Instance
+supervisor ends. The end of a lifeline handed on is also a stop asked of the
+supervisor: it starts no other Host, whatever the child reported, also during
+a wait before a restart. On the first stop request the supervisor gives the
+child the full Host shutdown budget, even before readiness. If the child is
+still running at the deadline, the supervisor reports this, kills only that
+child and waits for its exit. A slow start alone does not start the stop clock.
+Only the child writes the Host log; it holds the Instance
 lock, so the lock holder's pid is the Host's. Only the first start opens a
 browser.
 
@@ -53,6 +59,12 @@ A command that asks who holds the Instance takes the lock as a reader for an
 instant. Readers never take each other for a holder. A Host that meets one
 waits for it, for at most five seconds, and is refused at once when another
 process owns the Instance.
+
+From the first moment of a stop that no new Host follows, the Host's lock
+record says that it is stopping. A later start does not attach to that Host:
+it waits for the supervisor lock and the Instance lock, within the Host's stop
+limit, and then starts. A Host still holding them after the limit is named,
+with its pid, in the refusal.
 
 `perdura --instance <path> stop` requests a graceful stop from the selected
 Instance's live CLI supervisor. The supervisor holds a separate sidecar lock
@@ -74,15 +86,12 @@ The browser readiness probe waits for its Chromium launch child under the
 same launch backstop, and the child sets no launch figure of its own; a child
 silent past the backstop fails the probe with a reason naming the probe and
 the wait.
-Preparation copies shipped Builtin documents keyed by package and generator sources into the Instance
-cache. A key with no valid shipped document takes the user's shared declaration
-document when an earlier Instance admitted it; only then does an admission child
-run, and the missing keys are admitted concurrently in a bounded pool. When
-shipped documents exist but none matches the installed sources, startup logs one
-line naming the mismatch with how many documents came from the shared cache and
-from admission: `WARNING` when admission ran, `INFO` when the shared cache
-covered every miss. A restart finds every document in the Instance cache and
-logs nothing. Those three phases are named on the Host startup trace. HTTP login
+Preparation reads each shipped Builtin document by package and generator
+sources. A key with no valid shipped document runs an admission child, in a
+bounded pool, and keeps its document in the Instance cache. When documents
+shipped but some package was admitted, startup logs one `WARNING` with the
+number admitted. A restart finds those documents in the Instance cache and logs
+nothing. Those three phases are named on the Host startup trace. HTTP login
 and serve observations progress independently. Startup joins these
 results before publishing the catalog and Host readiness.
 
@@ -102,20 +111,19 @@ lives in one process, because a persisted result would be a file another
 process could write, and the probe is off the start path.
 
 The CLI root reads one command declaration table. Selecting a command, its
-nested help or its completion resolves that command's existing Typer definition
-through CLI composition resolution; root help constructs no command implementation
+nested help or its completion imports the module that defines it; root help constructs no command implementation
 or SDK client. Remote SDK transport resolves when a command connects.
-The supervisor and Dashboard attachment resolve the CLI startup composition.
-The HTTP serving composition loads in the Host process and when
+The supervisor and Dashboard attachment use the CLI startup composition alone. The HTTP serving composition loads in the Host process and when
 `--check-and-stop` opens an Instance directly.
 Local CLI connections acquire the Instance operator token from its owner-only
 file; an explicit remote connection requires `--api-token-file`. The owner can
 locate that file with `perdura api-token path` and replace its credential with
 `perdura api-token rotate`, which calls the running Host's authenticated rotation
-operation and prints the path rather than the value. Normal request checks use
+operation and prints the path rather than the value. `perdura plugin-deps install <plugin>` installs a Builtin Plugin's on-demand
+Python dependencies into the Instance, and `perdura plugin-deps status` reports them. Normal request checks use
 the Host's resident credential without file I/O or thread/IPC hops.
 Host startup ensures this token exists before authenticated API admission.
-After HTTP readiness, `perdura start` obtains and prints a single-use Dashboard
+Once the Host is ready, however long a conversion takes, `perdura start` obtains and prints a single-use Dashboard
 sign-in URL and opens it unless `--no-open`. `perdura dashboard` obtains a new
 URL for the selected running Host. Both use the same Bearer-authenticated code
 issuance operation. Browser sessions persist through a Dashboard-only HttpOnly
@@ -131,10 +139,13 @@ the selected bind host and dashboard port explicitly through the listener and
 application factories.
 
 Host metadata reads stored, digest-bound Plugin declaration documents. Builtin
-documents are a build output of the installed code; startup copies a matching
-shipped document into the Instance cache and does not generate one. Startup
-does not warm provider implementations, and nothing imports LiteLLM before the
-first completion, search or model-description demand. Composition records `config_load`,
+documents are a build output of the installed code; startup reads a matching
+shipped document in place and does not generate one. Startup
+imports no provider implementation. Once a serving Host is ready, a thread of its
+own loads what each provider declares in `implementations`, for LiteLLM its
+library, whatever models or prices the settings hold. Neither ready nor a stop
+waits for that thread, and a request that needs the library meanwhile joins the
+same loading. Composition records `config_load`,
 plugin-declaration admission, `store_open`, `store_recover`, `provider_init`
 (`load_plugins`), and on the HTTP path `http_ready`, as cheap in-memory
 intervals that the telemetry boundary emits after capture opens.
@@ -146,8 +157,10 @@ The requesting resource scope waits for its worker before releasing package
 roots. [Plugin system](plugin-system.md) owns declaration admission and runtime
 factory scope.
 
-Host browser readiness still precedes catalog publication. The installed
-Playwright package discovers its Chromium path. Only successful launch results
+Host browser readiness still precedes catalog publication. The Playwright
+package, installed on demand into the Instance from the Plugin's page or with
+`perdura plugin-deps install tool-browser`, discovers its Chromium path; a Host without the package starts,
+withdraws the browser module and logs that command. Only successful launch results
 may be reused within the process, after rechecking the executable, interpreter,
 package, platform and launch environment identities. Changes, missing files
 and failed probes are checked again; explicit diagnosis always launches afresh.
@@ -185,6 +198,14 @@ Later activity advances exclude writes prepared during the current Host
 lifetime from interrupted-write recovery; see
 [Current state and recovery](current-state-and-recovery.md).
 
+At startup, interrupted operator creations share a five-second opening window.
+If a saved profile is still waiting for its credential, the Host serves other
+work while the same attempt continues under Host supervision. A retry of that
+creation joins its activation gate. The owner must still be open when the
+credential arrives, and the workspace cannot start inference before its
+activation is committed. Host stop cancels pending recovery before releasing
+its services. A later Host resumes any unfinished creation from its intent.
+
 A settings field no scope set explicitly holds its built-in default in the same
 `InstanceSettingsState` the runtime executes from, and the scoped settings
 document reports that value with source `builtin`. There is no second built-in
@@ -195,7 +216,7 @@ set one runs in the host's zone. A stored value is the operator's and is left
 untouched. Discovery that finds nothing yields `UTC` rather than absence, so
 startup never fails on it. The host contributes no language, and there is no
 Agent language setting: Agents answer in the person's language, and
-Perdura-generated Run names and Context titles are written in the language of
+Perdura-generated Context titles are written in the language of
 the person's request. A Host's language is the machine's: desktop shells,
 services and test Hosts commonly run in English or the C locale whatever the
 person writes, and an English Host-filled language setting once named
@@ -205,8 +226,8 @@ answer in English.
 Interaction-arrival popup and sound preferences are the two global-only
 runtime-mutable Instance settings. The popup preference's built-in value is
 `true` and the sound preference's is `false`. Both are persisted through the
-canonical Instance settings Message and `instance.settings` current-state
-partition, and the Dashboard scoped Settings document reads the same state.
+canonical Instance settings Message and `settings`
+row, and the Dashboard scoped Settings document reads the same state.
 The popup control and its allowed on/off note use one value: the scope's local
 value when one is set, otherwise the effective value, including an inherited
 built-in default and an unsaved edit. Browser and Tauri notification permission
@@ -247,29 +268,32 @@ import files from a prior fixed-scope deployment root.
 The runtime exposes Instance defaults through the pure
 `instance_execution_settings` projection. `kernel/context/resolution.py`
 applies local preference declarations in root-to-leaf order, replacing only the
-fields each Context may state. An execution freezes that coherent result at admission; it does
-not add a Task-local settings scope. Prompt, Data Plane, model/tool and sandbox
+fields each Context may state. An inference or CodeRun claim freezes that
+coherent result; it does not add a per-execution settings scope. Prompt, Data Plane, model/tool and sandbox
 consumers use that admitted value.
 
-One
-field of the projection is not Instance settings state: the compute budget
-(`runtime.step_execution.runtime_operation_timeout_seconds`) is a restart-required
-bootstrap value the composition root passes in, so the effective value names the
-budget the Step is run under. The sandbox mode, approval policy, and network
+No
+field of the projection bounds a whole CodeRun: a CodeRun has no absolute
+deadline. `ExecutionContextSettingsPatch` carries `progress_reminder`, the
+first interval of the long-running reminder (10 minutes by default, doubling),
+and `operation_timeout`, the default timeout of one external operation; both
+resolve nearest-wins like every other field, and the Runtime enforces only a
+lower bound. The sandbox mode, approval policy, and network
 switch are instance settings. A value in the instance's explicit fields wins
 over `config.yml`. A context declaration cannot override the pair. A
 `perdura run` flag or an authenticated public creation request can override
-`sandbox` and `approval` for the first Run only. The operator creation's
-activation proof, initial goal epoch and absence of a prior Run identify that
-admission; merely finding security fields in Context declarations does not.
-The Run freezes the selected values and their recorded source. Explicit system
-recovery carries only the preceding Run's explicit flags while its goal epoch
-is unchanged. A later independent Run, or a goal changed before the first
-admission, uses Instance controls again. No workspace setting or Agent patch can
+`sandbox` and `approval` for the created Context's first admission only. The
+operator creation's activation proof, initial instructions revision and
+absence of a prior admission identify that admission; merely finding security
+fields in Context declarations does not. The admission freezes the selected
+values and their recorded source. Explicit system recovery carries only the
+preceding admission's explicit flags while its instructions revision is
+unchanged. A later independent admission, or instructions revised before the
+first admission, uses Instance controls again. No workspace setting or Agent patch can
 establish or renew these flags. The admitted snapshot records the values and
-sources at admission; only explicit Run flags override current Instance controls
+sources at admission; only explicit creation flags override current Instance controls
 during effect authorization. Instance network changes, grants and revocations
-remain live, including for a browser retained by a live Step. The same explicit
+remain live, including for a browser retained by a live CodeRun. The same explicit
 flags reach native process compilation and typed effect authorization.
 
 `SETTINGS_FIELDS` (`perdura.abi.execution.settings_fields`) is the one list of
@@ -291,20 +315,20 @@ states whether workers see the `agents.create` entrance and its creation teachin
 The Dashboard writes the same value as `execution.subagents_enabled`, on the
 instance execution surface and on a context execution surface. The built-in
 value is true. A context declaration replaces it by ordinary nearest-wins
-resolution and is frozen with the next admission; a running Step keeps its
+resolution and is frozen with the next claim; a running CodeRun keeps its
 committed snapshot, and a child already running is not cancelled. When the
 admitted value is false, the effective catalog and manuals omit `agents.create`,
 its signature and description, and the agents-module creation teaching.
-`AgentHandle` send, result, cancel, pause, resume, close and history stay, as
-does Personal `workspace.open`. `workspace.settings.read()` records the effective
+`AgentHandle` send, delegate, history, cancel and reopen stay, as does
+Personal `workspace.open`. `workspace.settings.read()` records the effective
 value. The preference is not a sandbox, approval, or network control, and an
 Agent patch cannot write it. The sandbox mode, the approval policy and the network switch are instance
 settings. A context declaration and an Agent patch cannot select them. A
-trusted CLI or public creation flag can override the pair for its first Run as
-described above. A committed Instance settings
+trusted CLI or public creation flag can override the pair for its first
+admission as described above. A committed Instance settings
 Message notifies the live native runtime supervisors, which reconcile idle resident
-attempts through their existing unload/queue path; a Job or Task policy Message
-uses the same boundary, and a running Step keeps its committed snapshot.
+attempts through their existing unload/queue path; a workspace or Agent policy Message
+uses the same boundary, and a running CodeRun keeps its committed snapshot.
 
 `perdura.infra.config.host_environment` is the single declaration of every
 environment variable the `perdura` package reads, each named with the boundary that
@@ -376,10 +400,31 @@ model ID.
 `perdura.app.config.derive.project_model_settings_view` is the single redacted
 projection from canonical Instance settings. Settings, Dashboard scoped
 settings, setup, and CLI provider listing all reuse it.
-The Host's `runtime.step_execution.maintenance_idle_seconds` configuration
-defaults to 1800 seconds. It measures from the latest committed execution
-settlement to the idle Maintenance deadline using the Host wall clock.
-Idle Maintenance preserves the reported execution status of the Context's work.
+`runtime.syscall_limits` maps an operation name such as `shell.spawn` to
+`max_concurrent` and `rate` per sliding `window_secs` (60 seconds by default).
+Zero disables the corresponding limit. Calls across the Host reserve their
+places before admission. A concurrent place stays occupied until the provider's
+work ends. A rate window starts when the call's start commits, including for
+queued work that has just left the queue. A call that never starts returns its
+reservation immediately.
+
+The Host's `runtime.execution.maintenance_idle_seconds` configuration
+defaults to 1800 seconds. It measures from the latest committed inference or
+CodeRun settlement to the idle Maintenance trigger using the Host wall clock.
+Without a recorded request, idle Maintenance starts only when the tail holds
+at least `runtime.execution.maintenance_idle_min_tail_chars` characters
+(default 16000). What an Agent did in a released build counts toward it only once
+an Inference of this build has read it, so an upgrade starts none by itself.
+Idle Maintenance is a maintenance-mode inference and preserves the reported
+status of the Context's WorkItems.
+
+The static configuration reader recognizes the former `runtime.step_execution`
+block and `max_steps_without_progress` field as their canonical `runtime.execution`
+and `max_code_runs_without_progress` names. It normalizes each source before
+merging the base and instance overlay, so the overlay keeps its precedence under
+either spelling. A source that states both spellings is refused. Configuration
+files remain unchanged, and the resolved configuration contains the canonical
+names.
 
 
 ## Composition and implementation entrypoints
@@ -389,6 +434,9 @@ Idle Maintenance preserves the reported execution status of the Context's work.
 - [`perdura.bootstrap.application_host`](../../packages/perdura/src/perdura/bootstrap/application_host.py)
   is the final in-process composition root. It retains provider preparation,
   publication and shutdown order while composing named capability families.
+- [`perdura.bootstrap.host_services`](../../packages/perdura/src/perdura/bootstrap/host_services.py)
+  states `HostServices`, the one value every composition function takes for what
+  the open Host shares.
 - [`perdura.bootstrap.host_runtime_services`](../../packages/perdura/src/perdura/bootstrap/host_runtime_services.py)
   prepares Host process, browser, Plugin and security services.
 - [`perdura.bootstrap.context_services`](../../packages/perdura/src/perdura/bootstrap/context_services.py)
@@ -414,22 +462,20 @@ Idle Maintenance preserves the reported execution status of the Context's work.
   projects the Instance execution authority for downstream Job and Task
   consumers; the Job settings projection owns only local override merging.
 - [`perdura.cli.composition.host`](../../apps/perdura-cli/src/perdura/cli/composition/host.py)
-  selects local Runtime composition or the remote SDK path. The CLI's command
-  table imports declarations only. Each command names the composition it runs
-  in [`perdura.cli.compositions`](../../apps/perdura-cli/src/perdura/cli/compositions.py),
-  and [`perdura.cli.composition.resolution`](../../apps/perdura-cli/src/perdura/cli/composition/resolution.py)
-  imports it when the command runs. A command composes at one of three
-  weights: one that opens a Host resolves `perdura.bootstrap.application_host`;
-  a provider or settings write resolves only
-  `perdura.bootstrap.settings_command`; help and every other command resolve
-  neither. Provider listing and testing construct provider dependencies only
+  selects local Runtime composition or the remote SDK path. A command that runs
+  a local operation is defined beside it in `perdura.cli.composition`; one that
+  works through the application services or the SDK is in `perdura.cli.commands`.
+  A command composes at one of three weights: one that opens a Host loads
+  `perdura.bootstrap.application_host`; a provider or settings write loads only
+  `perdura.bootstrap.settings_command`; every other command but `update`, which
+  reads the installed Dashboard's contract, loads neither. Provider listing and testing construct provider dependencies only
   when their command dispatches. They share the committed current-state snapshot
   reader with settings inspection through the store-readiness boundary.
   These reads remain available while a resident Host
   owns the Instance lock only when a bounded exact-current read-only snapshot
   succeeds; a missing, non-current, or unreadable store preserves the original
   resident-holder failure. Provider set delegates directly to the existing
-  Application factory and does not pre-read a bootstrap or InstanceState
+  Application factory and does not pre-read a bootstrap or Instance
   snapshot.
 - [`perdura.app.provider_configuration_service`](../../packages/perdura/src/perdura/app/provider_configuration_service.py)
   validates provider capabilities and merges CLI model patches before delegating
@@ -444,9 +490,16 @@ resource scope opens. Domain layers never receive the dependency container.
 
 Persistence readiness holds the Instance lock, creates the Instance root and its
 fixed directories (`_instance`, `_instance/db`, `contexts`), inspects canonical Instance and
-Context stores, plans registered adjacent upgrades for the complete set, and
+Context stores (the format identity and the `context` row of each Context,
+never its other rows), plans registered upgrades for the complete set, and
 validates the resulting current stores before opening services. Unknown
-revisions are refused before any upgrade.
+revisions are refused before any upgrade. Damage is not a format: a Context
+store that SQLite cannot read, or whose root or metadata does not decode, is
+logged, left as it is and kept out of the upgrade set, and only its Context is
+unavailable. `perdura status` says how many workspaces and other Agents cannot
+open and what to do next, and `--json` carries both in `unavailable_contexts`.
+It exits 0, as for a refused store. It counts from the stores alone: a damaged
+or missing one, and, while a Host serves, one still in an earlier format.
 
 The opened Host holds an Instance-root lease on the validated directory. Once
 the root path names another directory or none, every later read of Instance
@@ -517,17 +570,20 @@ is reclaimed by the cache's ordinary next open; shutdown does not wait for
 pending deletion and no separate age-based sweep owns it.
 
 Builtin package snapshots and Instance bindings converge before that second
-phase restores resident Jobs. The Host validates every current Builtin package,
+phase restores resident workspaces. The Host validates every current Builtin package,
 commits a changed `(name, version, content_digest)` binding when necessary, and
-only then settles recovered Job Steps. Task admission and Job observers remain
-closed until the binding convergence and all Job runtime artifact provisioning
-have completed; a failed digest transition therefore refuses startup instead of
-running a Job against stale package bytes.
+only then settles recovered CodeRuns as interrupted. Agent admission and
+workspace observers remain closed until the binding convergence and all
+workspace runtime artifact provisioning have completed; a failed digest
+transition therefore refuses startup instead of running a workspace against
+stale package bytes.
 
 Context writer recovery refuses per owner, not per Instance: an unreadable
 Context store is quarantined by `ContextSupervisor` and answered through the
 typed unavailable boundary while siblings and Instance administration remain
-available. Exact package artifacts are retained for live bindings and
+available. This includes the reads Host start makes before any owner opens, so
+a damaged record of one Context, such as the configuration of an unfinished
+Inference or historical Run, never stops the Host. Exact package artifacts are retained for live bindings and
 nonterminal execution snapshots; settled history is read through its raw-history
 contract. This is independent of process liveness and diagnostics.
 
@@ -593,7 +649,7 @@ those capabilities but do not override this current composition path.
 - `apps/perdura-cli/tests/integration/test_external_run_contract.py`
 - `packages/perdura/tests/unit/kernel/instance/test_provider_settings_replay.py`
 
-Use `uv run python tools/perdura_development/scripts/validation/test_gate.py changed` for an
+Use `uv run python tools/perdura_development/scripts/validation/test_gate.py changed <paths>` for an
 implementation change and the repository final gate when required.
 
 ## Operations
@@ -619,8 +675,8 @@ occupant owned by another user cannot be identified without privilege, and the
 refusal must not depend on it. Identification is nonetheless expected wherever
 the host permits it, which includes every occupant owned by the calling user on
 every supported host; the refusal names that occupant. An occupant that stays
-unidentified is reported as belonging to another user, together with the
-privileged command that names it and the port override.
+unidentified is reported as such, together with the privileged command that
+names it and the port override.
 
 Remote Dashboard access is not another listener. The installed Tailscale CLI
 configures one exact HTTPS Funnel mapping on port 8443 from
@@ -628,7 +684,18 @@ configures one exact HTTPS Funnel mapping on port 8443 from
 owns commands, status parsing and the remote origin used by Dashboard and QR.
 Status inspects only 8443; Serve mappings on 443 stay untouched. A different
 target on 8443 reports a conflict naming its target and port, without fallback
-or takeover. Tailscale owns the external Funnel state and TLS
+or takeover. The last choice wins: "Local only" is recorded in the Instance
+before anything is waited for, stops every opening that was asked for earlier,
+and stays recorded until Tailscale confirms that the mapping is gone. The Host
+repeats the closing when the request that asked for it ends early, and the next
+Host ends one that was left. The process broker starts the commands of a
+serving Host, so a start does not hold the event loop. Requests of the page that
+arrive while a check runs take its answer; nothing stands after it has ended.
+The command that opens access may wait for an approval and is recorded while it
+runs:
+the next Host ends one that is left, then a recorded closing, and only then
+serves. Until the mapping is confirmed gone the status says that the computer may
+still be public. Tailscale owns the external Funnel state and TLS
 termination; its identity headers confer no Perdura identity. Funnel admits
 Dashboard and Host UI only. Public `/api/v1` stays on loopback. Perdura never
 binds a Tailscale or wildcard address, or resets unrelated Funnel mappings.

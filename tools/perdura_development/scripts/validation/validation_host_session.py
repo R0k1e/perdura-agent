@@ -85,11 +85,11 @@ class ValidationHostSession:
         await self.host.prepare(self.settings.provider, runtime_overlay)
         await self.host.start()
 
-    async def create_context(self, goal: str) -> str:
+    async def create_context(self, instructions: str) -> str:
         client = await self._attach()
         created = await client.contexts.create(
             ContextCreateRequest(
-                goal=goal,
+                instructions=instructions,
                 spec=ContextCreateSpec(
                     model_id=self.settings.provider.model_id,
                     mcp_servers=(),

@@ -34,6 +34,7 @@ export const settings = {
     fields: {
       diagnosticsTraceEnabled: {title: "Record execution traces", description: ""},
       diagnosticsRetentionMaxTraces: {title: "Retained traces", description: ""},
+      diagnosticsRetentionMaxDiagnostics: {title: "Retained diagnostics", description: ""},
       diagnosticsEvaluationPreset: {title: "Evaluation capture", description: "Capture additional evidence for evaluation."},
       userTimezone: {
         title: "User timezone",
@@ -73,10 +74,6 @@ export const settings = {
         title: "Context budget (estimated)",
         description:
           "Compact history at this fraction of estimated prompt tokens.",
-      },
-      contextKeepSteps: {
-        title: "Recent code kept in full",
-        description: "How many recent code-history entries stay unchanged during compaction. More uses more context space.",
       },
       observationWindow: {
         title: "Recent turns retained",
@@ -205,7 +202,7 @@ export const settings = {
       checking: "Checking",
       loadingLabel: "Loading remote access",
       working: "Working",
-      statusUnavailable: "Server remote access status could not be loaded.",
+      statusUnavailable: "Server remote access status could not be loaded. This computer may still be reachable.",
       hostOutputLabel: "Host output",
       // The host projects which action a phase offers; naming it is the
       // Dashboard's job. Enable and disable are named by the scope switch's own
@@ -222,7 +219,7 @@ export const settings = {
         daemonNotRunning:
           "Access from anywhere is installed but not running.",
         deviceNotSignedIn: "This host is not signed in for access from anywhere.",
-        daemonReady: "Access from anywhere is ready.",
+        daemonReady: "Tailscale is running. Choose Anywhere to enable access.",
         funnelAuthorizationRequired:
           "Authorize HTTPS with the link, then enable access from anywhere again.",
         deviceAuthorizationRequired:
@@ -237,6 +234,7 @@ export const settings = {
         funnelOriginNotReady:
           "Opening public access. First use may take one minute…",
         funnelOriginTimeout: "The public address did not become ready. Check your connection and try again.",
+        funnelClosingUnconfirmed: "Turning off public access is not confirmed. This computer may still be public. Perdura keeps trying.",
       },
       maybePublic: "This computer may still be reachable from the internet. Choose Local only to try to close access, then select Re-check.",
       publicUnconfirmed: "This computer may still be reachable from the internet. Check the mapping in Tailscale, then select Re-check.",
@@ -291,8 +289,8 @@ export const settings = {
     alertThresholdHelp:
       "The sidebar's status line turns into a warning once usage reaches this percentage of your plan's quota.",
 
+    saveDefaultFailed: "The default model could not be saved.",
     saveRegistryFailed: "The model registry could not be saved.",
-    saveDefaultModelFailed: "The default model could not be saved.",
     duplicateModelIds: "Model IDs must be unique.",
     defaultsUnavailable: "Default model metadata is unavailable.",
     scopedUnavailable: "Scoped model settings are unavailable.",
@@ -353,6 +351,7 @@ export const settings = {
   scopedSection: {
     retrySave: "Retry save",
     reloadSettings: "Reload settings and discard draft",
+    reloadStoredSettings: "Reload settings",
     restartRequired: "New values take effect the next time Perdura starts.",
     restartTag: "After restart",
     saveFailed: "{label} could not be saved.",
@@ -365,6 +364,10 @@ export const settings = {
   },
   permissions: {
     title: "Permissions",
+    prohibitions: "Workspace prohibitions",
+    noProhibitions: "No prohibitions apply to this workspace.",
+    localProhibition: "This workspace",
+    inheritedProhibition: "Inherited from {workspace}",
     presets: {
       auto: "Workspace writable",
       readOnly: "Read-only",
@@ -388,6 +391,23 @@ export const settings = {
     alwaysAllow: "Permanently allowed actions",
     alwaysAllowHelp: "Actions beyond the workspace that you chose \"Always allow\" for on an approval card are listed here. They are allowed straight away whatever the approval policy is, and you can revoke them at any time.",
     alwaysAllowEmpty: "No actions are permanently allowed yet.",
+    taskPermissions: "Allowed for this task",
+    taskPermissionsHelp: "Actions beyond the workspace that you chose \"Allow, don't ask again in this task\" for are listed here by open workspace or helper Agent. They stay until that Agent closes or you revoke them.",
+    taskPermissionsEmpty: "No permissions are allowed for a single task right now.",
+    taskPermissionsLoading: "Loading task permissions…",
+    taskPermissionsRetry: "Retry",
+    taskPermissionsGrantedAt: "Allowed {time}",
+    taskPermissionsRole: {
+      personal: "Personal",
+      workspace: "Workspace",
+      child: "Helper agent",
+    },
+    taskPermissionsUnavailable: {
+      one: "{count} Agent could not be read right now.",
+      other: "{count} Agents could not be read right now.",
+    },
+    taskPermissionsOpening: "{workspace} is still opening, so its task permissions are not readable yet.",
+    taskPermissionsUnreadableContext: "{workspace} is not readable right now.",
     escalationKind: {
       "write-outside": "Write outside the workspace",
       "read-protected": "Read a protected path",

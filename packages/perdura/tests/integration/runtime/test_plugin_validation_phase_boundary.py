@@ -11,22 +11,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from helpers.plugin_validation import admit_declarations, validate_plugin
 from perdura.app.plugin_host.validation.model import (
     RuleId,
     RuleSeverity,
-    ValidationTarget,
 )
 from perdura.infra.plugin import validation_sandbox
-from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.infra.plugin.validator import validate_plugin, validate_plugin_declarations
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.plugins"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
-def _declaration_case(tmp_path: Path, source: str) -> ValidationTarget:
+def _declaration_case(tmp_path: Path, source: str) -> Path:
     root = tmp_path / "package"
     extension = root / "dev.perdura"
     extension.mkdir(parents=True)
@@ -45,7 +40,7 @@ def _declaration_case(tmp_path: Path, source: str) -> ValidationTarget:
         encoding="utf-8",
     )
     (extension / "plugin.py").write_text(source, encoding="utf-8")
-    return ValidationTarget(plugin_dir=root)
+    return root
 
 
 @pytest.mark.parametrize(
@@ -91,8 +86,7 @@ def test_admission_refuses_a_callable_surface_that_disagrees_with_its_document(
     tmp_path: Path, source: str
 ) -> None:
     target = _declaration_case(tmp_path, source)
-    digest = build_canonical_plugin_package(target.plugin_dir).content_digest
-    result = validate_plugin_declarations(target, content_digest=digest)
+    result = admit_declarations(target)
     assert any(item.severity is RuleSeverity.ERROR for item in result.violations)
     assert result.declarations is None
 
@@ -103,7 +97,7 @@ _STALL_WINDOW_S = 2.0
 _COMPUTE_SECONDS = 3 * _STALL_WINDOW_S
 
 
-def _phase_probe(tmp_path: Path, register_body: str) -> ValidationTarget:
+def _phase_probe(tmp_path: Path, register_body: str) -> Path:
     plugin = tmp_path / "plugin"
     extension = plugin / "dev.perdura"
     extension.mkdir(parents=True)
@@ -118,7 +112,7 @@ def _phase_probe(tmp_path: Path, register_body: str) -> ValidationTarget:
     (extension / "plugin.py").write_text(
         "import time\n\ndef register(ctx):\n" + register_body, encoding="utf-8"
     )
-    return ValidationTarget(plugin_dir=plugin)
+    return plugin
 
 
 def test_a_register_that_keeps_computing_outlasts_the_stall_window(
@@ -160,6 +154,11 @@ def test_a_register_that_uses_no_cpu_is_refused_after_the_stall_window(
     assert len(findings) == 1
     assert findings[0].severity is RuleSeverity.ERROR
     assert findings[0].rule_id is RuleId.SURFACE_REGISTER_RAISED
+    # A person reads what did not finish, why it was stopped and what to change.
+    remediation = findings[0].remediation
+    assert "register() for entrypoint" in remediation.problem
+    assert "did not complete: it used no CPU for 30s" in remediation.problem
+    assert "return promptly without blocking" in remediation.fix
 
 
 def _exit_before_ready(*args: object) -> None:

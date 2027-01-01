@@ -275,10 +275,9 @@ async def test_no_generated_sdk_capability_leaves_the_public_api_plane() -> None
         )
         await client.events.list_events(ctx)
         await client.files.list_files(ctx, FilesystemRoot.AGENT)
-        await client.contexts.result(ctx)
         await client.contexts.create(
             ContextCreateRequest(
-                goal="plane",
+                instructions="plane",
                 spec=ContextCreateSpec(model_id="test-model", mcp_servers=[]),
             ),
             idempotency_key=IdempotencyKey("plane-create"),
@@ -291,7 +290,7 @@ async def test_no_generated_sdk_capability_leaves_the_public_api_plane() -> None
 
     paths = [request.url.path for request in requests]
 
-    assert len(paths) == 8
+    assert len(paths) == 7
     assert all(path.startswith("/api/v1/") for path in paths)
     assert not any(
         path.startswith(("/ui-api/", "/ingress/", "/bridge/", "/dashboard/", "/health"))

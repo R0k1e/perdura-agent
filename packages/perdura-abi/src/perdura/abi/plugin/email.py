@@ -50,7 +50,8 @@ class EmailExecutionOwner(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
-    run_id: RunId
+    # The Run of a Step that asked; code names none.
+    run_id: RunId | None
 
 
 class EmailCertificateSelection(BaseModel):
@@ -425,18 +426,21 @@ class EmailConnectionLifecyclePort(Protocol):
 
 
 class EmailMessageSummary(BaseModel):
+    """One listed message; ``unreadable`` says what of it cannot be read."""
+
     model_config = ConfigDict(frozen=True)
 
     imap_uid: str
     rfc_message_id: str = ""
     folder: str
     subject: str
-    sender: EmailAddress
+    sender: EmailAddress | None
     to: tuple[EmailAddress, ...] = ()
     cc: tuple[EmailAddress, ...] = ()
     received_at: str = ""
-    unread: bool = True
-    has_attachments: bool = False
+    unread: bool | None = True
+    has_attachments: bool | None = False
+    unreadable: tuple[str, ...] = ()
 
 
 class EmailAttachmentMeta(BaseModel):
@@ -479,7 +483,7 @@ class EmailMessageDetail(BaseModel):
     rfc_message_id: str = ""
     folder: str
     subject: str
-    sender: EmailAddress
+    sender: EmailAddress | None
     to: tuple[EmailAddress, ...] = ()
     cc: tuple[EmailAddress, ...] = ()
     bcc: tuple[EmailAddress, ...] = ()
@@ -487,10 +491,11 @@ class EmailMessageDetail(BaseModel):
     html: str = ""
     attachments: tuple[EmailAttachmentMeta, ...] = ()
     received_at: str = ""
-    unread: bool = True
+    unread: bool | None = True
     in_reply_to: str = ""
     references: tuple[str, ...] = ()
     raw_headers: dict[str, str] = Field(default_factory=dict)
+    unreadable: tuple[str, ...] = ()
 
 
 class EmailOutboundMessage(BaseModel):
@@ -620,6 +625,9 @@ class EmailEvent(BaseModel):
     It carries what deciding whether to read the message needs and none of its
     content: the bodies and attachments stay on the server until
     ``message.get()`` or ``message.download_attachment(index)`` reads them.
+    One that names no sender that can be read is not taken in: ``refusal`` says
+    why, and ``raw_headers`` holds what its header says. One that is taken in
+    says in ``unreadable`` what else of it cannot be read.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -628,7 +636,8 @@ class EmailEvent(BaseModel):
     uidvalidity: str
     folder: str
     subject: str
-    sender: EmailAddress
+    sender: EmailAddress | None
+    refusal: str = ""
     to: tuple[EmailAddress, ...] = ()
     cc: tuple[EmailAddress, ...] = ()
     received_at: str = ""
@@ -638,6 +647,7 @@ class EmailEvent(BaseModel):
     in_reply_to: str = ""
     references: tuple[str, ...] = ()
     raw_headers: dict[str, str] = Field(default_factory=dict)
+    unreadable: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _validate_event(self) -> EmailEvent:
@@ -649,4 +659,6 @@ class EmailEvent(BaseModel):
             raise ValueError("EmailEvent.folder must be non-empty")
         if not self.subject:
             raise ValueError("EmailEvent.subject must be non-empty")
+        if (self.sender is None) is not bool(self.refusal):
+            raise ValueError("EmailEvent has either a sender or a refusal")
         return self

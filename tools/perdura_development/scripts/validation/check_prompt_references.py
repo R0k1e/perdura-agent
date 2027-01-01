@@ -131,12 +131,12 @@ def reference_candidates(text: str) -> tuple[tuple[int, str, str], ...]:
 
 
 def check_references(cases: tuple[RenderCase, ...]) -> tuple[ReferenceProblem, ...]:
-    """Judge each reference against its own role, ablation and live namespace."""
+    """Judge each reference against its own role and live namespace."""
     module_universe = {module for case in cases for module in case.capture.modules}
     module_roots = {module.split(".")[0] for module in module_universe}
     sections: dict[tuple[str, str], set[str]] = {}
     # Empty sections remain addressable in this configuration. Witness their
-    # headings across its lifecycle, never by borrowing another role/ablation.
+    # headings across its lifecycle, never by borrowing another role.
     for case in cases:
         available = sections.setdefault((case.key.level, case.key.role), set())
         for text in case.prompt:
@@ -225,13 +225,14 @@ def require_complete_matrix(cases: tuple[RenderCase, ...]) -> None:
 
 
 SAMPLES = (
-    CaseKey("full", "root", "first"),
-    CaseKey("minus_w", "child", "ordinary"),
-    CaseKey("minus_pi", "Personal", "woken"),
+    CaseKey("default", "root", "first"),
+    CaseKey("default", "child", "ordinary"),
+    CaseKey("default", "Personal", "woken"),
 )
 
 
 def capture_turn(key: CaseKey, sample: CaseKey) -> ExecutePythonTurn:
+    # Each phase is one native CodeRun; its number in the Context is its phase.
     code = ""
     if key == sample:
         code += (
@@ -240,15 +241,14 @@ def capture_turn(key: CaseKey, sample: CaseKey) -> ExecutePythonTurn:
             "_doc = await man()\n"
             "_capture = Path(me.agentdir, 'reference.tmp')\n"
             "_capture.write_text(json.dumps("
-            "{'step': me.step, 'context_id': str(me.context.context_id), "
+            f"{{'step': {PHASES.index(key.phase)}, 'context_id': str(me.context_id), "
             "'manual': _doc.model_dump(mode='json')}))\n"
             "_capture.replace(me.agentdir / 'reference.json')\n"
         )
     if key.role == "root" and sample.role == "child":
         code += f"child = await agents.create({CHILD_GOAL!r})\n"
-    if key == sample or key.role != sample.role:
-        code += "await suspend()\n"
-    elif key.phase == "first":
+    shaping = key != sample and key.role == sample.role
+    if shaping and key.phase == "first":
         code += (
             "_skills = await skill.list()\n"
             'if any(skill["name"] == "plugin-authoring" for skill in _skills):\n'
@@ -257,12 +257,27 @@ def capture_turn(key: CaseKey, sample: CaseKey) -> ExecutePythonTurn:
             "    return None\n"
             "probe_value = 1\n"
         )
-    elif key.phase == "ordinary":
-        code += (
-            'try:\n    await show("reference-check-missing-file.txt")\n'
-            "except Exception:\n    pass\nawait suspend(timeout=1)\n"
-        )
-    return ExecutePythonTurn(summary="Check the available references.", code=code)
+    elif shaping and key.phase == "ordinary":
+        code += 'try:\n    await show("reference-check-missing-file.txt")\n'
+        code += "except Exception:\n    pass\n"
+        if key.role != "Personal":
+            # Personal holds no events module; the check wakes it by speaking.
+            code += "await events.subscribe(source=events.source.timer.after(1.0), )\n"
+    return ExecutePythonTurn(
+        summary="Check the available references.", code=code or "pass\n"
+    )
+
+
+def ends_inference(key: CaseKey, sample: CaseKey) -> bool:
+    """Whether the Agent answers once more and ends the Inference after this phase."""
+
+    return key == sample or key.role != sample.role or key.phase == "ordinary"
+
+
+def instructed(text: str, goal: str) -> bool:
+    """Whether a prompt's standing instructions entry is exactly this goal."""
+
+    return re.search(rf"\[\S+ instructions\]\n{re.escape(goal)}\n", text) is not None
 
 
 def message_text(value: object) -> str:
@@ -285,6 +300,8 @@ class SampleProvider(QueuedInferenceServer):
         if sample.role == "child":
             self.remaining["root"] = deque(("first",))
         self.frames: dict[CaseKey, tuple[str, ...]] = {}
+        # Roles whose next request is the text answer that ends their Inference.
+        self.ending: set[str] = set()
 
     def _answer_outside_the_script(
         self, request: ProviderRequest
@@ -295,23 +312,27 @@ class SampleProvider(QueuedInferenceServer):
         messages = payload.get("messages", [])
         if not isinstance(messages, list):
             raise ValueError("Provider request has no messages")
+        # The native prompt states the instructions in its standing context.
         user_text = "\n".join(
             message_text(message.get("content"))
             for message in messages
-            if isinstance(message, dict) and message.get("role") == "user"
+            if isinstance(message, dict) and message.get("role") in {"system", "user"}
         )
         role = (
             "root"
-            if f"me.goal = {json.dumps(ROOT_GOAL)}" in user_text
+            if instructed(user_text, ROOT_GOAL)
             else "child"
-            if f"me.goal = {json.dumps(CHILD_GOAL)}" in user_text
+            if instructed(user_text, CHILD_GOAL)
             else "Personal"
         )
         phases = self.remaining.get(role)
-        if not phases:
-            return ExecutePythonTurn(summary="Idle.", code="await suspend()\n")
+        if role in self.ending or not phases:
+            self.ending.discard(role)
+            return "Idle."
         phase = phases.popleft()
         key = CaseKey(self.sample.level, role, phase)
+        if ends_inference(key, self.sample):
+            self.ending.add(role)
         self.frames[key] = tuple(
             message_text(message.get("content"))
             for message in messages
@@ -336,23 +357,38 @@ def browser_assets(session: ValidationHostSession) -> None:
         target.symlink_to(installed, target_is_directory=True)
 
 
+async def speak_to_personal(
+    client: httpx.AsyncClient, personal_id: str, request_id: str
+) -> None:
+    response = await client.post(
+        f"/api/v1/contexts/{personal_id}/channels/{operator_channel_id(ContextId(personal_id))}/messages",
+        json={"message": "Check the available references."},
+        headers={"Idempotency-Key": request_id, "X-Request-ID": request_id},
+    )
+    response.raise_for_status()
+
+
+async def parked(client: httpx.AsyncClient, context_id: str) -> bool:
+    response = await client.get(f"/ui-api/v1/contexts/{context_id}/inferences")
+    response.raise_for_status()
+    runs = response.json().get("items", [])
+    # The Agent ended its Inference with text: nothing runs until it is spoken to.
+    return bool(runs) and all(run["phase"] == "succeeded" for run in runs)
+
+
 async def validate_lifecycle(
     client: httpx.AsyncClient, context_id: str, step: int
 ) -> bool:
-    response = await client.get(f"/ui-api/v1/contexts/{context_id}/runs")
+    response = await client.get(
+        f"/ui-api/v1/contexts/{context_id}/code-runs", params={"limit": 100}
+    )
     response.raise_for_status()
-    document = response.json()
-    runs = document.get("items", [])
-    owners: dict[int, str] = {}
-    for run in runs:
-        run_id = run["run_id"]
-        response = await client.get(
-            f"/ui-api/v1/contexts/{context_id}/runs/{run_id}/steps"
-        )
-        response.raise_for_status()
-        for item in response.json().get("items", []):
-            owners[item["step_seq"]] = run_id
-    if not set(range(step + 1)) <= owners.keys():
+    # Each phase is one CodeRun, in Context order, owned by its Inference.
+    owners = [
+        item["inference_id"]
+        for item in sorted(response.json()["items"], key=lambda item: item["number"])
+    ]
+    if len(owners) < step + 1:
         return False
     if (step >= 1 and owners[0] != owners[1]) or (step == 2 and owners[1] == owners[2]):
         raise ValueError("Sample rendered at an unexpected execution boundary")
@@ -411,7 +447,7 @@ async def render_sample(
     repository: Path,
     template: Path | None,
 ) -> RenderCase:
-    level = case.key.level
+    level = "-".join((case.key.level, case.key.role, case.key.phase))
     provider = SampleProvider(case.key)
     with provider:
         session = ValidationHostSession(
@@ -433,12 +469,9 @@ async def render_sample(
             browser_assets(session)
             if template is not None:
                 session.host.import_prepared_instance(template)
-                session.host.write_overlay({"ablation": {"level": level}})
                 await session.host.read_token()
             else:
-                await session.host.prepare(
-                    session.settings.provider, {"ablation": {"level": level}}
-                )
+                await session.host.prepare(session.settings.provider, {})
             await write_scripted_models(
                 session.host.instance_dir, provider.port, (ScriptedModel(),)
             )
@@ -457,20 +490,27 @@ async def render_sample(
                     headers={"Authorization": f"Bearer {session.host.token}"},
                     timeout=None,  # noqa: S113 - the validation phase owns the budget
                 ) as client:
+                    personal_id: str | None = None
                     if case.key.role == "Personal":
                         response = await client.get("/ui-api/v1/personal-context")
                         response.raise_for_status()
                         personal_id = response.json()["context_id"]
-                        response = await client.post(
-                            f"/api/v1/contexts/{personal_id}/channels/{operator_channel_id(ContextId(personal_id))}/messages",
-                            json={"message": "Check the available references."},
-                            headers={
-                                "Idempotency-Key": f"references-{level}",
-                                "X-Request-ID": f"references-{level}",
-                            },
+                        await speak_to_personal(
+                            client, personal_id, f"references-{level}"
                         )
-                        response.raise_for_status()
+                    awaiting_wake = (
+                        personal_id is not None and case.key.phase == "woken"
+                    )
                     while True:
+                        if (
+                            awaiting_wake
+                            and personal_id is not None
+                            and await parked(client, personal_id)
+                        ):
+                            await speak_to_personal(
+                                client, personal_id, f"references-{level}-wake"
+                            )
+                            awaiting_wake = False
                         files = tuple(
                             session.host.instance_dir.glob(
                                 "contexts/*/shared/reference.json"

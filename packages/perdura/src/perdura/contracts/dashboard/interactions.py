@@ -8,7 +8,12 @@ from perdura.abi.plugin.interaction_protocol import (
     InteractionResponse,
 )
 from perdura.abi.plugin.ownership import OwnerScopeKind
-from perdura.primitive.identities import ChannelId, ContextId, MessageId, RunId
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    InferenceAddress,
+    MessageId,
+)
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -95,7 +100,8 @@ class DashboardInteractionResult(BaseModel):
 
     status: str
     context_id: ContextId
-    run_id: RunId
+    # None for a card a CodeRun or a subscription raised, which no Inference owns.
+    inference_id: InferenceAddress | None
     message_id: MessageId
     name: str | None = None
     decision: str | None = None

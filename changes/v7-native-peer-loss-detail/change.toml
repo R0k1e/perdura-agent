@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-peer-loss-detail"
+
+[change.source]
+kind = "human_direction"
+summary = "The repository owner authorized completing the v7 native Runtime refactor. Native sandbox-silence recovery exposed an interrupted CodeRun whose transport failure lost its known reason at settlement."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 Runtime and its corrective members on the temporary async Runtime trial branch."
+
+[change.contract]
+version = 1
+approved_base = "3ab35f4d82cea4d060ceda553acab8022c4644d0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An unreachable sandbox peer remains named in native interrupted CodeRun settlement evidence."
+acceptance = ["A typed peer-unreachable sandbox crash during namespace publication settles the CodeRun as interrupted with a fixed Agent-facing detail that names the unreachable sandbox.", "No task identity, process identity, raw tool content or transport diagnostic is copied into the persisted peer-loss detail.", "The existing broken residency recovery, operation reconciliation, cancellation precedence and unrelated crash handling remain correct."]
+
+[change.contract.autonomy]
+allowed = ["Retain the existing typed peer-loss cause through native CodeRun interruption settlement and verify the existing recovery path."]
+requires_confirmation = ["Creating a new failure taxonomy, changing recovery policy or broadening the sandbox authority."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Preserve typed sandbox peer-loss evidence through CodeRun fallback and verify both the peer-loss and generic transport recovery settlements."

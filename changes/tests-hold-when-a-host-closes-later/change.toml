@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "tests-hold-when-a-host-closes-later"
+
+[change.source]
+kind = "agent_direction"
+summary = "The search for tests that open a real chat or mail account found two more tests whose result depends on how soon their Host closes: one reads the totals of an Agent before the inference that its reminder starts, and one attaches a chat whose first message has no answer in the script."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 as part of the repair of tests that fail on Linux. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test that the search shows to depend on how soon its Host closes decides by what it states."
+acceptance = ["The totals of an Agent are read after the inference that its reminder starts.", "The first message of an attached chat has an answer in the script.", "Each repaired test fails before its repair and passes after it when the Host stays open longer."]
+
+[change.contract.autonomy]
+allowed = ["Extend shared test helpers"]
+requires_confirmation = ["A change of product behaviour"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Repair the two tests that fail when a Host stays open longer before it closes."

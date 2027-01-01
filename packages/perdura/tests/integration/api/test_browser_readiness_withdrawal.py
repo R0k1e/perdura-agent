@@ -24,7 +24,7 @@ from perdura.infra.setup.playwright_runtime_probe import (
 )
 from playwright.async_api import async_playwright
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 _BROWSER_ROOT_NODE = "browser"
 

@@ -35,6 +35,7 @@ export const zhCNSettings = {
     "fields": {
       "diagnosticsTraceEnabled": {"title": "记录执行追踪", "description": ""},
       "diagnosticsRetentionMaxTraces": {"title": "保留追踪数量", "description": ""},
+      "diagnosticsRetentionMaxDiagnostics": {"title": "保留诊断记录数量", "description": ""},
       "diagnosticsEvaluationPreset": {"title": "评估记录", "description": "为评估采集额外的诊断记录。"},
       "userTimezone": {
         "title": "时区",
@@ -71,10 +72,6 @@ export const zhCNSettings = {
       "contextBudgetEstimatedFactor": {
         "title": "上下文预算（预估）",
         "description": "预计输入达到上下文窗口的此比例时压缩历史。"
-      },
-      "contextKeepSteps": {
-        "title": "完整保留的代码记录",
-        "description": "最近多少条代码记录不参与压缩；越多越占上下文。"
       },
       "observationWindow": {
         "title": "整理后保留的近期轮数",
@@ -202,7 +199,7 @@ export const zhCNSettings = {
       "checking": "检查中",
       "loadingLabel": "正在加载远程访问状态",
       "working": "处理中…",
-      "statusUnavailable": "无法加载服务器远程访问状态。",
+      "statusUnavailable": "无法加载服务器远程访问状态。这台电脑可能仍可从公网访问。",
       "hostOutputLabel": "主机输出",
       "actions": {
         "setup": "设置远程访问",
@@ -212,7 +209,7 @@ export const zhCNSettings = {
         "clientNotInstalled": "这台电脑还没装随处访问。",
         "daemonNotRunning": "此主机已安装随处访问，但尚未运行。",
         "deviceNotSignedIn": "此主机尚未登录随处访问。",
-        "daemonReady": "随处访问已就绪。",
+        "daemonReady": "Tailscale 正在运行。选择“随处访问”以开启远程访问。",
         "funnelAuthorizationRequired": "请先用该链接授权 HTTPS，然后重新开启随处访问。",
         "deviceAuthorizationRequired": "请用登录链接授权此设备。",
         "loginStartFailed": "无法在此主机上启动随处访问登录。",
@@ -222,10 +219,11 @@ export const zhCNSettings = {
         "funnelStatusMalformed": "Tailscale 返回的访问状态无效。",
         "funnelCommandFailed": "开启随处访问失败。",
         "funnelOriginNotReady": "正在开启公网入口，首次可能需要 1 分钟…",
-        "funnelOriginTimeout": "公网入口仍未就绪，请检查网络后重试。"
+        "funnelOriginTimeout": "公网入口仍未就绪，请检查网络后重试。",
+        "funnelClosingUnconfirmed": "尚未确认公网访问已关闭，这台电脑可能仍可从公网访问。Perdura 会继续尝试关闭。"
       },
-      "maybePublic": "仍可能有人从互联网访问这台电脑。请选择“仅本机”尝试关闭远程访问，然后点击“重新检查”。",
-      "publicUnconfirmed": "仍可能有人从互联网访问这台电脑。请在 Tailscale 中检查映射，然后点击“重新检查”。",
+      "maybePublic": "这台电脑可能仍可从互联网访问。请选择“仅本机”尝试关闭远程访问，然后点击“重新检查”。",
+      "publicUnconfirmed": "这台电脑可能仍可从互联网访问。请在 Tailscale 中检查映射，然后点击“重新检查”。",
       "connectAnotherDevice": "连接新设备",
       "openDashboardQr": "打开 Perdura Dashboard",
       "pairingCodeLabel": "配对码 {code}",
@@ -277,8 +275,8 @@ export const zhCNSettings = {
     "editThreshold": "修改",
     "alertThresholdHelp": "当用量达到套餐配额的这个百分比时，侧栏的状态行会变为警示状态。",
 
+    "saveDefaultFailed": "无法保存默认模型。",
     "saveRegistryFailed": "无法保存模型清单。",
-    "saveDefaultModelFailed": "无法保存默认模型。",
     "duplicateModelIds": "模型 ID 必须是唯一的。",
     "defaultsUnavailable": "默认模型元数据不可用。",
     "scopedUnavailable": "作用域模型设置不可用。",
@@ -337,6 +335,7 @@ export const zhCNSettings = {
   "scopedSection": {
     "retrySave": "重试保存",
     "reloadSettings": "重新加载设置并放弃草稿",
+    "reloadStoredSettings": "重新加载设置",
     "restartRequired": "新值会在下次启动 Perdura 时生效。",
     "restartTag": "重启后生效",
     "saveFailed": "无法保存{label}。",
@@ -349,6 +348,10 @@ export const zhCNSettings = {
   },
   "permissions": {
     "title": "权限",
+    "prohibitions": "工作区禁止项",
+    "noProhibitions": "此工作区没有生效的禁止项。",
+    "localProhibition": "本工作区",
+    "inheritedProhibition": "继承自 {workspace}",
     "presets": {
       "auto": "工作区可写",
       "readOnly": "只读",
@@ -372,6 +375,23 @@ export const zhCNSettings = {
     "alwaysAllow": "已永久允许的操作",
     "alwaysAllowHelp": "在审批卡片上选择“始终允许”的越界操作会列在这里，无论审批策略如何都直接放行，可随时撤销。",
     "alwaysAllowEmpty": "还没有永久允许的操作。",
+    "taskPermissions": "本次任务中已允许的操作",
+    "taskPermissionsHelp": "在审批卡片上选择“允许，本次任务中不再询问”的越界操作会按打开中的工作区或辅助 Agent 分组列在这里，在对应 Agent 关闭或你撤销前一直有效。",
+    "taskPermissionsEmpty": "当前没有仅限单次任务允许的权限。",
+    "taskPermissionsLoading": "正在加载任务权限…",
+    "taskPermissionsRetry": "重试",
+    "taskPermissionsGrantedAt": "于 {time} 允许",
+    "taskPermissionsRole": {
+      "personal": "主助手",
+      "workspace": "工作区",
+      "child": "辅助 Agent"
+    },
+    "taskPermissionsUnavailable": {
+      "one": "有 {count} 个 Agent 当前无法读取。",
+      "other": "有 {count} 个 Agent 当前无法读取。"
+    },
+    "taskPermissionsOpening": "{workspace} 仍在打开中，暂时无法读取其任务权限。",
+    "taskPermissionsUnreadableContext": "{workspace} 当前无法读取。",
     "escalationKind": {
       "write-outside": "写入工作区外的位置",
       "read-protected": "读取受保护的路径",

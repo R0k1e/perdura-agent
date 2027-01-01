@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "only-a-maintenance-changes-the-prefix"
+
+[change.source]
+kind = "agent_direction"
+summary = "A Context's model requests lose their cached prefix as facts change, edits settle and the tail fills."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "b9b72a86f2e41586053a7288899d81c28ee57718" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Only published Maintenance changes the sent prefix, apart from a program upgrade."
+acceptance = ["Compare adjacent requests across changes and restarts on a Host.", "Verify the tail marker on the Anthropic route."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The observation window and budget govern Maintenance and retention."
+acceptance = ["Check the high mark, the newest ten steps, large steps, failed Maintenance and history.", "Count released steps after upgrade at revision 7."]
+
+[change.contract.autonomy]
+allowed = ["Update settings, storage, instructions, tests and architecture within these outcomes"]
+requires_confirmation = ["A change to third-party Plugin interfaces"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reproduce the failures, freeze the prefix, publish the retained suffix and verify the request boundaries."

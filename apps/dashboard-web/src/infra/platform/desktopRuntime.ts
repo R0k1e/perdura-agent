@@ -61,6 +61,11 @@ export function runtimeOutputText(status: DesktopRuntimeStatus): string {
   return status.output.map((line) => line.message).join("\n");
 }
 
+/** How far a conversion is, while that is the last thing the Runtime said. */
+export function runtimeUpgradeProgress(status: DesktopRuntimeStatus): string | null {
+  return status.output.at(-1)?.message.split("[upgrade progress] ")[1] ?? null;
+}
+
 export async function readDesktopRuntimeStatus(): Promise<DesktopRuntimeStatus> {
   const core = await import("@tauri-apps/api/core");
   return core.invoke<DesktopRuntimeStatus>(DESKTOP_RUNTIME_STATUS_COMMAND);

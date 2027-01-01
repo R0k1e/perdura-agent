@@ -15,11 +15,13 @@ import anyio
 import httpx
 import pytest
 from anyio.abc import TaskGroup
+from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -27,20 +29,16 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.infra.runtime.context_observer_supervisor import ObserverRestartPolicy
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
-from perdura.infra.telemetry.capture import resolve_trace_database_path
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
-    RuntimeDiagnosticReads,
+    RuntimeDiagnosticFileReader,
+    RuntimeDiagnosticFileStore,
     RuntimeDiagnosticSink,
-    SQLiteRuntimeDiagnosticStore,
+    resolve_runtime_diagnostic_file_path,
 )
 from perdura.primitive.identities import ContextId
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.host"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
 
 _HEARTBEAT = RuntimeDiagnosticCode.HOST_HEARTBEAT_OVERDUE.value
 _RESIDENCY = RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED.value
@@ -74,13 +72,8 @@ async def _until_groups(
 
 
 def _stored(root: Path, code: RuntimeDiagnosticCode) -> int:
-    store = SQLiteRuntimeDiagnosticStore(
-        resolve_trace_database_path(root), retention_max_records=1, read_only=True
-    )
-    try:
-        return sum(record.code is code for record in store.list_records())
-    finally:
-        store.close()
+    store = RuntimeDiagnosticFileReader(resolve_runtime_diagnostic_file_path(root))
+    return sum(record.code is code for record in store.list_records())
 
 
 async def test_a_heartbeat_another_host_run_missed_is_not_attention(
@@ -93,9 +86,9 @@ async def test_a_heartbeat_another_host_run_missed_is_not_attention(
         self: BindableRuntimeDiagnosticSink,
         target: RuntimeDiagnosticSink,
         *,
-        reads: RuntimeDiagnosticReads | None = None,
+        latest: RuntimeDiagnosticFileStore | None = None,
     ) -> None:
-        original_bind(self, target, reads=reads)
+        original_bind(self, target, latest=latest)
         bound.append(self)
 
     monkeypatch.setattr(BindableRuntimeDiagnosticSink, "bind", bind)
@@ -119,6 +112,15 @@ async def test_a_heartbeat_another_host_run_missed_is_not_attention(
             attention = await _attention(next_run.http)
             assert _groups(attention, _HEARTBEAT, None) == []
             assert _stored(root, RuntimeDiagnosticCode.HOST_HEARTBEAT_OVERDUE) == 1
+
+
+_WATCH_INBOX = code_tool_turn(
+    "Watch the inbox.",
+    """await events.subscribe(
+    source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
+    name="the inbox changed",
+)""",
+)
 
 
 async def test_a_residency_failure_leaves_attention_once_its_context_opens(
@@ -156,7 +158,7 @@ async def test_a_residency_failure_leaves_attention_once_its_context_opens(
     monkeypatch.setattr(EventSourceBindingRuntime, "start", hold_reopen)
     root = tmp_path / "instance"
     async with (
-        scripted_inference(root, monkeypatch, ()),
+        scripted_inference(root, monkeypatch, (_WATCH_INBOX, "Watching.")),
         open_lane_host(root) as host,
     ):
         created = await host.http.post(
@@ -166,15 +168,18 @@ async def test_a_residency_failure_leaves_attention_once_its_context_opens(
         )
         assert created.status_code == 200, created.text
         context_id = created.json()["context_id"]
+        # A Context at rest has no observers. One that watches a folder keeps
+        # them, so the change below reaches them.
+        await post_directed_message(host, context_id, "Watch the inbox")
         snapshot = await wait_for_context_state(
             host_server_state(host.app),
             context_id=context_id,
-            predicate=lambda _snapshot: True,
-            what="the new Context to be readable",
+            predicate=lambda state: bool(state.subscriptions)
+            and state.latest_phase is RunPhase.SUCCEEDED,
+            what="the Context to watch its inbox",
         )
-        # Its observers watch the log from here on, so the change below reaches
-        # them.
-        await bound.setdefault(ContextId(context_id), anyio.Event()).wait()
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await bound.setdefault(ContextId(context_id), anyio.Event()).wait()
 
         failed = anyio.Event()
         release = anyio.Event()

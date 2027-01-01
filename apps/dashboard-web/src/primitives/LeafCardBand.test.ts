@@ -9,13 +9,12 @@ import { useStyledPage } from "@/styles/testUtils";
 // Settings model rows share a flat list surface. Selection changes the visible
 // panel fill without shifting content or adding an ornamental edge.
 
-const TONES: readonly LeafCardTone[] = ["active", "danger", "done", "neutral", "wait"];
+const TONES: readonly LeafCardTone[] = ["danger", "done", "neutral", "wait"];
 const SELECTION_STATES = [false, true] as const;
 
 function leafCaseMarkup(tone: LeafCardTone, selected: boolean): string {
   const leaf = renderToStaticMarkup(
     createElement(LeafCard, {
-      as: "div",
       className: "settings-list-item settings-model-list-item",
       selected,
       tone,

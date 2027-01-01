@@ -1,8 +1,7 @@
 """Which Data Plane sections an ordinary transcript admits.
 
 One predicate, used by the canonical assembly and by recorded reconstruction.
-Renderers do not branch on ablation level names, and they do not read section
-prose. A state-projecting presentation returns its sections unchanged.
+Renderers do not read section prose. A state-projecting presentation returns its sections unchanged.
 
 Ordinary input admits required normative definition and instruction sections,
 and the invocation and recovery sections the execution contract requires. An
@@ -12,8 +11,9 @@ the body its typed producer recorded.
 
 from __future__ import annotations
 
+from typing import Protocol
+
 from perdura.abi.notice.agent_context import (
-    AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
     AgentDataPlaneSectionKindValue,
     SectionPlacement,
@@ -21,14 +21,13 @@ from perdura.abi.notice.agent_context import (
 )
 
 # Roles the execution contract still has to show when no directory is projected.
-# Instructions are state. Goal, model and definition changes are notices.
+# Instructions are state. Model and definition changes are notices.
 # Invocation and namespace recovery carry boundary feedback, not an inventory.
 _REQUIRED_STATE_ROLES = frozenset(
     {
         AgentDataPlaneSectionKind.INSTRUCTIONS.value,
         AgentDataPlaneSectionKind.INVOCATION.value,
         AgentDataPlaneSectionKind.NAMESPACE_RECOVERY.value,
-        "goal_state",
         "model_change",
         "definition_change",
     }
@@ -51,10 +50,18 @@ def section_kind_value(kind: AgentDataPlaneSectionKindValue) -> str:
     return kind.value if isinstance(kind, AgentDataPlaneSectionKind) else kind
 
 
-def present_sections(
-    sections: tuple[AgentDataPlaneSection, ...],
+class PlacedSection(Protocol):
+    @property
+    def kind(self) -> AgentDataPlaneSectionKindValue: ...
+
+    @property
+    def placement(self) -> SectionPlacement: ...
+
+
+def present_sections[T: PlacedSection](
+    sections: tuple[T, ...],
     presentation: TranscriptPresentation,
-) -> tuple[AgentDataPlaneSection, ...]:
+) -> tuple[T, ...]:
     """The sections this presentation may put in a transcript request.
 
     Admission is the section's kind and placement. The predicate does not
@@ -67,7 +74,7 @@ def present_sections(
     return tuple(section for section in sections if _ordinary_admits(section))
 
 
-def _ordinary_admits(section: AgentDataPlaneSection) -> bool:
+def _ordinary_admits(section: PlacedSection) -> bool:
     value = section_kind_value(section.kind)
     if value.endswith(_CHANGES_SUFFIX):
         return value[: -len(_CHANGES_SUFFIX)] in _NORMATIVE_CHANGE_BASES

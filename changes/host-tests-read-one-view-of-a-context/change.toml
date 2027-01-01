@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "host-tests-read-one-view-of-a-context"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the consolidation plan, line B on the Context side: tests of a running Host say what happened in a Context without naming how the Context is stored."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost. Drafts of this change were written in a clone and are brought in after this record."
+
+[change.contract]
+version = 1
+approved_base = "360320df36e7bfcf27e78d0b70982d0c8bc0e434" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test of a running Host reads a Context through one test view, so a change of how Contexts are stored changes only that view."
+acceptance = ["Each moved test checks what it checked before.", "The moved tests name neither the stored state nor its partitions.", "The product does not change."]
+
+[change.contract.autonomy]
+allowed = ["Add and change test helpers and tests"]
+requires_confirmation = ["The product changes", "A test is deleted whose behaviour no other test proves"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add the view, then move the tests that wait on a Context to it."

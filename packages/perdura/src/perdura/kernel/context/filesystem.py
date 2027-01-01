@@ -10,11 +10,8 @@ from typing import Self
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.reference_input import REFERENCE_INPUTS_DIRECTORY
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    PermissionLevel,
-    PermissionRequirement,
-)
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionLevel, PermissionRequirement
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceBinding,
     FilesystemSourceRegistry,
@@ -201,14 +198,6 @@ class ContextFilesystemProjection(BaseModel):
         return ResolvedContextPath(
             requested_path=requested_path, root=root, source=candidate, access=access
         )
-
-    def resolve_path(
-        self,
-        requested_path: Path,
-        *,
-        required_access: FileAccess = FileAccess.READ_ONLY,
-    ) -> Path:
-        return self.resolve(requested_path, required_access=required_access).source
 
 
 class ContextFilesystemRoots(BaseModel):

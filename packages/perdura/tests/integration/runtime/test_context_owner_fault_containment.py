@@ -5,11 +5,13 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.instance_rows import views
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.queued_inference import scripted_inference
+from helpers.rejected_commits import accept_commits, reject_commits
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -32,20 +34,18 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.infra.plugin.message_definition_package import (
-    PinnedPluginMessageDefinitionPublicationLoader,
-)
+from perdura.infra.runtime import context_artifacts
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
-    SQLiteRuntimeDiagnosticStore,
+    RuntimeDiagnosticFileStore,
 )
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.models import ContextDeclarations
+from perdura.kernel.context.rows import context_of
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
     ChangeContextSettings,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
@@ -68,10 +68,7 @@ from perdura.primitive.identities import (
 )
 from returns.result import Failure
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.context"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 async def provision(opened: NativeExternalRuns, owner: ContextId) -> None:
@@ -85,7 +82,7 @@ async def provision(opened: NativeExternalRuns, owner: ContextId) -> None:
             layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
             operation_id=OperationId(f"provision:{owner}"),
             title=str(owner),
-            goal="Owner isolation",
+            instructions="Owner isolation",
             initial_declarations=ContextDeclarations(),
             initial_responsible=responsible_descriptor(owner),
             parent_endpoint=responsible_descriptor(parent),
@@ -96,7 +93,7 @@ async def provision(opened: NativeExternalRuns, owner: ContextId) -> None:
 async def settings_command(
     opened: NativeExternalRuns, owner: ContextId, key: str, model: str
 ) -> Command:
-    state = await opened.contexts.snapshot(owner)
+    state = await view_context(opened.contexts, owner)
     command_id = CommandId(key)
     return Command(
         command_id=command_id,
@@ -114,12 +111,6 @@ async def settings_command(
             ),
         ),
     )
-
-
-def reject_next_commit(path: Path) -> None:
-    with sqlite_transaction(path) as connection:
-        connection.execute("""CREATE TRIGGER reject_actor_state_root BEFORE UPDATE ON actor_state_root
-            BEGIN SELECT RAISE(ABORT, 'injected owner commit failure'); END""")
 
 
 @pytest.mark.anyio
@@ -145,23 +136,23 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
     async with native_external_runs(tmp_path) as opened:
         await provision(opened, owner)
         await provision(opened, sibling)
-        before = await opened.contexts.snapshot(owner)
+        before = await view_context(opened.contexts, owner)
         command = await settings_command(
             opened, owner, "faulting-write", "never-committed"
         )
-        reject_next_commit(context_store_path(tmp_path, owner))
+        reject_commits(context_store_path(tmp_path, owner))
         with pytest.raises(ActorFaultedError):
             await opened.contexts.submit(
                 owner, command, deadline=create_local_deadline(5)
             )
         with pytest.raises(ContextRuntimeUnavailableError) as unavailable:
-            await opened.contexts.snapshot(owner)
+            opened.contexts.require_available(owner)
         assert isinstance(unavailable.value.__cause__, MessageLogOperationFailed)
         if cancel_owner_cleanup:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await cleanup_finished.wait()
             with pytest.raises(ContextRuntimeUnavailableError) as after_cleanup:
-                await opened.contexts.snapshot(owner)
+                opened.contexts.require_available(owner)
             assert after_cleanup.value.__cause__ is unavailable.value.__cause__
         service = ContextLifecycleUseCases(
             opened.bootstrap.runtime, wait_timeout_seconds=1
@@ -185,16 +176,15 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
             sibling, sibling_command, deadline=create_local_deadline(5)
         )
         assert (
-            await opened.contexts.snapshot(sibling)
+            await view_context(opened.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy-model"
         sibling_committed = True
         assert opened.instance.control_plane_fault is None
-        with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-            connection.execute("DROP TRIGGER reject_actor_state_root")
+        accept_commits(context_store_path(tmp_path, owner))
     assert sibling_committed
     monkeypatch.setattr(SQLiteMessageLog, "close", original_close)
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        assert await reopened.contexts.snapshot(owner) == before
+        assert await view_context(reopened.contexts, owner) == before
         recovered_command = await settings_command(
             reopened, owner, "recovered-write", "recovered-model"
         )
@@ -202,10 +192,10 @@ async def test_sqlite_fault_quarantines_only_its_context_and_restart_recovers(
             owner, recovered_command, deadline=create_local_deadline(5)
         )
         assert (
-            await reopened.contexts.snapshot(owner)
+            await view_context(reopened.contexts, owner)
         ).record.declarations.settings.default_model_id == "recovered-model"
         assert (
-            await reopened.contexts.snapshot(sibling)
+            await view_context(reopened.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy-model"
 
 
@@ -232,7 +222,7 @@ async def test_command_identity_conflict_keeps_the_owner_healthy(
                 owner, changed, deadline=create_local_deadline(5)
             )
         assert (
-            await opened.contexts.snapshot(owner)
+            await view_context(opened.contexts, owner)
         ).record.declarations.settings.default_model_id == "first-model"
         next_command = await settings_command(
             opened, owner, "next-command", "next-model"
@@ -241,7 +231,7 @@ async def test_command_identity_conflict_keeps_the_owner_healthy(
             owner, next_command, deadline=create_local_deadline(5)
         )
         assert (
-            await opened.contexts.snapshot(owner)
+            await view_context(opened.contexts, owner)
         ).record.declarations.settings.default_model_id == "next-model"
 
 
@@ -278,7 +268,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
             instance_settings_command(opened, "instance-next", "last-model")
         )
         before = opened.instance.state
-        reject_next_commit(tmp_path / "instance.db")
+        reject_commits(tmp_path / "instance.db")
         with pytest.raises(MessageLogOperationFailed):
             await opened.instance.submit_instance(
                 instance_settings_command(opened, "instance-fault", "not-committed")
@@ -289,8 +279,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
             boundary_error_from_exception(cause), UnavailableBoundaryError
         )
         assert opened.instance.state == before
-        with sqlite_transaction(tmp_path / "instance.db") as connection:
-            connection.execute("DROP TRIGGER reject_actor_state_root")
+        accept_commits(tmp_path / "instance.db")
         with pytest.raises(ActorFaultedError) as later:
             await opened.instance.submit_instance(
                 instance_settings_command(opened, "instance-after-fault", "not-retried")
@@ -306,11 +295,11 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
             owner, context_command, deadline=create_local_deadline(5)
         )
         assert (
-            await opened.contexts.snapshot(owner)
+            await view_context(opened.contexts, owner)
         ).record.declarations.settings.default_model_id == "context-model"
     async with native_external_runs(tmp_path, recover=True) as reopened:
         assert reopened.instance.control_plane_fault is None
-        assert reopened.instance.state == before
+        assert views(reopened.instance.state) == views(before)
         await reopened.instance.submit_instance(
             instance_settings_command(
                 reopened, "instance-after-restart", "recovered-instance-model"
@@ -321,7 +310,7 @@ async def test_instance_fault_is_stable_while_contexts_keep_serving(
             == "recovered-instance-model"
         )
         assert (
-            await reopened.contexts.snapshot(owner)
+            await view_context(reopened.contexts, owner)
         ).record.declarations.settings.default_model_id == "context-model"
 
 
@@ -335,14 +324,14 @@ async def test_ambient_lifetime_cancellation_still_closes_native_owners(
         with anyio.CancelScope() as lifetime:
             async with native_external_runs(tmp_path) as opened:
                 await provision(opened, owner)
-                before = await opened.contexts.snapshot(owner)
+                before = await view_context(opened.contexts, owner)
                 lifetime.cancel()
                 await anyio.sleep_forever()
                 continued_after_cancellation = True
         assert lifetime.cancelled_caught
     assert not continued_after_cancellation
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        assert await reopened.contexts.snapshot(owner) == before
+        assert await view_context(reopened.contexts, owner) == before
         command = await settings_command(
             reopened, owner, "after-ambient-cancellation", "recovered"
         )
@@ -350,7 +339,7 @@ async def test_ambient_lifetime_cancellation_still_closes_native_owners(
             owner, command, deadline=create_local_deadline(5)
         )
         assert (
-            await reopened.contexts.snapshot(owner)
+            await view_context(reopened.contexts, owner)
         ).record.declarations.settings.default_model_id == "recovered"
 
 
@@ -361,24 +350,24 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
 ) -> None:
     owner, sibling = ContextId("cancelled-opening"), ContextId("startup-sibling")
     diagnostics: list[RuntimeDiagnosticDraft] = []
-    original_publish = SQLiteRuntimeDiagnosticStore.publish
+    original_publish = RuntimeDiagnosticFileStore.publish
 
     def capture(sink, diagnostic):
         diagnostics.append(diagnostic)
         original_publish(sink, diagnostic)
 
-    monkeypatch.setattr(SQLiteRuntimeDiagnosticStore, "publish", capture)
-    original_load = PinnedPluginMessageDefinitionPublicationLoader.load_current
+    monkeypatch.setattr(RuntimeDiagnosticFileStore, "publish", capture)
+    original = context_artifacts.require_context_packages
+    # The packages are checked on the thread of the store, which has no loop.
+    cancelled = anyio.get_cancelled_exc_class()
 
-    async def cancel_owner_opening(loader, state):
-        if isinstance(state, ContextState) and state.record.context_id == owner:
-            raise anyio.get_cancelled_exc_class()()
-        return await original_load(loader, state)
+    def cancel_owner_opening(rows, catalog, *, builtin_names):
+        if context_of(rows).context_id == owner:
+            raise cancelled()
+        original(rows, catalog, builtin_names=builtin_names)
 
     monkeypatch.setattr(
-        PinnedPluginMessageDefinitionPublicationLoader,
-        "load_current",
-        cancel_owner_opening,
+        context_artifacts, "require_context_packages", cancel_owner_opening
     )
     sibling_committed = False
     async with native_external_runs(tmp_path) as opened:
@@ -406,15 +395,13 @@ async def test_owner_local_startup_cancellation_does_not_cancel_siblings(
             if entry.intent.context_id == owner
         )
     assert sibling_committed
-    monkeypatch.setattr(
-        PinnedPluginMessageDefinitionPublicationLoader, "load_current", original_load
-    )
+    monkeypatch.setattr(context_artifacts, "require_context_packages", original)
     async with native_external_runs(tmp_path, recover=True) as reopened:
         ready = await reopened.provisioning.create(retained)
         assert ready.intent == retained
-        assert (await reopened.contexts.snapshot(owner)).record.context_id == owner
+        assert (await view_context(reopened.contexts, owner)).record.context_id == owner
         assert (
-            await reopened.contexts.snapshot(sibling)
+            await view_context(reopened.contexts, sibling)
         ).record.declarations.settings.default_model_id == "healthy"
 
 
@@ -442,7 +429,7 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
             path = f"/ui-api/v1/contexts/{owner}"
             before = await host.http.get(path)
             assert before.status_code == 200, before.text
-            reject_next_commit(context_store_path(tmp_path, owner))
+            reject_commits(context_store_path(tmp_path, owner))
             failed = await host.http.patch(
                 path,
                 json={
@@ -478,17 +465,16 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
                 ]
                 assert len(groups) == 1
                 assert groups[0]["context_id"] == owner
-                assert groups[0]["run_id"] is None
+                assert groups[0]["inference_id"] is None
             sibling = await host.http.get("/ui-api/v1/personal-context")
             assert sibling.status_code == 200, sibling.text
-            with sqlite_transaction(context_store_path(tmp_path, owner)) as connection:
-                connection.execute("DROP TRIGGER reject_actor_state_root")
+            accept_commits(context_store_path(tmp_path, owner))
             still_unavailable = await host.http.get(path)
             assert still_unavailable.status_code == 503, still_unavailable.text
             personal = sibling.json()["context_id"]
-            completion = await host.http.get(f"/api/v1/contexts/{personal}/completion")
-            assert completion.status_code == 200, completion.text
-            assert completion.json()["context_id"] == personal
+            scheduling = await host.http.get(f"/api/v1/contexts/{personal}/state")
+            assert scheduling.status_code == 200, scheduling.text
+            assert scheduling.json()["context_id"] == personal
             assert (
                 len(
                     [

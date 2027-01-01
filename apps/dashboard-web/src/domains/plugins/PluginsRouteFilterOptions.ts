@@ -166,23 +166,11 @@ export const PLUGIN_STATUS_FILTERS = [
 
 export type PluginStatusFilter = (typeof PLUGIN_STATUS_FILTERS)[number];
 
-export type PluginCatalogFilters = Readonly<{
-  status: PluginStatusFilter;
-}>;
-
 export type PluginCatalogFilterOption = Readonly<{
   count: number;
   id: PluginStatusFilter;
   label: string;
 }>;
-
-export type PluginCatalogFilterOptions = Readonly<{
-  statuses: readonly PluginCatalogFilterOption[];
-}>;
-
-export const DEFAULT_PLUGIN_CATALOG_FILTERS: PluginCatalogFilters = Object.freeze({
-  status: "all",
-});
 
 const STATUS_FILTER_KEYS = {
   all: "plugins.filters.all",
@@ -216,10 +204,10 @@ function matchesStatus(status: PluginInstanceStatus, filter: PluginStatusFilter)
 export function pluginMatchesCatalogFilters(
   family: DashboardPluginCatalogFamilyViewOutput,
   bindings: PluginBindingsViewOutput,
-  filters: PluginCatalogFilters,
+  status: PluginStatusFilter,
   searchQuery: string,
 ): boolean {
-  if (!matchesStatus(pluginInstanceStatus(family, bindings), filters.status)) {
+  if (!matchesStatus(pluginInstanceStatus(family, bindings), status)) {
     return false;
   }
   const query = searchQuery.trim().toLocaleLowerCase();
@@ -239,13 +227,11 @@ export function pluginMatchesCatalogFilters(
 export function buildPluginCatalogFilterOptions(
   packages: readonly DashboardPluginCatalogFamilyViewOutput[],
   bindings: PluginBindingsViewOutput,
-): PluginCatalogFilterOptions {
+): readonly PluginCatalogFilterOption[] {
   const statuses = packages.map((family) => pluginInstanceStatus(family, bindings));
-  return {
-    statuses: PLUGIN_STATUS_FILTERS.map((filter) => ({
-      count: statuses.filter((status) => matchesStatus(status, filter)).length,
-      id: filter,
-      label: t(STATUS_FILTER_KEYS[filter]),
-    })),
-  };
+  return PLUGIN_STATUS_FILTERS.map((filter) => ({
+    count: statuses.filter((status) => matchesStatus(status, filter)).length,
+    id: filter,
+    label: t(STATUS_FILTER_KEYS[filter]),
+  }));
 }

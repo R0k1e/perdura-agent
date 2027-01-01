@@ -34,7 +34,6 @@ from perdura.abi.tool.specification import (
 from perdura.infra.runtime.sandbox.bootstrap_commands import (
     build_module_obj,
     instantiate_tool_from_spec,
-    load_inline_tool,
     plan_builtin_modules,
 )
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
@@ -278,26 +277,3 @@ def test_tool_class_resolves_from_its_admitted_package(tmp_path: Path) -> None:
     )
     assert isinstance(tool, _IntTool)
     assert tool(3) == 4
-
-
-def test_inline_tool_resolves_its_bound_package(tmp_path: Path) -> None:
-    package, _contract = _package_tool(tmp_path)
-    context = SandboxProcessContext(
-        context_id=ContextId("inline-context"),
-        run_id=RunId("inline-run"),
-        patch={},
-        workdir=str(tmp_path),
-        runtime_identity="inline-runtime",
-    )
-    name, tool = load_inline_tool(
-        {
-            "name": "answer",
-            "module": "runtime",
-            "cls": "SourceTool",
-            "package": package.model_dump(mode="json"),
-        },
-        ctx=context,
-    )
-    assert name == "answer"
-    assert isinstance(tool, _IntTool)
-    assert tool(8) == 9

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
-from typing import Annotated, Literal, Protocol
+from enum import Enum, StrEnum, auto
+from typing import Annotated, ClassVar, Literal, Protocol
 
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
+from perdura.abi.plugin.access_level import (
+    FilesystemObjectExtent,
+    PermissionLevel,
+)
 from perdura.abi.plugin.interaction_intent import InteractionIntent
 from perdura.abi.plugin.localized_text import LocalizedText
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -41,12 +45,6 @@ for a leaving and is not that teaching.
 """
 
 PERMISSIONS_METHODS = frozenset({"request_approval"})
-
-
-class PermissionLevel(StrEnum):
-    NONE = "none"
-    READ = "read"
-    READ_WRITE = "read_write"
 
 
 class PermissionDisclosure(StrEnum):
@@ -94,11 +92,6 @@ class PermissionObjectKind(StrEnum):
     SERVICE = "service"
 
 
-class FilesystemObjectExtent(StrEnum):
-    EXACT = "exact"
-    DIRECTORY = "directory"
-
-
 class MessagingCounterpartKind(StrEnum):
     EMAIL = "email"
     CHAT = "chat"
@@ -125,6 +118,24 @@ class PermissionRuleProvenance(StrEnum):
     APPROVED_REQUEST = "approved_request"
 
 
+class PermissionDecider(Enum):
+    """Who decides whether an object may be used.
+
+    Every member of ``PermissionObject`` states its own as ``decided_by``.
+    """
+
+    SANDBOX_MODE = auto()
+    """The sandbox mode with the approval policy and always-allow."""
+    RULE = auto()
+    """A stored rule: one that names the object, or one for all objects."""
+    NAMING_RULE = auto()
+    """Only a stored rule that names the object: the Context itself runs on it."""
+    PERSON = auto()
+    """A person on its card each time, and a stored rule that forbids it."""
+    NOBODY = auto()
+    """Nobody forbids it: the Agent itself runs on it."""
+
+
 class _PermissionObject(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -132,12 +143,14 @@ class _PermissionObject(BaseModel):
 
 
 class AllPermissionObjects(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.ALL] = PermissionObjectKind.ALL
 
 
 class FilesystemPermissionObject(FilesystemIdentity):
     """One actual filesystem identity with an explicit containment extent."""
 
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.SANDBOX_MODE
     kind: Literal[PermissionObjectKind.FILESYSTEM] = PermissionObjectKind.FILESYSTEM
     extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT
 
@@ -152,17 +165,20 @@ class FilesystemPermissionObject(FilesystemIdentity):
 
 
 class ContextPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NOBODY
     kind: Literal[PermissionObjectKind.CONTEXT] = PermissionObjectKind.CONTEXT
     context_id: ContextId
 
 
 class ChannelPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.CHANNEL] = PermissionObjectKind.CHANNEL
     context_id: ContextId
     channel_id: ChannelId
 
 
 class MessagingAccountPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.MESSAGING_ACCOUNT] = (
         PermissionObjectKind.MESSAGING_ACCOUNT
     )
@@ -174,6 +190,7 @@ class MessagingAccountPermissionObject(_PermissionObject):
 
 
 class MessagingCounterpartPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.MESSAGING_COUNTERPART] = (
         PermissionObjectKind.MESSAGING_COUNTERPART
     )
@@ -196,6 +213,7 @@ class MessagingCounterpartPermissionObject(_PermissionObject):
 
 
 class NetworkEndpointPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.SANDBOX_MODE
     kind: Literal[PermissionObjectKind.NETWORK_ENDPOINT] = (
         PermissionObjectKind.NETWORK_ENDPOINT
     )
@@ -212,6 +230,7 @@ class NetworkEndpointPermissionObject(_PermissionObject):
 
 
 class BrowserWorkspacePermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NAMING_RULE
     kind: Literal[PermissionObjectKind.BROWSER_WORKSPACE] = (
         PermissionObjectKind.BROWSER_WORKSPACE
     )
@@ -220,6 +239,7 @@ class BrowserWorkspacePermissionObject(_PermissionObject):
 
 
 class McpServerPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.MCP_SERVER] = PermissionObjectKind.MCP_SERVER
     owner: IMProfileOwner
     name: str = Field(min_length=1)
@@ -227,6 +247,7 @@ class McpServerPermissionObject(_PermissionObject):
 
 
 class PluginBindingPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.SANDBOX_MODE
     kind: Literal[PermissionObjectKind.PLUGIN_BINDING] = (
         PermissionObjectKind.PLUGIN_BINDING
     )
@@ -235,6 +256,7 @@ class PluginBindingPermissionObject(_PermissionObject):
 
 
 class PluginCatalogPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NAMING_RULE
     kind: Literal[PermissionObjectKind.PLUGIN_CATALOG] = (
         PermissionObjectKind.PLUGIN_CATALOG
     )
@@ -242,6 +264,7 @@ class PluginCatalogPermissionObject(_PermissionObject):
 
 
 class PythonEnvironmentPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NAMING_RULE
     kind: Literal[PermissionObjectKind.PYTHON_ENVIRONMENT] = (
         PermissionObjectKind.PYTHON_ENVIRONMENT
     )
@@ -258,6 +281,7 @@ class ExecutionEnvironmentPermissionObject(_PermissionObject):
     input, so a grant of one piped script is not a grant of another.
     """
 
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.SANDBOX_MODE
     kind: Literal[PermissionObjectKind.EXECUTION_ENVIRONMENT] = (
         PermissionObjectKind.EXECUTION_ENVIRONMENT
     )
@@ -278,6 +302,7 @@ class ExecutionEnvironmentPermissionObject(_PermissionObject):
 
 
 class SecretBindingPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.OPAQUE_BINDING] = (
         PermissionObjectKind.OPAQUE_BINDING
     )
@@ -292,6 +317,7 @@ class SecretBindingPermissionObject(_PermissionObject):
 
 
 class WebhookEndpointPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NAMING_RULE
     kind: Literal[PermissionObjectKind.WEBHOOK_ENDPOINT] = (
         PermissionObjectKind.WEBHOOK_ENDPOINT
     )
@@ -306,6 +332,15 @@ class RuntimeResourcePermissionObject(_PermissionObject):
     context_id: ContextId
     resource_kind: str = Field(min_length=1)
     resource_identity: str = Field(min_length=1)
+
+    @property
+    def decided_by(self) -> PermissionDecider:
+        # A Plugin names its own running work in free text, so an unknown kind
+        # is valid. The Host builds what a person answers through
+        # person_answered_object, which refuses a kind that is not listed.
+        if self.resource_kind in PERSON_ANSWERED_RESOURCES:
+            return PermissionDecider.PERSON
+        return PermissionDecider.NOBODY
 
 
 # Exact objects only the person's answer on their card authorizes: never the
@@ -357,14 +392,12 @@ def workspace_folder_object(
     )
 
 
-def is_person_answered_object(target: object) -> bool:
-    return (
-        isinstance(target, RuntimeResourcePermissionObject)
-        and target.resource_kind in PERSON_ANSWERED_RESOURCES
-    )
+def is_person_answered_object(target: PermissionObject) -> bool:
+    return target.decided_by is PermissionDecider.PERSON
 
 
 class ServicePermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.SERVICE] = PermissionObjectKind.SERVICE
     owner: IMProfileOwner
     service_identity: str = Field(min_length=1)
@@ -455,6 +488,8 @@ class PermissionActionKind(StrEnum):
     COMMAND = "command"
     WEB_REQUEST = "web_request"
     SUBSCRIPTION = "subscription"
+    PAGE = "page"
+    FILE = "file"
 
 
 class CommandOperation(StrEnum):
@@ -559,38 +594,69 @@ class SubscriptionSourceKind(StrEnum):
     """What a subscription a card asks for observes."""
 
     FILE = "file"
-    # A scheduled command: a timer subscription that runs a shell command.
+    # The wire name for an access requested by a subscription firing.
     SCHEDULED_COMMAND = "scheduled_command"
 
 
 class SubscriptionAction(BaseModel):
     """The subscription a card asks for, named by what it observes or runs.
 
-    A file watch asks at registration. A scheduled command asks when one of
-    its firings is refused, and the card's items name the refused access.
-    Allow once on it covers that subscription's observations and actions
-    until it is cancelled or the current goal settles.
+    A file watch asks at registration. A firing asks for access on the
+    subscription's card. Allow once covers the named access on later firings
+    of that subscription until cancellation, including across Host restarts.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal[PermissionActionKind.SUBSCRIPTION] = PermissionActionKind.SUBSCRIPTION
     source: SubscriptionSourceKind
-    # The folder a file watch observes, or the command a scheduled command runs.
+    # The watched folder or the action that requested access.
     target: str = Field(min_length=1)
-    # The subscription a scheduled command's card names: its label for
-    # people, or its id when it has none.
+    # The subscription label or its id.
     subscription: str | None = Field(default=None, min_length=1)
 
 
+class PageAction(BaseModel):
+    """The address a browser page goes to, as the person sees it on a card.
+
+    Allow once on it covers that page's traffic to ``host`` until the page
+    goes to another host or closes. Going to another host asks again.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[PermissionActionKind.PAGE] = PermissionActionKind.PAGE
+    url: str = Field(min_length=1)
+    host: str = Field(min_length=1)
+
+
+class FileAction(BaseModel):
+    """The file code opens, as the person sees it on a card.
+
+    Allow once on it covers what code then does through that opened file,
+    at the card's level, until the file is closed or the code's process ends.
+    Opening the file again asks again.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[PermissionActionKind.FILE] = PermissionActionKind.FILE
+    path: str = Field(min_length=1)
+
+
 PermissionAction = Annotated[
-    CommandAction | WebRequestAction | SubscriptionAction,
+    CommandAction | WebRequestAction | SubscriptionAction | PageAction | FileAction,
     Field(discriminator="kind"),
 ]
 
 # What a provider states about its request so a card can name it.
 type RequestDisplay = (
-    PluginRequestFacts | CommandAction | WebRequestAction | SubscriptionAction
+    PluginRequestFacts
+    | CommandAction
+    | WebRequestAction
+    | SubscriptionAction
+    | PageAction
+    | FileAction
 )
 
 
@@ -768,6 +834,12 @@ WRITABLE_ROOTS_ONLY_SENTENCE = (
     "directory and /tmp; no approval exists to ask for"
 )
 
+NON_INTERACTIVE_REFUSAL_SENTENCE = (
+    "This run is non-interactive, so nobody can be asked for approval; "
+    "authorize the required permission beforehand through workspace or "
+    "instance permissions, or run interactively"
+)
+
 
 class PermissionDeniedError(PermissionError):
     def __init__(
@@ -808,11 +880,7 @@ class PermissionCancelledError(PermissionDeniedError):
 
 
 class PermissionWaitDeferredError(PermissionCancelledError):
-    """The wait ended before a decision so the Step that made the call can end.
-
-    The call did not run and its card is still pending. A later decision is
-    delivered to the Context; it does not resume this call.
-    """
+    """v0.1.4 deferred authorization-wait error; deferred waits are retired so nothing raises this on current hosts."""
 
 
 class PermissionUnavailableReason(StrEnum):
@@ -832,7 +900,7 @@ class PermissionUnavailableError(PermissionError):
         self.reason = reason
         self.disclosure = disclosure
         super().__init__(
-            "Required authority is unavailable in non-interactive execution"
+            NON_INTERACTIVE_REFUSAL_SENTENCE
             if reason is PermissionUnavailableReason.NON_INTERACTIVE
             else "No live originating execution can request the required authority"
         )
@@ -840,7 +908,7 @@ class PermissionUnavailableError(PermissionError):
     @property
     def agent_sentence(self) -> str:
         return permission_refusal_sentence(
-            "Required permission is unavailable in non-interactive execution."
+            f"{NON_INTERACTIVE_REFUSAL_SENTENCE}."
             if self.reason is PermissionUnavailableReason.NON_INTERACTIVE
             else "No live originating execution can request the required permission.",
             pending=False,
@@ -919,6 +987,7 @@ def module_is_withdrawn(module: str | None, *, withdrawn: frozenset[str]) -> boo
 
 __all__ = [
     "FINAL_REFUSAL_STATEMENT",
+    "NON_INTERACTIVE_REFUSAL_SENTENCE",
     "PENDING_REFUSAL_STATEMENT",
     "PERMISSIONS_METHODS",
     "PERMISSIONS_TOOL_MODULE",
@@ -926,13 +995,17 @@ __all__ = [
     "CommandAction",
     "CommandOperation",
     "CommandRunsAs",
+    "FileAction",
     "FilesystemRefusalAliases",
     "LivePermissionResolver",
+    "PageAction",
     "PermissionAction",
     "PermissionActionKind",
     "PermissionConfiguration",
     "PermissionDisclosure",
     "PermissionDisclosureContext",
+    # Plugins of release 0.1.4 import it here.
+    "PermissionLevel",
     "PermissionRequest",
     "RequestDisplay",
     "SubscriptionAction",

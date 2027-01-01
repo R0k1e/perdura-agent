@@ -4,8 +4,8 @@ The person says a file will arrive in one of their folders. The Agent watches
 that folder and parks; the file then arrives from outside the Host, the way a
 browser or an exporter delivers it, while nothing else happens in the Context.
 Every case runs the Host's own notifications as shipped: nothing is replaced,
-timed or polled. The woken Step reads what fired and returns it, so a second
-wake would ask the scripted model for a Step it does not have.
+timed or polled. The woken inference is given what fired and replies, so a
+second wake would ask the scripted model for a turn it does not have.
 """
 
 from __future__ import annotations
@@ -18,42 +18,36 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
+from helpers.context_view import ContextView, view_context
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.losing_watcher import LosingNativeNotifications
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.native_inference_inputs import native_input_facts
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    scripted_inference,
+    written_report_return,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.run_phase import RunPhase
+from helpers.told_firing import ToldFiring
+from helpers.tool_sandbox_lane_support import read_written_json_object
+from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import (
     FILE_WATCH_DIRECTORY_MISSING,
-    EventSubscriptionOrigin,
     FileEventSource,
-)
-from perdura.abi.plugin.permission import (
-    FilesystemPermissionObject,
-    ObjectPermissionRuleDraft,
-    PermissionRuleLifetime,
 )
 from perdura.api.http.deps import HostServerState
 from perdura.infra.runtime.native_notification import NativeNotificationRoot
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
-from perdura.sdk._generated.models import (
-    FilesystemNamespace,
-    FilesystemObjectExtent,
-    PermissionLevel,
-)
 from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -61,41 +55,35 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
+pytestmark = pytest.mark.anyio
 
 # How long the parked Context's log must stand still before the file arrives.
 _QUIET_SECONDS = 3.0
 _EXPORT = "date,amount\n2026-11-08,12.50\n2026-11-09,30.00\n"
 
+_WATCHING = "Watching the folder the person named."
+_ARRIVED = "The export arrived."
+
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit fixed file-watch subscribe/wait/suspend and mailbox-read/cancel/return Steps; the watch pattern and change kinds are repr-quoted data, not executable commands.",
+    reason="Emit one fixed file-watch subscribe CodeRun and a parking reply; the watch pattern and change kinds are repr-quoted data, not executable commands.",
 )
 def _wait_for_the_file(pattern: str, changes: tuple[str, ...]) -> tuple[object, ...]:
-    return grounded_programs(
-        execute_python_turn(
+    return (
+        code_tool_turn(
             "Waiting for the export the person named.",
             "export = await events.subscribe(\n"
             f"    source=events.source.file.watch([{pattern!r}], changes={list(changes)!r}),\n"
-            "    action=events.action.msg(text='the export arrived'),\n"
-            ")\n"
-            "await scenario_work.wait(export)\n"
-            "await suspend()",
+            ")",
         ),
-        execute_python_turn(
-            "The export arrived; reading what fired.",
-            "fired = [item.gist for item in me.mailbox[me.step] "
-            "if item.meta['name'] == 'event.fired']\n"
-            "await scenario_work.cancel()",
-        ),
-        execute_python_turn("Returning what fired.", "return fired"),
+        _WATCHING,
     )
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit one fixed file-watch subscribe Step that returns the refusal's kind, code, expected flag, directory and sentence; the watch pattern is repr-quoted data, not an executable command.",
+    reason="Emit one fixed file-watch subscribe CodeRun that returns the refusal's kind, code, expected flag, directory and sentence; the watch pattern is repr-quoted data, not an executable command.",
 )
 def _subscribe_to_a_missing_folder(pattern: str) -> tuple[object, ...]:
     return grounded_programs(
@@ -104,7 +92,6 @@ def _subscribe_to_a_missing_folder(pattern: str) -> tuple[object, ...]:
             "try:\n"
             "    await events.subscribe(\n"
             f"        source=events.source.file.watch([{pattern!r}]),\n"
-            "        action=events.action.msg(text='the export arrived'),\n"
             "    )\n"
             "    refused = None\n"
             "except Exception as error:\n"
@@ -117,15 +104,16 @@ def _subscribe_to_a_missing_folder(pattern: str) -> tuple[object, ...]:
             "    }\n"
             "await scenario_work.cancel()",
         ),
-        execute_python_turn("Returning the refusal.", "return refused"),
+        # The refusal's sentence is longer than a returned value's excerpt.
+        execute_python_turn("Returning the refusal.", written_report_return("refused")),
     )
 
 
-def _watch(snapshot: ContextState) -> tuple[FileEventSource, int] | None:
+def _watch(snapshot: ContextView) -> tuple[FileEventSource, int] | None:
     return next(
         (
             (record.subscription.source, record.fire_count)
-            for record in snapshot.events.subscriptions
+            for record in snapshot.subscriptions
             if isinstance(record.subscription.source, FileEventSource)
             and record.subscription.source.directory is not None
         ),
@@ -133,10 +121,8 @@ def _watch(snapshot: ContextState) -> tuple[FileEventSource, int] | None:
     )
 
 
-def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs) and any(
-        item.active_wait is not None for item in snapshot.work.items
-    )
+def _ended_with(note: str) -> Callable[[ContextView], bool]:
+    return lambda snapshot: any(item.text == note for item in snapshot.notes)
 
 
 async def _until_quiet(state: HostServerState, context_id: str) -> None:
@@ -149,30 +135,16 @@ async def _until_quiet(state: HostServerState, context_id: str) -> None:
 
     runtime = state.services.runtime
     deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
-    position = runtime.resident_state(ContextId(context_id)).log_position
+    position = (await view_context(runtime, ContextId(context_id))).position
     unchanged_since = anyio.current_time()
     while anyio.current_time() < deadline:
         await anyio.sleep(0.5)
-        current = runtime.resident_state(ContextId(context_id)).log_position
+        current = (await view_context(runtime, ContextId(context_id))).position
         if current != position:
             position, unchanged_since = current, anyio.current_time()
         elif anyio.current_time() - unchanged_since >= _QUIET_SECONDS:
             return
     raise AssertionError(f"Context {context_id} kept advancing after it parked")
-
-
-def _folder_rule(folder: Path) -> ObjectPermissionRuleDraft:
-    return ObjectPermissionRuleDraft(
-        object=FilesystemPermissionObject(
-            instance_id=str(LOCAL_INSTANCE_ID),
-            namespace=FilesystemNamespace.HOST,
-            owner_context_id=None,
-            path=str(folder.resolve()),
-            extent=FilesystemObjectExtent.DIRECTORY,
-        ),
-        level=PermissionLevel.READ,
-        lifetime=PermissionRuleLifetime.TASK,
-    )
 
 
 def _downloads(tmp_path: Path) -> Path:
@@ -193,17 +165,19 @@ async def _wake_on(
 ) -> tuple[list[object], int]:
     """Park an Agent on a folder watch, deliver the file, return what woke it.
 
-    Returns what the woken Step read as fired and the watch's final fire count.
+    Returns what the woken inference was given as fired and the watch's final fire count.
     """
 
     root = tmp_path / "instance"
     async with (
-        scripted_inference(root, monkeypatch, _wait_for_the_file(pattern, changes)),
+        scripted_inference(
+            root, monkeypatch, _wait_for_the_file(pattern, changes)
+        ) as inference,
         open_lane_host(root) as host,
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="The export arrives tonight; summarise it when it does",
+                instructions="The export arrives tonight; summarise it when it does",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -218,7 +192,7 @@ async def _wake_on(
         parked = await wait_for_context_state(
             state,
             context_id=context_id,
-            predicate=lambda snapshot: _parked(snapshot)
+            predicate=lambda snapshot: _ended_with(_WATCHING)(snapshot)
             and _watch(snapshot) is not None,
             what="the Agent to park on its folder watch",
         )
@@ -227,35 +201,44 @@ async def _wake_on(
         assert (watch[0].directory, watch[1]) == (str(folder.resolve()), 0)
         on_park()
         await _until_quiet(state, context_id)
-        idle = _watch(await state.services.runtime.snapshot(ContextId(context_id)))
+        idle = _watch(await view_context(state.services.runtime, ContextId(context_id)))
         assert idle is not None and idle[1] == 0, "a file already there fired"
 
+        # The one reply the woken inference gives; a second wake would ask for
+        # a turn the script does not enqueue.
+        inference.load((_ARRIVED,))
         arrive(folder)
 
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(context_id)
-        )
-        assert isinstance(completed, Success), completed
-        result = completed.unwrap()
-        final = await wait_for_context_state(
+        await wait_for_context_state(
             state,
             context_id=context_id,
-            predicate=lambda snapshot: _watch(snapshot) is not None,
-            what="the finished Context",
+            predicate=_ended_with(_ARRIVED),
+            what="the file Event to wake the Agent",
         )
+        await inference.await_script_consumed()
+        await _until_quiet(state, context_id)
+        final = await view_context(state.services.runtime, ContextId(context_id))
 
-    assert result.status is ContextGoalStatus.RETURNED, result.error
-    assert isinstance(result.output, list), result.output
+    fired = [
+        ToldFiring.model_validate(fact["body"]).event
+        for fact in native_input_facts(inference, kinds={"event.fired"})
+    ]
     watch = _watch(final)
     assert watch is not None
-    return result.output, watch[1]
+    return [_relative(item, folder) for item in fired], watch[1]
 
 
-def _gist(fired: object) -> tuple[object, object, object]:
-    assert isinstance(fired, dict), fired
-    event = fired["event"]
-    assert isinstance(event, dict), event
-    return (fired["text"], event["path"], event["change"])
+def _relative(fired: JsonObject, folder: Path) -> tuple[str, str]:
+    assert fired["kind"] == "file", fired
+    path = Path(str(fired["path"]))
+    if path.is_absolute():
+        path = path.relative_to(folder.resolve())
+    return (path.as_posix(), str(fired["change"]))
+
+
+def _gist(fired: object) -> tuple[object, object]:
+    assert isinstance(fired, tuple), fired
+    return fired
 
 
 def _download_by_rename(folder: Path) -> None:
@@ -280,9 +263,7 @@ async def test_a_downloaded_file_renamed_into_place_wakes_its_agent_once(
         arrive=_download_by_rename,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("export.csv", "created")]
     assert fire_count == 1
 
 
@@ -306,9 +287,7 @@ async def test_a_folder_named_through_a_symbolic_link_wakes_its_agent(
         ),
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("export.csv", "created")]
     assert fire_count == 1
 
 
@@ -331,9 +310,7 @@ async def test_a_file_in_a_subfolder_created_after_the_wait_wakes_its_agent_once
         arrive=_export_into_a_new_folder,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -364,9 +341,7 @@ async def test_a_file_in_a_new_subfolder_wakes_its_agent_once_when_every_hint_is
         arrive=_export_into_a_new_folder,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -392,9 +367,7 @@ async def test_a_file_in_an_existing_subfolder_wakes_its_agent_once_when_every_h
         ),
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -444,9 +417,7 @@ async def test_a_file_written_before_the_watch_is_armed_wakes_its_agent_once(
         arrive=export_then_arm,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -498,9 +469,7 @@ async def test_a_file_written_while_the_watch_is_rearmed_wakes_its_agent_once(
         arrive=export_then_rearm,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -554,9 +523,7 @@ async def test_a_file_written_before_the_folder_is_first_read_wakes_its_agent_on
         on_park=subscribed.set,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -575,9 +542,7 @@ async def test_a_file_already_there_wakes_its_agent_only_when_it_is_replaced(
         arrive=_download_by_rename,
     )
 
-    assert [(text, path) for text, path, _ in map(_gist, fired)] == [
-        ("the export arrived", "export.csv")
-    ]
+    assert [path for path, _ in map(_gist, fired)] == ["export.csv"]
     assert fire_count == 1
 
 
@@ -596,7 +561,7 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="The export arrives tonight; summarise it when it does",
+                instructions="The export arrives tonight; summarise it when it does",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -607,18 +572,19 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
         )
         assert isinstance(created, Success), created
         context_id = str(created.unwrap().context_id)
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(context_id)
+        completed = await wait_for_store_completion(
+            host.store_root, SDKContextIdentity(context_id)
         )
         assert isinstance(completed, Success), completed
         result = completed.unwrap()
-        final = await host_server_state(host.app).services.runtime.snapshot(
-            ContextId(context_id)
+        final = await view_context(
+            host_server_state(host.app).services.runtime, ContextId(context_id)
+        )
+        refused = await read_written_json_object(
+            host.store_root, ContextId(context_id), context="missing folder refusal"
         )
 
-    assert result.status is ContextGoalStatus.RETURNED, result.error
-    refused = result.output
-    assert isinstance(refused, dict), refused
+    assert result.status is RunOutcomeStatus.RETURNED, result.error
     assert (
         refused["kind"],
         refused["code"],
@@ -628,93 +594,3 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
     assert str(missing) in refused["sentence"]
     assert _watch(final) is None
     assert not missing.exists()
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Emit fixed two-file subscribe, conjunctive wait, suspension and result Steps; both file paths are repr-quoted data.",
-)
-def _wait_for_both_files(first: Path, last: Path) -> tuple[object, ...]:
-    return grounded_programs(
-        execute_python_turn(
-            "Wait for both exports.",
-            f"first = await events.subscribe(source=events.source.file.watch([{str(first)!r}], changes=['created']), action=events.action.msg('first'))\n"
-            f"last = await events.subscribe(source=events.source.file.watch([{str(last)!r}], changes=['created']), action=events.action.msg('last'))\n"
-            "await scenario_work.wait([first, last])\nawait suspend()",
-        ),
-        execute_python_turn(
-            "Both exports arrived.",
-            "fired = [item.gist for item in me.mailbox[me.step] if item.meta['name'] == 'event.fired']\n"
-            "await scenario_work.cancel()",
-        ),
-        execute_python_turn("Return both observed arrivals.", "return fired"),
-    )
-
-
-async def test_a_collection_wait_survives_suspension_and_wakes_only_on_the_last_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder = _downloads(tmp_path)
-    first, last = folder / "first.csv", folder / "last.csv"
-    programs = _wait_for_both_files(first, last)
-    root = tmp_path / "instance"
-    async with (
-        scripted_inference(root, monkeypatch, programs),
-        open_lane_host(root) as host,
-    ):
-        created = await host.sdk.contexts.create(
-            ContextCreateRequest(
-                goal="Read both exports after they arrive",
-                spec=ContextCreateSpec(
-                    model_id="fake-model",
-                    mcp_servers=(),
-                    # A permission-rule draft is not a creation field. A stored rule does not grant or deny.
-                ),
-            ),
-            idempotency_key=IdempotencyKey("collection-files"),
-        )
-        assert isinstance(created, Success), created
-        context_id = str(created.unwrap().context_id)
-        server = host_server_state(host.app)
-        parked = await wait_for_context_state(
-            server,
-            context_id=context_id,
-            predicate=lambda snapshot: _parked(snapshot)
-            and sum(
-                item.subscription.origin is EventSubscriptionOrigin.AGENT
-                for item in snapshot.events.subscriptions
-            )
-            == 2,
-            what="the collection wait to park",
-        )
-        await _until_quiet(server, context_id)
-        first.write_text(_EXPORT)
-        partial = await wait_for_context_state(
-            server,
-            context_id=context_id,
-            predicate=lambda snapshot: sum(
-                item.fire_count for item in snapshot.events.subscriptions
-            )
-            == 1,
-            what="only the first export to arrive",
-        )
-        await _until_quiet(server, context_id)
-        quiet = await server.services.runtime.snapshot(ContextId(context_id))
-        assert len(quiet.steps) == len(parked.steps)
-        assert (
-            sum(
-                item.fire_count
-                for item in partial.events.subscriptions
-                if item.subscription.origin is EventSubscriptionOrigin.AGENT
-            )
-            == 1
-        )
-        last.write_text(_EXPORT)
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(context_id)
-        )
-        assert isinstance(completed, Success), completed
-        result = completed.unwrap()
-    assert result.status is ContextGoalStatus.RETURNED, result.error
-    assert isinstance(result.output, list)
-    assert {item["text"] for item in result.output} == {"first", "last"}

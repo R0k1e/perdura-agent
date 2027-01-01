@@ -3,44 +3,53 @@
 import asyncio
 import base64
 import hashlib
-import secrets
-import socket
 import urllib.parse
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar, Self
+from typing import ClassVar, Self
 
 import httpx
 from perdura.abi.execution.agent_failure import (
     FailureClause,
     OperationRefused,
+    exception_text,
     stated_text_sentence,
 )
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.handle_work import (
+    HandleWork,
+    HandleWorkCancellation,
+    HandleWorkFailed,
+    HandleWorkResult,
+    PreparedHandleWork,
+    handle_token,
+)
 from perdura.abi.execution.network import NetworkEgressPort
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.run_owned_operations import (
-    RunOwnedOperationPort,
     require_run_owned_operations,
 )
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.search_admission import (
     WEB_SEARCH_START,
     ConfiguredSearchAdmission,
-    ModelSearchAdmission,
     SearchAdmission,
+)
+from perdura.abi.execution.source_version import (
+    SourceRead,
+    SourceVersion,
+    SourceVersionKind,
 )
 from perdura.abi.execution.syscall import (
     OperationOutcome,
-    OperationRecord,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallResult,
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.web_transfer_admission import WebTransferOperationPort
@@ -65,12 +74,8 @@ from perdura.abi.plugin.network_permission import (
     network_endpoint_requirement,
 )
 from perdura.abi.plugin.permission import (
-    PUBLIC_PERMISSION_DISCLOSURE,
-    ContextPermissionObject,
     NetworkNamespace,
     PermissionDeniedError,
-    PermissionDisclosure,
-    PermissionDisclosureContext,
     PermissionLevel,
     PermissionRequiredError,
     PermissionRequirement,
@@ -86,13 +91,6 @@ from perdura.abi.plugin.provider_search import (
     ProviderSearchRequest,
     ProviderSearchRow,
     WebSearchProvider,
-)
-from perdura.abi.plugin.resource_driver import (
-    FDResource,
-    ResourceDriver,
-)
-from perdura.abi.plugin.secret_binding_permission import (
-    secret_binding_object,
 )
 from perdura.abi.plugin.secret_boundary import (
     boundary_bindings,
@@ -114,17 +112,15 @@ from perdura.abi.plugin.web_search_configuration import (
     web_search_endpoint,
 )
 from perdura.abi.temporal import admit_duration_seconds
-from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.definition import (
     Tool,
     ToolCallKind,
-    ToolCallOutcome,
     ToolReturnKind,
     tool_contract,
 )
 from perdura.abi.tool.gist import (
     PREVIEW_KEYS,
-    digest_outcome,
     first_items,
     shape_digest,
     text_digest,
@@ -132,19 +128,13 @@ from perdura.abi.tool.gist import (
 from perdura.abi.tool.handle import (
     BaseHandle,
     CancellableMixin,
-    HandleTool,
-    ResultCapability,
 )
 from perdura.abi.tool.handle_ready import (
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleIdentityKind,
-    HandleOperationSubmission,
     WebDownloadIdentity,
     WebRequestIdentity,
     WebSearchIdentity,
 )
-from perdura.abi.tool.handle_status import SessionState
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle, builtin_tool
 from perdura.abi.tool.specification import (
     AsyncResultProtocol,
@@ -159,7 +149,6 @@ from perdura.abi.tool.specification import (
     HandleScalarProjection,
     HandleSpec,
     HandleStateSpec,
-    ToolEffect,
     ToolGist,
     ToolTier,
     handle_method_contract,
@@ -174,7 +163,6 @@ from perdura.plugins.builtin.web.http_request import (
     FILE_CONTENT_BASE64_KEY,
     MaskedFileWriter,
     PreparedWebRequest,
-    SendableWebRequest,
     WebBodyPlace,
     WebRequestFailed,
     WebResponseKind,
@@ -182,25 +170,19 @@ from perdura.plugins.builtin.web.http_request import (
     earlier_snapshot,
     filename_from_response,
     prepare_web_request,
-    response_content_type,
     send_web_request,
     settle_web_request,
     userinfo_basic_credential,
     validate_request_url,
 )
-from perdura.plugins.builtin.web.types import DownloadedFile
+from perdura.plugins.builtin.web.source_version import response_version
 from perdura.plugins.network_httpx import EgressAsyncTransport, host_configured_client
 from perdura.plugins.tool.download_files import (
     DownloadDestination,
     DownloadDirectory,
+    DownloadStage,
 )
-from perdura.plugins.tool.handle_completion_tasks import (
-    CompletionSettlement,
-    HandleCompletionTasks,
-    HandleOperationCancelled,
-    await_operation_outcome,
-)
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import InstanceId
 from perdura.primitive.secret_input import SecretEncoding, SecretInput
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -221,9 +203,9 @@ class WebSearchItem(BaseModel):
 
 
 class WebSearchResultsView(BaseModel):
-    """What ``WebSearchHandle.get()`` returns on every route.
+    """What ``await WebSearchHandle`` returns on every route.
 
-    A search that failed raises from ``get()``, so the value states only the
+    A search that failed raises from ``await``, so the value states only the
     query and its ranked rows. A value committed with route fields beside
     them still reads as these two.
     """
@@ -235,15 +217,11 @@ class WebSearchResultsView(BaseModel):
 
 
 WEB_SEARCH_CANCEL = "web.search_cancel"
-# The durable handle operation keeps the Handle's own name; only the submission
-# takes another one, so a launch value is never read as a receipt.
-_WEB_SEARCH_OPERATION = "web.search"
-_SEARCH_ID_BYTES = 6
 DEFAULT_WEB_SEARCH_TIMEOUT_S = 120.0
 
 
 @builtin_handle
-class WebSearchHandle(CancellableMixin, ResultCapability, BaseHandle):
+class WebSearchHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one web search running in the background."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -253,30 +231,19 @@ class WebSearchHandle(CancellableMixin, ResultCapability, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_SEARCH,
         handle_type="WebSearchHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Await or cancel one asynchronous web search.",
+        description=(
+            "Await or cancel one asynchronous web search. await handle returns "
+            "the query and its ranked results; a search past its timeout raises "
+            "OperationTimedOut, a failed one OperationFailed, a cancelled one "
+            "OperationCancelled."
+        ),
         visible_prefix="web.search",
         resource_type="web_search",
         identity_fields=("operation_id", "search_id"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the query and its ranked results. A search that "
-                        "ran past its timeout raises OperationTimedOut, a "
-                        "search that failed raises OperationFailed, and a "
-                        "cancelled search raises OperationCancelled, instead of "
-                        "returning."
-                    ),
-                    signature="async def get() -> WebSearchResultsDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
             CancellableProtocol(
@@ -310,15 +277,6 @@ class WebSearchHandle(CancellableMixin, ResultCapability, BaseHandle):
     def result_value(cls, committed: object) -> dict[str, object]:
         return WebSearchResultsView.model_validate(committed).model_dump(mode="json")
 
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = self._handle
-            if not isinstance(handle, WebSearchHandle):
-                raise TypeError("WebSearchHandle.get called on wrong handle type")
-            return WebSearchHandle.result_value(
-                await read_async_result(handle, operation_id=str(handle.operation_id))
-            )
-
 
 @builtin_tool(module="web")
 class WebSearchTool(Tool):
@@ -331,15 +289,12 @@ class WebSearchTool(Tool):
             kernel_ops=frozenset({WEB_SEARCH_START}),
         ),
         description=(
-            "Start a web search and return its handle at once; await "
-            "handle.get() reads the ranked results with titles, URLs and "
-            "snippets from its result reader. It returns at most "
-            "num_results rows and does not say whether more exist: search "
-            "again with other words. Split a complex boolean OR "
-            "into multiple calls."
+            "Ranked results with title, URL and snippet, at most num_results "
+            "rows; more may exist, so search again with other words. Split a "
+            "complex boolean OR into several searches."
         ),
         signature=(
-            "await web.search(query: str, num_results: int = 10, *, "
+            "web.search(query: str, num_results: int = 10, *, "
             f"timeout: float = {DEFAULT_WEB_SEARCH_TIMEOUT_S:g}) -> WebSearchHandle"
         ),
         tier=ToolTier.SIGNED,
@@ -375,10 +330,10 @@ class WebSearchTool(Tool):
         )
 
 
-WEB_REQUEST_START = "web.request_start"
+WEB_REQUEST = "web.request"
 WEB_REQUEST_CANCEL = "web.request_cancel"
-_WEB_REQUEST_OPERATION = "web.request"
-_REQUEST_ID_BYTES = 6
+WEB_DOWNLOAD = "web.download"
+WEB_DOWNLOAD_CANCEL = "web.download_cancel"
 
 
 class WebRedirectView(BaseModel):
@@ -393,7 +348,7 @@ class WebRedirectView(BaseModel):
 
 
 class WebResponseView(BaseModel):
-    """The snapshot ``WebRequestHandle.get()`` returns.
+    """The snapshot ``await WebRequestHandle`` returns.
 
     It is also the one reader of a snapshot committed before the body rule:
     ``read`` restates such a record in today's keys.
@@ -436,7 +391,7 @@ class WebResponseView(BaseModel):
 
 
 @builtin_handle
-class WebRequestHandle(CancellableMixin, ResultCapability, BaseHandle):
+class WebRequestHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one HTTP request running in the background."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -447,36 +402,23 @@ class WebRequestHandle(CancellableMixin, ResultCapability, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_REQUEST,
         handle_type="WebRequestHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Await or cancel one asynchronous HTTP request.",
+        description=(
+            "Await or cancel one asynchronous HTTP request. await handle returns "
+            "the response as a plain dict: read result['status_code'] and "
+            "result['json'], not result.status_code or result.json(). Any HTTP "
+            "status is a response: test its ok. A request past its timeout raises "
+            "OperationTimedOut, one that got no response OperationFailed, and a "
+            "cancelled one OperationCancelled. Text or JSON up to 1 MiB is under "
+            "text or json; binary or larger bodies are saved under "
+            "me.agentdir/downloads/ and named by content_path."
+        ),
         visible_prefix="web.request",
         resource_type="web_request",
         identity_fields=("operation_id", "request_id"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the response as a plain dict, not a "
-                        "requests.Response: read result['status_code'] and "
-                        "result['json'], not result.status_code or "
-                        "result.json(). Any HTTP status is a "
-                        "response: test its ok. A request that ran past its "
-                        "timeout raises OperationTimedOut, one that got no "
-                        "response raises OperationFailed, and a cancelled "
-                        "request raises OperationCancelled, instead of "
-                        "returning. Text or JSON up to 1 MiB is under text or "
-                        "json; binary or larger bodies are saved under "
-                        "me.agentdir/downloads/ and named by content_path."
-                    ),
-                    signature="async def get() -> WebResponseDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.DIGEST,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.DIGEST,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
             CancellableProtocol(
@@ -557,20 +499,6 @@ class WebRequestHandle(CancellableMixin, ResultCapability, BaseHandle):
         if response.body is WebBodyPlace.NOT_KEPT:
             digest["body"] = response.body.value
         return digest
-
-    class get(HandleTool):
-        async def __call__(self) -> ToolCallOutcome[dict[str, object]]:
-            handle = self._handle
-            if not isinstance(handle, WebRequestHandle):
-                raise TypeError("WebRequestHandle.get called on wrong handle type")
-            return digest_outcome(
-                WebRequestHandle.result_value(
-                    await read_async_result(
-                        handle, operation_id=str(handle.operation_id)
-                    )
-                ),
-                WebRequestHandle.result_digest,
-            )
 
 
 def _names_digest(named: Mapping[str, str]) -> dict[str, object]:
@@ -656,20 +584,20 @@ class WebRequestTool(Tool):
         name="request",
         execution=CallableExecutionSpec(
             kind=CallableExecutionKind.KERNEL_CALL,
-            kernel_ops=frozenset({WEB_REQUEST_START}),
+            kernel_ops=frozenset({WEB_REQUEST}),
         ),
         description=(
-            "Start an HTTP request with the arguments requests takes and "
-            "return its handle at once; await handle.get() reads the "
-            "response. data wins if json is also passed. timeout is seconds "
-            "for the whole request, or (connect, read). auth is (user, "
+            "An HTTP request with the arguments requests takes; data wins "
+            "over json. timeout is seconds, or (connect, read). auth is (user, "
             f"password), or ({DIGEST_AUTH!r}, user, password) for Digest. "
-            "markdown=True adds the main content of an HTML page as Markdown under markdown and its title under title, keeping the raw body; both are None for a response that is not HTML and for a page with no extractable main content, such as one built by scripts, which the browser reads. A "
-            "secret reference may stand for any string value or sit inside "
-            "one, including URL paths and query values, but never a key, method, scheme, host or port. Perdura substitutes it when sending and masks it as *** in responses."
+            "markdown=True adds a page's main content as markdown and title, "
+            "None when it has none, such as a script-built page. A secret "
+            "reference may stand for or sit inside any string value, including "
+            "URL paths and query values, but not a key, method, scheme, host or "
+            "port; it is masked as *** in responses."
         ),
         signature=(
-            "await web.request(method: str, url: str, *, "
+            "web.request(method: str, url: str, *, "
             "params: dict[str, object] | list[tuple[str, object]] | str | None = None, "
             "data: dict[str, object] | list[tuple[str, object]] | str | bytes | None = None, "
             "json: object | None = None, "
@@ -744,10 +672,10 @@ class WebRequestTool(Tool):
             arguments["data"] = data
         if files is not None:
             arguments["files"] = _file_parts(files)
-        result = await self._ctx.sys_call(WEB_REQUEST_START, arguments)
+        result = await self._ctx.sys_call(WEB_REQUEST, arguments)
         if not isinstance(result, dict):
             raise RuntimeError(
-                f"web.request: expected a metadata object from {WEB_REQUEST_START}"
+                f"web.request: expected a metadata object from {WEB_REQUEST}"
             )
         return WebRequestHandle(
             operation_id=OperationId(str(result.get("operation_id") or "")),
@@ -761,7 +689,7 @@ class WebRequestTool(Tool):
 class WebDownloadHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for a background web download.
 
-    `get()` is explicit and returns only the downloaded file path. Use
+    Awaiting it returns only the downloaded file path. Use
     show(path=...) afterwards to inspect images or make a selected PDF page
     visible; pass page=n for another PDF page.
     """
@@ -773,33 +701,21 @@ class WebDownloadHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_DOWNLOAD,
         handle_type="WebDownloadHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Cancel or await one asynchronous web download.",
+        description=(
+            "Cancel or await one asynchronous web download. await handle returns "
+            "the absolute path of the downloaded file under me.agentdir/downloads/."
+        ),
         visible_prefix="web.download",
         resource_type="web_download",
         identity_fields=("operation_id", "download_id"),
+        lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the absolute path of the downloaded file, "
-                        "under me.agentdir/downloads/: the return is the plain "
-                        "path string "
-                        "itself, with no get(key) method. A download that "
-                        "produced no file raises instead of returning an "
-                        "error object."
-                    ),
-                    signature="async def get() -> str",
-                    executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
-                operation="web.download_cancel",
+                operation=WEB_DOWNLOAD_CANCEL,
                 method=handle_method_contract(
                     "cancel",
                     description=("Cancel this web download."),
@@ -807,7 +723,7 @@ class WebDownloadHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
                     executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                     return_kind=ToolReturnKind.VALUE,
                     gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"web.download_cancel"}),
+                    kernel_ops=frozenset({WEB_DOWNLOAD_CANCEL}),
                     result_authority=MessageAuthority.RUNTIME,
                 ),
             ),
@@ -837,14 +753,14 @@ class WebDownloadTool(Tool):
         name="download",
         execution=CallableExecutionSpec(
             kind=CallableExecutionKind.KERNEL_CALL,
-            kernel_ops=frozenset({"web.download"}),
+            kernel_ops=frozenset({WEB_DOWNLOAD}),
         ),
         description=(
-            "Start downloading a URL into me.agentdir/downloads/ and return a "
-            "Handle whose get() returns the absolute path under me.agentdir/downloads/. Secret references follow web.request rules."
+            "Download a URL into me.agentdir/downloads/; awaiting returns the "
+            "absolute path. Secret references follow web.request rules."
         ),
         signature=(
-            "await web.download(url: str, *, filename: str | None = None, "
+            "web.download(url: str, *, filename: str | None = None, "
             f"timeout: float = {DEFAULT_WEB_DOWNLOAD_TIMEOUT_S:g}, max_bytes: int | None = None, "
             "headers: dict[str, str] | None = None) -> WebDownloadHandle"
         ),
@@ -923,55 +839,46 @@ class WebClients:
 class PreparedRequestStart(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     request: PreparedWebRequest
-    context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    operation_id: OperationId
 
 
 class PreparedWebCancel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     operation_id: OperationId
     resource_id: str = Field(min_length=1)
-    context_id: ContextId
-    run_id: RunId
 
 
 def _endpoint_requirement(
-    ctx: StepKernelCtx, url: str, level: PermissionLevel
+    instance_id: InstanceId, url: str, level: PermissionLevel
 ) -> PermissionRequirement:
     destination = http_destination(url)
     return network_endpoint_requirement(
         destination,
-        instance_id=ctx.instance_id,
+        instance_id=instance_id,
         namespace=NetworkNamespace.TASK,
         level=level,
     )
 
 
 class WebRequestDriver:
-    """Runs each ``web.request`` as a background task on the shared Handle path.
+    """Sends each ``web.request`` as Handle work of its own call.
 
-    Arguments are validated and every secret reference is resolved in the
-    submitting Step, so a refusal fails that Step. The exchange runs under
-    the request's one deadline. Submission, completion, cancellation and Job
-    release are the shared async Handle mechanisms.
+    Arguments are validated and every secret reference is resolved before the
+    call has its Handle, so a refusal fails the call. The exchange runs under
+    the request's one timeout.
     """
 
     def __init__(self, *, implementations: PluginImplementationResolver) -> None:
         self._implementations = implementations
-        self._completions = HandleCompletionTasks()
-        self._requests: dict[OperationId, asyncio.Task[dict[str, JsonValue]]] = {}
 
     @classmethod
     def operation_declarations(cls) -> tuple[KernelOperationRegistration, ...]:
         return (
             kernel_op(
-                WEB_REQUEST_START,
-                cls.web_request_start,
-                prepare=KernelPreparationBinding(cls._prepare_start, owner_type=cls),
+                WEB_REQUEST,
+                cls.web_request,
+                prepare=KernelPreparationBinding(cls._prepare_request, owner_type=cls),
                 module="web",
-                # Returns a Handle; the request runs in its own task.
+                # Bounds what precedes the Handle; the request has its timeout.
                 ceiling=SyscallCeiling.LOCAL,
             ),
             kernel_op(
@@ -979,6 +886,7 @@ class WebRequestDriver:
                 cls.web_request_cancel,
                 module="web",
                 prepare=KernelPreparationBinding(cls._prepare_cancel, owner_type=cls),
+                ceiling=SyscallCeiling.LOCAL,
             ),
         )
 
@@ -987,127 +895,51 @@ class WebRequestDriver:
             operation.bind_to(self) for operation in self.operation_declarations()
         )
 
-    async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
-
-    async def release_context(self, context_id: ContextId) -> None:
-        await self._completions.release_context(context_id)
-
     async def shutdown(self) -> None:
-        await self._completions.shutdown()
+        """The driver holds nothing: the runtime owns each running request."""
 
-    async def _prepare_start(
+    async def _prepare_request(
         self, arguments: JsonObject, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
         request = prepare_web_request(_json_arguments(arguments))
-        command = PreparedRequestStart(
-            request=request,
-            context_id=ctx.context_id,
-            run_id=ctx.run_id,
-            step_id=ctx.step_id,
-            operation_id=ctx.operation_id,
-        )
         destination = await DownloadDestination.prepare(
             str(ctx.private_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE), ctx
         )
         aliases = destination.refusal_aliases()
 
-        async def execute(
-            prepared: PreparedRequestStart, current: StepKernelCtx
-        ) -> JsonValue:
-            return await self._execute_start(prepared, destination, current)
-
-        return PreparedEffect(
-            provider_input=command,
-            _execute=execute,
+        return PreparedHandleWork(
+            provider_input=PreparedRequestStart(request=request),
+            begin=partial(self._begin, request, destination),
             requirements=(
-                _endpoint_requirement(ctx, request.url, PermissionLevel.READ_WRITE),
+                _endpoint_requirement(
+                    ctx.instance_id, request.url, PermissionLevel.READ_WRITE
+                ),
                 destination.requirement,
             ),
             ownership=ctx.filesystem_ownership,
             refusal_aliases=aliases,
-            _close=destination.close,
+            release=destination.close,
             display=WebRequestAction(method=request.method, url=request.url),
+            timeout_seconds=request.timeout.total_seconds,
         )
 
-    async def _prepare_cancel(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        command = PreparedWebCancel(
-            operation_id=OperationId(str(arguments.get("operation_id") or "")),
-            resource_id=str(arguments.get("request_id") or ""),
-            context_id=ctx.context_id,
-            run_id=ctx.run_id,
-        )
-        record = require_run_owned_operations(ctx).handle_operation_record(
-            command.operation_id
-        )
-        if (
-            record is None
-            or record.context_id != ctx.context_id
-            or record.run_id != ctx.run_id
-        ):
-            raise PermissionError("Web request operation belongs to another source")
-        requirement = PermissionRequirement(
-            object=RuntimeResourcePermissionObject(
-                instance_id=ctx.instance_id,
-                context_id=ctx.context_id,
-                resource_kind="web_request",
-                resource_identity=str(command.operation_id),
-            ),
-            level=PermissionLevel.READ_WRITE,
-        )
-        return PreparedEffect(
-            provider_input=command,
-            _execute=self._execute_cancel,
-            requirements=(requirement,),
-            ownership=(requirement,),
-        )
-
-    async def _execute_cancel(
-        self, command: PreparedWebCancel, ctx: StepKernelCtx
-    ) -> JsonValue:
-        if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("Prepared cancellation belongs to another source")
-        return _JSON_VALUE_ADAPTER.validate_python(
-            await self.web_request_cancel(
-                {
-                    "operation_id": str(command.operation_id),
-                    "request_id": command.resource_id,
-                },
-                ctx,
-            )
-        )
-
-    async def web_request_start(
-        self, arguments: dict[str, object], ctx: StepKernelCtx
-    ) -> dict[str, object]:
-        raise RuntimeError("Web requests execute only a prepared effect")
-
-    async def _execute_start(
+    async def _begin(
         self,
-        command: PreparedRequestStart,
+        prepared: PreparedWebRequest,
         destination: DownloadDestination,
         ctx: StepKernelCtx,
-    ) -> JsonValue:
-        if (
-            command.context_id,
-            command.run_id,
-            command.step_id,
-            command.operation_id,
-        ) != (ctx.context_id, ctx.run_id, ctx.step_id, ctx.operation_id):
-            raise PermissionError("Prepared web request belongs to another source")
-        prepared = command.request
-        network = _require_network_egress(ctx, operation="web.request")
+    ) -> HandleWork:
+        network = _require_network_egress(ctx, operation=WEB_REQUEST)
         if not isinstance(network, NetworkPermissionBindingPort):
             raise TypeError(
                 "A web request requires its actual rebindable network owner"
             )
         operations = require_run_owned_operations(ctx)
-        endpoint = _endpoint_requirement(ctx, prepared.url, PermissionLevel.READ_WRITE)
-        grant = await operations.prepare_web_transfer_admission(
+        grant = await operations.transfers.prepare(
             directory=destination.requirement,
-            endpoint=endpoint,
+            endpoint=_endpoint_requirement(
+                ctx.instance_id, prepared.url, PermissionLevel.READ_WRITE
+            ),
             bindings=boundary_bindings(),
             refusal_aliases=await destination.readmit(ctx),
         )
@@ -1117,275 +949,138 @@ class WebRequestDriver:
             filled=None if filled is None else prepare_web_request(filled),
             credentials=boundary_credentials(),
         )
-        timeout_seconds = prepared.timeout.total_seconds
-        context_id = ctx.context_id
-        request_id = secrets.token_hex(_REQUEST_ID_BYTES)
-        operation_id = OperationId(f"handle:web-request:{context_id}:{request_id}")
+        job = operations.transfers.operation(ctx.operation_id, grant)
         identity = WebRequestIdentity(
-            request_id=request_id, method=prepared.method, url=prepared.url
+            request_id=handle_token(ctx.operation_id),
+            method=prepared.method,
+            url=prepared.url,
         )
+        timeout_seconds = prepared.timeout.total_seconds
+        limits = prepared.timeout.stated()
         directory = await destination.acquire(ctx)
-        try:
-            await operations.submit_handle_operation(
-                HandleOperationSubmission(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=_WEB_REQUEST_OPERATION,
-                    timeout_seconds=timeout_seconds,
-                    host_admission=grant.admission,
-                )
-            )
-            job = operations.web_transfer_operation(operation_id, grant)
-            deadline = LocalDeadline(
-                asyncio.get_running_loop().time() + timeout_seconds
-            )
-            task = asyncio.create_task(
-                self._run(
+
+        async def run() -> JsonValue:
+            try:
+                return await send_web_request(
                     sendable,
                     egress=network.with_admission(job),
                     download_dir=directory,
                     job=job,
-                    request_id=request_id,
-                    deadline=deadline,
+                    request_id=identity.request_id,
+                    remaining_seconds=timeout_seconds,
                     implementations=self._implementations,
-                ),
-                name=f"web-request-{request_id}",
-            )
-        except BaseException:
-            directory.close()
-            raise
-        task.add_done_callback(lambda _finished: directory.close())
-        self._requests[operation_id] = task
-
-        async def close() -> None:
-            await self._stop(operation_id)
-
-        self._completions.register_context_work(
-            operation_id, run_id=ctx.run_id, context_id=context_id, close=close
-        )
-        task.add_done_callback(
-            lambda finished: self._on_request_finished(
-                finished,
-                run_id=ctx.run_id,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                context_id=context_id,
-                timeout_seconds=timeout_seconds,
-            )
-        )
-        return {
-            "operation_id": str(operation_id),
-            "request_id": request_id,
-            "method": prepared.method,
-            "url": prepared.url,
-        }
-
-    async def web_request_cancel(
-        self,
-        data: dict[str, object],
-        ctx: StepKernelCtx,
-    ) -> dict[str, object]:
-        operation_id = OperationId(str(data.get("operation_id") or ""))
-        request_id = str(data.get("request_id") or "")
-        if not operation_id or not request_id:
-            raise OperationRefused(
-                "web.request_cancel: it needs the request to cancel.",
-                details={
-                    "operation_id": str(operation_id),
-                    "request_id": request_id,
-                },
-            )
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("web.request_cancel: run_id is required")
-        record = require_run_owned_operations(ctx).handle_operation_record(operation_id)
-        record_owner = str(record.run_id) if record is not None else ""
-        if record is None or record_owner != current_run_id:
-            raise RuntimeError(
-                "WebRequestDriver.web_request_cancel: operation access denied; "
-                f"operation_id={operation_id!r} expected_run_id={current_run_id!r} "
-                f"actual_run_id={record_owner!r}"
-            )
-        if record.result is not None or record.error is not None:
-            return {"ok": True, "cancelled": False, "request_id": request_id}
-        cancelled = await self._stop(operation_id)
-        return {"ok": True, "cancelled": cancelled, "request_id": request_id}
-
-    @staticmethod
-    async def _run(
-        sendable: SendableWebRequest,
-        *,
-        egress: NetworkEgressPort,
-        download_dir: DownloadDirectory,
-        job: WebTransferOperationPort,
-        request_id: str,
-        deadline: LocalDeadline,
-        implementations: PluginImplementationResolver,
-    ) -> dict[str, JsonValue]:
-        remaining = deadline.remaining_seconds(asyncio.get_running_loop().time())
-        try:
-            async with asyncio.timeout_at(deadline.monotonic_at):
-                return await send_web_request(
-                    sendable,
-                    egress=egress,
-                    download_dir=download_dir,
-                    job=job,
-                    request_id=request_id,
-                    remaining_seconds=remaining,
-                    implementations=implementations,
                 )
-        finally:
-            download_dir.close()
+            except WebRequestFailed as failure:
+                raise HandleWorkFailed(
+                    _request_error(
+                        SyscallErrorCategory.EXTERNAL,
+                        "web_request_failed",
+                        str(failure),
+                        identity,
+                    )
+                ) from failure
+            finally:
+                directory.close()
 
-    async def _stop(self, operation_id: OperationId) -> bool:
-        task = self._requests.get(operation_id)
-        if task is None or task.done():
-            return False
-        task.cancel()
-        await asyncio.wait({task})
-        return task.cancelled()
-
-    def _on_request_finished(
-        self,
-        finished: asyncio.Task[dict[str, JsonValue]],
-        *,
-        run_id: RunId,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebRequestIdentity,
-        context_id: ContextId,
-        timeout_seconds: float,
-    ) -> None:
-        self._requests.pop(operation_id, None)
-        if not finished.cancelled():
-            finished.exception()
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete(
-                finished,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                timeout_seconds=timeout_seconds,
-            ),
-            run_id=run_id,
-            context_id=context_id,
-            settlement=CompletionSettlement(
-                operations=operations,
-                identity=identity,
-                operation=_WEB_REQUEST_OPERATION,
-            ),
-        )
-
-    @staticmethod
-    async def _complete(
-        finished: asyncio.Task[dict[str, JsonValue]],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebRequestIdentity,
-        timeout_seconds: float,
-    ) -> None:
-        try:
-            snapshot = await await_operation_outcome(finished)
-        except HandleOperationCancelled:
-            status = OperationOutcome.CANCELLED
-            error = _request_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_request_cancelled",
-                "web.request was cancelled",
-                identity,
-            )
-        except TimeoutError:
-            status = OperationOutcome.TIMED_OUT
-            error = _request_error(
+        def stopped(outcome: OperationOutcome) -> SyscallError:
+            if outcome is OperationOutcome.CANCELLED:
+                return _request_error(
+                    SyscallErrorCategory.EXTERNAL,
+                    "web_request_cancelled",
+                    f"web.request was cancelled; {_MAY_HAVE_ARRIVED}",
+                    identity,
+                )
+            return _request_error(
                 SyscallErrorCategory.TIMEOUT,
                 "web_request_timed_out",
-                f"web.request ran out of time after {timeout_seconds:g} seconds",
+                f"web.request ran out of time; its limits were {limits}; "
+                f"{_MAY_HAVE_ARRIVED}",
                 identity,
                 {"timeout_seconds": timeout_seconds},
             )
-        except WebRequestFailed as failure:
-            status = OperationOutcome.FAILED
-            error = _request_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_request_failed",
-                str(failure),
-                identity,
-            )
-        except NetworkEgressDenied as denied:
-            status = OperationOutcome.FAILED
-            policy_error = (
-                None
-                if denied.refusal is None
-                else permission_failure(
-                    denied.refusal.to_exception(), operation_id=operation_id
-                )
-            )
-            error = (
-                policy_error
-                if policy_error is not None
-                else _request_error(
-                    SyscallErrorCategory.POLICY,
-                    "network_permission_denied",
-                    str(denied),
-                    identity,
-                )
-            )
-        except (
-            PermissionDeniedError,
-            PermissionUnavailableError,
-            PermissionRequiredError,
-        ) as failure:
-            status = OperationOutcome.FAILED
-            policy_error = permission_failure(failure, operation_id=operation_id)
-            if policy_error is None:
-                raise ValueError(
-                    "A canonical web refusal did not normalize"
-                ) from failure
-            error = policy_error
-        except Exception as failure:
-            status = OperationOutcome.FAILED
-            error = _request_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_request_failed",
-                _request_failure_text(failure, identity.url),
-                identity,
-            )
-        else:
-            await operations.complete_handle_operation(
-                HandleCompletionWithResult(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=_WEB_REQUEST_OPERATION,
-                    status=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=snapshot),
-                )
-            )
-            return
-        await operations.complete_handle_operation(
-            HandleCompletionWithError(
-                operation_id=operation_id,
-                identity=identity,
-                operation=_WEB_REQUEST_OPERATION,
-                status=status,
-                error=error,
-            )
+
+        return HandleWork(
+            handle={"request_id": identity.request_id}, run=run, stopped=stopped
         )
 
+    async def web_request(
+        self, arguments: dict[str, object], ctx: StepKernelCtx
+    ) -> dict[str, object]:
+        raise RuntimeError("Web requests execute only a prepared effect")
 
-def _request_failure_text(error: Exception, url: str) -> str:
-    cause: BaseException | None = error
-    while cause is not None:
-        if isinstance(cause, socket.gaierror):
-            return f"web.request failed: could not resolve host {urllib.parse.urlsplit(url).hostname}."
-        cause = cause.__cause__
-    if isinstance(error, httpx.TimeoutException):
-        return (
-            "web.request timed out; inspect the destination before repeating an effect."
+    async def _prepare_cancel(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        return _prepared_cancel(
+            arguments,
+            ctx,
+            operation=WEB_REQUEST,
+            handle_field="request_id",
+            noun="request",
         )
-    return f"web.request failed: {error}. Inspect the destination and request before retrying."
+
+    async def web_request_cancel(
+        self, data: dict[str, object], ctx: StepKernelCtx
+    ) -> dict[str, object]:
+        raise RuntimeError("Web requests execute only a prepared effect")
+
+
+def _prepared_cancel(
+    arguments: JsonObject,
+    ctx: StepKernelCtx,
+    *,
+    operation: str,
+    handle_field: str,
+    noun: str,
+) -> PreparedEffectPort:
+    """End one running transfer of this Context as cancelled."""
+
+    operation_id = OperationId(str(arguments.get("operation_id") or ""))
+    handle_id = str(arguments.get(handle_field) or "")
+    if not operation_id or not handle_id:
+        raise OperationRefused(
+            f"{operation}_cancel: it needs the {noun} to cancel.",
+            details={"operation_id": operation_id, handle_field: handle_id},
+        )
+    record = require_run_owned_operations(ctx).handle_operation_record(operation_id)
+    if (
+        record is None
+        or record.request.name != operation
+        or record.context_id != ctx.context_id
+        or (record.outcome is None and handle_id != handle_token(operation_id))
+    ):
+        raise PermissionError(f"Web {noun} operation belongs to another source")
+    requirement = PermissionRequirement(
+        object=RuntimeResourcePermissionObject(
+            instance_id=ctx.instance_id,
+            context_id=ctx.context_id,
+            resource_kind=f"web_{noun}",
+            resource_identity=str(operation_id),
+        ),
+        level=PermissionLevel.READ_WRITE,
+    )
+
+    async def execute(command: PreparedWebCancel, ctx: StepKernelCtx) -> JsonValue:
+        operations = require_run_owned_operations(ctx)
+        if not isinstance(operations, HandleWorkCancellation):
+            raise TypeError(f"Cancelling a web {noun} requires its running effects")
+        return {
+            "ok": True,
+            "cancelled": await operations.cancel_handle_work(command.operation_id),
+            handle_field: command.resource_id,
+        }
+
+    return PreparedEffect(
+        provider_input=PreparedWebCancel(
+            operation_id=operation_id, resource_id=handle_id
+        ),
+        _execute=execute,
+        requirements=(requirement,),
+        ownership=(requirement,),
+    )
+
+
+_MAY_HAVE_ARRIVED = "the request may have reached the server and taken effect"
 
 
 def _request_error(
@@ -1493,48 +1188,21 @@ class WebSearchProviderError(ValueError):
         return stated
 
 
-@dataclass(frozen=True)
-class _WebDownloadResult:
-    file: DownloadedFile | None = None
-    error: str | None = None
-
-
-@dataclass(frozen=True)
-class _DownloadWriteResult:
-    target_path: Path
-    content_type: str
-    size_bytes: int
-    sha256: str
-
-
-class WebDownloadTransfer(FDResource):
-    resource_type = "web_download"
-
-    def __init__(
-        self,
-        *,
-        operation_id: OperationId,
-        download_id: str,
-        url: str,
-        task: asyncio.Task[_WebDownloadResult],
-    ) -> None:
-        self.operation_id = operation_id
-        self.download_id = download_id
-        self.url = url
-        self._task = task
-
-    async def close(self) -> None:
-        """Stop the transfer and return once it has ended.
-
-        A cancel request alone leaves the transfer running until the loop next
-        schedules it, so a Job release or Host shutdown built on it could
-        return while the transfer still opens or holds its partial file.
-        Awaiting the end means the transfer's own cleanup has run.
-        """
-
-        if not self._task.done():
-            self._task.cancel()
-        await asyncio.wait((self._task,))
+def _download_error(
+    category: SyscallErrorCategory,
+    code: str,
+    summary: str,
+    identity: WebDownloadIdentity,
+) -> SyscallError:
+    return SyscallError(
+        category=category,
+        code=SyscallErrorCode(code),
+        developer=DeveloperDiagnostic(summary=summary),
+        agent_sentence=stated_text_sentence(
+            None, summary, FailureClause.DID_NOT_COMPLETE, subject="This call"
+        ),
+        details={"download_id": identity.download_id, "url": identity.url},
+    )
 
 
 class PreparedDownloadStart(BaseModel):
@@ -1544,78 +1212,13 @@ class PreparedDownloadStart(BaseModel):
     filename: str | None
     timeout_seconds: float
     max_bytes: int | None
-    context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    operation_id: OperationId
-
-
-class WebDownloadDriver(ResourceDriver):
-    resource_type = "web_download"
-
-    def __init__(self) -> None:
-        self._downloads: dict[str, WebDownloadTransfer] = {}
-        self._download_owners: dict[str, str] = {}
-        self._completions = HandleCompletionTasks()
-
-    def _is_authorized_live_download_access(
-        self,
-        context_id: str,
-        download_id: str,
-    ) -> bool:
-        return self._download_owners.get(download_id) == context_id
-
-    @property
-    def held_handle_types(self) -> frozenset[str]:
-        return frozenset({WebDownloadHandle.contract.handle_type})
-
-    def holds(
-        self, identity: Mapping[str, JsonValue], *, context_id: ContextId
-    ) -> bool:
-        download_id = identity.get("download_id")
-        if not isinstance(download_id, str) or not download_id:
-            raise ValueError("WebDownloadDriver.holds: identity carries no download_id")
-        return (
-            download_id in self._downloads
-            and self._is_authorized_live_download_access(str(context_id), download_id)
-        )
-
-    def recorded_end(
-        self, identity: Mapping[str, JsonValue], *, context_id: ContextId
-    ) -> SessionState | None:
-        del identity, context_id
-        return None
 
     @classmethod
-    def operation_declarations(cls) -> tuple[KernelOperationRegistration, ...]:
-        return (
-            kernel_op(
-                "web.download",
-                cls.web_download,
-                prepare=KernelPreparationBinding(cls._prepare_download, owner_type=cls),
-                module="web",
-                ceiling=SyscallCeiling.LOCAL,
-            ),
-            kernel_op(
-                "web.download_cancel",
-                cls.web_download_cancel,
-                prepare=KernelPreparationBinding(cls._prepare_cancel, owner_type=cls),
-                module="web",
-            ),
-        )
-
-    def ops(self) -> tuple[KernelOperationRegistration, ...]:
-        return tuple(
-            operation.bind_to(self) for operation in self.operation_declarations()
-        )
-
-    async def _prepare_download(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
+    def from_request(cls, arguments: JsonObject) -> Self:
         if arguments.get("connect_id"):
             raise ValueError("Download reconnection uses its retained Handle identity")
         url = str(arguments.get("url") or "").strip()
-        validate_request_url(url, tool="web.download")
+        validate_request_url(url, tool=WEB_DOWNLOAD)
         headers = _json_arguments(arguments.get("headers") or {})
         timeout_seconds = admit_duration_seconds(
             arguments.get("timeout", DEFAULT_WEB_DOWNLOAD_TIMEOUT_S),
@@ -1626,142 +1229,86 @@ class WebDownloadDriver(ResourceDriver):
             not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1
         ):
             raise ValueError("web.download max_bytes must be a positive integer")
-        command = PreparedDownloadStart(
+        return cls(
             url=url,
             headers=headers,
             filename=_optional_string(arguments.get("filename")),
             timeout_seconds=timeout_seconds,
             max_bytes=maximum,
-            context_id=ctx.context_id,
-            run_id=ctx.run_id,
-            step_id=ctx.step_id,
-            operation_id=ctx.operation_id,
         )
+
+
+class WebDownloadDriver:
+    """Runs each ``web.download`` as Handle work of its own call.
+
+    The file gets its name only once it is whole. A download that ends earlier
+    removes what it had written.
+    """
+
+    @classmethod
+    def operation_declarations(cls) -> tuple[KernelOperationRegistration, ...]:
+        return (
+            kernel_op(
+                WEB_DOWNLOAD,
+                cls.web_download,
+                prepare=KernelPreparationBinding(cls._prepare_download, owner_type=cls),
+                module="web",
+                ceiling=SyscallCeiling.LOCAL,
+            ),
+            kernel_op(
+                WEB_DOWNLOAD_CANCEL,
+                cls.web_download_cancel,
+                prepare=KernelPreparationBinding(cls._prepare_cancel, owner_type=cls),
+                module="web",
+                ceiling=SyscallCeiling.LOCAL,
+            ),
+        )
+
+    def ops(self) -> tuple[KernelOperationRegistration, ...]:
+        return tuple(
+            operation.bind_to(self) for operation in self.operation_declarations()
+        )
+
+    async def shutdown(self) -> None:
+        """The driver holds nothing: the runtime owns each running download."""
+
+    async def _prepare_download(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        command = PreparedDownloadStart.from_request(arguments)
         destination = await DownloadDestination.prepare(
             str(ctx.private_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE), ctx
         )
-        entry = (
-            destination.directory
-            if destination.directory is not None
-            else destination.creation
-        )
-        if entry is None:
-            destination.close()
-            raise ValueError("Download destination has no actual source")
-        aliases = destination.refusal_aliases()
-
-        async def execute(
-            prepared: PreparedDownloadStart, current: StepKernelCtx
-        ) -> JsonValue:
-            return await self._execute_download(prepared, destination, current)
-
-        return PreparedEffect(
+        return PreparedHandleWork(
             provider_input=command,
-            _execute=execute,
+            begin=partial(self._begin, command, destination),
             requirements=(
-                _endpoint_requirement(ctx, url, PermissionLevel.READ),
+                _endpoint_requirement(
+                    ctx.instance_id, command.url, PermissionLevel.READ
+                ),
                 destination.requirement,
             ),
             ownership=ctx.filesystem_ownership,
-            refusal_aliases=aliases,
-            _close=destination.close,
+            refusal_aliases=destination.refusal_aliases(),
+            release=destination.close,
+            timeout_seconds=command.timeout_seconds,
         )
 
-    async def _prepare_cancel(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        command = PreparedWebCancel(
-            operation_id=OperationId(str(arguments.get("operation_id") or "")),
-            resource_id=str(arguments.get("download_id") or ""),
-            context_id=ctx.context_id,
-            run_id=ctx.run_id,
-        )
-        record = require_run_owned_operations(ctx).handle_operation_record(
-            command.operation_id
-        )
-        if (
-            record is None
-            or record.context_id != ctx.context_id
-            or record.request.name != "web.download"
-        ):
-            raise PermissionError("Download operation belongs to another source")
-        requirement = PermissionRequirement(
-            object=RuntimeResourcePermissionObject(
-                instance_id=ctx.instance_id,
-                context_id=ctx.context_id,
-                resource_kind="web_download",
-                resource_identity=str(command.operation_id),
-            ),
-            level=PermissionLevel.READ_WRITE,
-        )
-        return PreparedEffect(
-            provider_input=command,
-            _execute=self._execute_cancel,
-            requirements=(requirement,),
-            ownership=(requirement,),
-        )
-
-    async def _execute_cancel(
-        self, command: PreparedWebCancel, ctx: StepKernelCtx
-    ) -> JsonValue:
-        if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("Prepared cancellation belongs to another source")
-        return _JSON_VALUE_ADAPTER.validate_python(
-            await self.web_download_cancel(
-                {
-                    "operation_id": str(command.operation_id),
-                    "download_id": command.resource_id,
-                },
-                ctx,
-            )
-        )
-
-    async def web_download(
-        self, args: dict[str, object], ctx: StepKernelCtx
-    ) -> dict[str, object]:
-        raise RuntimeError("Downloads execute only a prepared effect")
-
-    async def open(
-        self, args: dict[str, Any], ctx: StepKernelCtx
-    ) -> WebDownloadTransfer:
-        connect_id = str(args.get("connect_id") or "")
-        resource = self._downloads.get(connect_id)
-        if resource is None or not self._is_authorized_live_download_access(
-            str(ctx.context_id), connect_id
-        ):
-            raise PermissionError(
-                "Download reconnection requires its retained identity"
-            )
-        return resource
-
-    async def _execute_download(
+    async def _begin(
         self,
         command: PreparedDownloadStart,
         destination: DownloadDestination,
         ctx: StepKernelCtx,
-    ) -> JsonValue:
-        if (
-            command.context_id,
-            command.run_id,
-            command.step_id,
-            command.operation_id,
-        ) != (ctx.context_id, ctx.run_id, ctx.step_id, ctx.operation_id):
-            raise PermissionError("Prepared download belongs to another source")
-        network = _require_network_egress(ctx, operation="web.download")
+    ) -> HandleWork:
+        network = _require_network_egress(ctx, operation=WEB_DOWNLOAD)
         if not isinstance(network, NetworkPermissionBindingPort):
             raise TypeError("A download requires its actual rebindable network owner")
-        endpoint = _endpoint_requirement(ctx, command.url, PermissionLevel.READ)
-        entry = (
-            destination.directory
-            if destination.directory is not None
-            else destination.creation
-        )
-        if entry is None:
-            raise ValueError("Download destination has no actual source")
         operations = require_run_owned_operations(ctx)
-        grant = await operations.prepare_web_transfer_admission(
+        grant = await operations.transfers.prepare(
             directory=destination.requirement,
-            endpoint=endpoint,
+            endpoint=_endpoint_requirement(
+                ctx.instance_id, command.url, PermissionLevel.READ
+            ),
             bindings=boundary_bindings(),
             refusal_aliases=await destination.readmit(ctx),
         )
@@ -1771,354 +1318,97 @@ class WebDownloadDriver(ResourceDriver):
             filled=filled_arguments(),
             credentials=boundary_credentials(),
         )
+        job = operations.transfers.operation(ctx.operation_id, grant)
+        identity = WebDownloadIdentity(
+            download_id=handle_token(ctx.operation_id), url=command.url
+        )
         directory = await destination.acquire(ctx)
-        download_id = secrets.token_hex(_REQUEST_ID_BYTES)
-        operation_id = OperationId(f"handle:web:{ctx.context_id}:{download_id}")
-        identity = WebDownloadIdentity(download_id=download_id, url=command.url)
-        try:
-            await operations.submit_handle_operation(
-                HandleOperationSubmission(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="web.download",
-                    timeout_seconds=command.timeout_seconds,
-                    host_admission=grant.admission,
-                )
-            )
-            job = operations.web_transfer_operation(operation_id, grant)
-            egress = DownloadReadEgress(network.with_admission(job))
-            deadline = LocalDeadline(
-                asyncio.get_running_loop().time() + command.timeout_seconds
-            )
-            task = asyncio.create_task(
-                _run_download(
-                    url=command.url,
+
+        async def run() -> HandleWorkResult:
+            try:
+                return await _download_to_file(
+                    command,
                     resolved=resolved,
                     directory=directory,
-                    requested_filename=command.filename,
-                    deadline=deadline,
-                    max_bytes=command.max_bytes,
-                    download_id=download_id,
-                    egress=egress,
+                    download_id=identity.download_id,
+                    egress=DownloadReadEgress(network.with_admission(job)),
                     job=job,
-                ),
-                name=f"web-download-{download_id}",
-            )
-        except BaseException:
-            directory.close()
-            raise
-        task.add_done_callback(lambda _finished: directory.close())
-        resource = WebDownloadTransfer(
-            operation_id=operation_id,
-            download_id=download_id,
-            url=command.url,
-            task=task,
-        )
-        self._downloads[download_id] = resource
-        self._download_owners[download_id] = str(ctx.context_id)
-        self._completions.register_context_work(
-            operation_id,
-            run_id=ctx.run_id,
-            context_id=ctx.context_id,
-            close=resource.close,
-        )
-        task.add_done_callback(
-            lambda future: self._schedule_download_completion(
-                future,
-                run_id=ctx.run_id,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                context_id=ctx.context_id,
-            )
-        )
-        return {
-            "operation_id": str(operation_id),
-            "download_id": download_id,
-            "url": command.url,
-        }
-
-    async def _resolve_identity_resource(
-        self,
-        ctx: StepKernelCtx,
-        *,
-        download_id: str,
-    ) -> WebDownloadTransfer:
-        resource = await self.open({"connect_id": download_id}, ctx)
-        if not isinstance(resource, WebDownloadTransfer):
-            raise RuntimeError(
-                "WebDownloadDriver._resolve_identity_resource: expected WebDownloadTransfer"
-            )
-        return resource
-
-    async def read(
-        self,
-        resource: WebDownloadTransfer,
-        args: dict[str, Any],
-        ctx: StepKernelCtx,
-    ) -> object:
-        mode = str(args.get("mode") or "metadata")
-        if mode != "metadata":
-            raise OperationRefused(
-                "web.download read: only mode='metadata' is supported.",
-                details={"mode": mode, "download_id": resource.download_id},
-            )
-        return {
-            "operation_id": str(resource.operation_id),
-            "download_id": resource.download_id,
-            "url": resource.url,
-            "done": resource._task.done(),
-        }
-
-    async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
-
-    async def release_context(self, context_id: ContextId) -> None:
-        await self._completions.release_context(context_id)
-        # A released Job's transfer will never commit a completion, so the
-        # `finally` that ordinarily forgets it will never run either. Forget
-        # it here instead: a departed Job owns no reachable live download.
-        for download_id, owner_context_id in tuple(self._download_owners.items()):
-            if owner_context_id == str(context_id):
-                self._finish_download_tracking(download_id=download_id)
-
-    async def shutdown(self) -> None:
-        """End every transfer this provider still holds.
-
-        A Job release is bounded by the Host's cleanup budget, so it can stop
-        before it reaches this provider. The owner's shutdown is the last point
-        that still holds those transfers; it ends them here and returns only
-        after each one's cleanup.
-        """
-
-        await self._completions.shutdown()
-        self._downloads.clear()
-        self._download_owners.clear()
-
-    def _schedule_download_completion(
-        self,
-        future: asyncio.Future[_WebDownloadResult],
-        *,
-        run_id: RunId,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebDownloadIdentity,
-        context_id: ContextId,
-    ) -> None:
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete_download_operation_and_cleanup(
-                future,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-            ),
-            run_id=run_id,
-            context_id=context_id,
-            settlement=CompletionSettlement(
-                operations=operations,
-                identity=identity,
-                operation="web.download",
-            ),
-        )
-
-    async def _complete_download_operation_and_cleanup(
-        self,
-        future: asyncio.Future[_WebDownloadResult],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebDownloadIdentity,
-    ) -> None:
-        try:
-            await self._complete_download_operation(
-                future,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-            )
-        finally:
-            self._finish_download_tracking(download_id=identity.download_id)
-
-    def _finish_download_tracking(self, *, download_id: str) -> None:
-        self._downloads.pop(download_id, None)
-        self._download_owners.pop(download_id, None)
-
-    @staticmethod
-    async def _complete_download_operation(
-        future: asyncio.Future[_WebDownloadResult],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebDownloadIdentity,
-    ) -> None:
-        try:
-            result = await await_operation_outcome(future)
-        except HandleOperationCancelled:
-            error_summary = f"Web download {identity.download_id!r} was cancelled"
-            status = OperationOutcome.CANCELLED
-            category = SyscallErrorCategory.EXTERNAL
-            code = "web_download_cancelled"
-        except TimeoutError:
-            error_summary = f"Web download {identity.download_id!r} ran out of time"
-            status = OperationOutcome.TIMED_OUT
-            category = SyscallErrorCategory.TIMEOUT
-            code = "web_download_timed_out"
-        except NetworkEgressDenied as denied:
-            policy_error = (
-                None
-                if denied.refusal is None
-                else permission_failure(
-                    denied.refusal.to_exception(), operation_id=operation_id
                 )
-            )
-            error = (
-                policy_error
-                if policy_error is not None
-                else SyscallError(
-                    category=SyscallErrorCategory.POLICY,
-                    code=SyscallErrorCode("network_permission_denied"),
-                    developer=DeveloperDiagnostic(summary=str(denied)),
-                    agent_sentence=str(denied),
-                    details={},
-                )
-            )
-            await operations.complete_handle_operation(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="web.download",
-                    status=OperationOutcome.FAILED,
-                    error=error,
-                )
-            )
-            return
-        except (
-            PermissionDeniedError,
-            PermissionUnavailableError,
-            PermissionRequiredError,
-        ) as failure:
-            policy_error = permission_failure(failure, operation_id=operation_id)
-            if policy_error is None:
-                raise ValueError(
-                    "A canonical download refusal did not normalize"
+            except (
+                NetworkEgressDenied,
+                PermissionDeniedError,
+                PermissionRequiredError,
+                PermissionUnavailableError,
+                TimeoutError,
+            ):
+                raise
+            except Exception as failure:
+                raise HandleWorkFailed(
+                    _failed_download(failure, command, resolved.mask, identity)
                 ) from failure
-            await operations.complete_handle_operation(
-                HandleCompletionWithError(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation="web.download",
-                    status=OperationOutcome.FAILED,
-                    error=policy_error,
+            finally:
+                directory.close()
+
+        def stopped(outcome: OperationOutcome) -> SyscallError:
+            named = f"Web download {identity.download_id!r}"
+            if outcome is OperationOutcome.CANCELLED:
+                return _download_error(
+                    SyscallErrorCategory.EXTERNAL,
+                    "web_download_cancelled",
+                    f"{named} was cancelled",
+                    identity,
                 )
+            return _download_error(
+                SyscallErrorCategory.TIMEOUT,
+                "web_download_timed_out",
+                f"{named} ran out of time",
+                identity,
             )
-            return
-        except Exception as exception:
-            error_summary = (
-                f"Web download {identity.download_id!r} failed: "
-                f"{type(exception).__name__}: {exception}"
-            )
-            status = OperationOutcome.FAILED
-            category = SyscallErrorCategory.EXTERNAL
-            code = "web_download_failed"
-        else:
-            if result.error is None and result.file is not None:
-                await operations.complete_handle_operation(
-                    HandleCompletionWithResult(
-                        operation_id=operation_id,
-                        identity=identity,
-                        operation="web.download",
-                        status=OperationOutcome.SUCCEEDED,
-                        result=SyscallResult(
-                            value=result.file.path,
-                        ),
-                    )
-                )
-                return
-            error_summary = result.error or (
-                "Web download produced no file; "
-                f"download_id={identity.download_id!r} url={identity.url!r}"
-            )
-            status = OperationOutcome.FAILED
-            category = SyscallErrorCategory.EXTERNAL
-            code = "web_download_failed"
-        await operations.complete_handle_operation(
-            HandleCompletionWithError(
-                operation_id=operation_id,
-                identity=identity,
-                operation="web.download",
-                status=status,
-                error=SyscallError(
-                    category=category,
-                    code=SyscallErrorCode(code),
-                    developer=DeveloperDiagnostic(summary=error_summary),
-                    agent_sentence=stated_text_sentence(
-                        None,
-                        error_summary,
-                        FailureClause.DID_NOT_COMPLETE,
-                        subject="This call",
-                    ),
-                    details={"download_id": identity.download_id, "url": identity.url},
-                ),
-            )
+
+        return HandleWork(
+            handle={"download_id": identity.download_id, "url": command.url},
+            run=run,
+            stopped=stopped,
+        )
+
+    async def web_download(
+        self, args: dict[str, object], ctx: StepKernelCtx
+    ) -> dict[str, object]:
+        raise RuntimeError("Downloads execute only a prepared effect")
+
+    async def _prepare_cancel(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        return _prepared_cancel(
+            arguments,
+            ctx,
+            operation=WEB_DOWNLOAD,
+            handle_field="download_id",
+            noun="download",
         )
 
     async def web_download_cancel(
-        self,
-        data: dict[str, object],
-        ctx: StepKernelCtx,
+        self, data: dict[str, object], ctx: StepKernelCtx
     ) -> dict[str, object]:
-        """Cancel the current task's running web-download Operation."""
-        operation_id = OperationId(str(data.get("operation_id") or ""))
-        download_id = str(data.get("download_id") or "")
-        if not operation_id or not download_id:
-            raise OperationRefused(
-                "web.download_cancel: it needs the download to cancel.",
-                details={
-                    "operation_id": str(operation_id),
-                    "download_id": download_id,
-                },
-            )
-        current_run_id = str(ctx.run_id or "")
-        if not current_run_id:
-            raise ValueError("web.download_cancel: run_id is required")
-        operations = require_run_owned_operations(ctx)
-        record = operations.handle_operation_record(operation_id)
-        current_context_id = str(ctx.context_id or "")
-        if (
-            record is None
-            or str(record.context_id) != current_context_id
-            or str(record.request.name) != "web.download"
-        ):
-            raise RuntimeError(
-                "WebDownloadDriver.web_download_cancel: operation access denied; "
-                f"operation_id={operation_id!r} context_id={current_context_id!r}"
-            )
-        arguments = record.request.arguments
-        if not isinstance(arguments, dict):
-            raise ValueError(
-                "web.download_cancel: recorded arguments must be an object"
-            )
-        identity = WebDownloadIdentity.model_validate(arguments.get("identity"))
-        if identity.download_id != download_id:
-            raise RuntimeError(
-                "WebDownloadDriver.web_download_cancel: download identity mismatch; "
-                f"operation_id={operation_id!r} download_id={download_id!r}"
-            )
-        if record.result is not None or record.error is not None:
-            return {"ok": True, "cancelled": False, "download_id": download_id}
-        if not self._is_authorized_live_download_access(
-            current_context_id, download_id
-        ):
-            raise RuntimeError(
-                "[WebDownloadDriver] live download access denied: "
-                f"download_id={download_id!r}, current_run_id={current_run_id!r}"
-            )
-        resource = self._downloads.get(download_id)
-        if resource is None:
-            return {"ok": True, "cancelled": False, "download_id": download_id}
-        await resource.close()
-        return {"ok": True, "cancelled": True, "download_id": download_id}
+        raise RuntimeError("Downloads execute only a prepared effect")
+
+
+def _failed_download(
+    failure: Exception,
+    command: PreparedDownloadStart,
+    mask: SecretMask,
+    identity: WebDownloadIdentity,
+) -> SyscallError:
+    asked = f"url={command.url!r}, download_id={identity.download_id!r}"
+    summary = (
+        f"web.download timed out: {asked}, timeout={command.timeout_seconds}"
+        if isinstance(failure, httpx.TimeoutException)
+        else f"web.download failed: {asked}, "
+        f"reason={mask.text(exception_text(failure, named=True))}"
+    )
+    return _download_error(
+        SyscallErrorCategory.EXTERNAL, "web_download_failed", summary, identity
+    )
 
 
 def _optional_string(value: object) -> str | None:
@@ -2193,132 +1483,90 @@ def _resolve_download(
     )
 
 
-async def _run_download(
-    *,
-    url: str,
-    resolved: _ResolvedDownload,
-    directory: DownloadDirectory,
-    requested_filename: str | None,
-    deadline: LocalDeadline,
-    max_bytes: int | None,
-    download_id: str,
-    egress: NetworkEgressPort,
-    job: WebTransferOperationPort,
-) -> _WebDownloadResult:
-    """Own the retained destination until this admitted native effect ends."""
-    timeout_s = deadline.remaining_seconds(asyncio.get_running_loop().time())
-    try:
-        async with asyncio.timeout_at(deadline.monotonic_at):
-            result = await _download_to_file(
-                url=url,
-                resolved=resolved,
-                directory=directory,
-                requested_filename=requested_filename,
-                timeout_s=timeout_s,
-                max_bytes=max_bytes,
-                download_id=download_id,
-                egress=egress,
-                job=job,
-            )
-        return _WebDownloadResult(
-            file=DownloadedFile(
-                path=str(result.target_path),
-                url=url,
-                filename=result.target_path.name,
-                content_type=result.content_type,
-                size_bytes=result.size_bytes,
-                sha256=result.sha256,
-            )
-        )
-    except (
-        PermissionDeniedError,
-        PermissionUnavailableError,
-        PermissionRequiredError,
-        NetworkEgressDenied,
-    ):
-        raise
-    except TimeoutError:
-        raise
-    except httpx.TimeoutException:
-        return _WebDownloadResult(
-            error=f"web.download timed out: url={url!r}, download_id={download_id!r}, timeout={timeout_s}, content_type='application/octet-stream', bytes_written=0"
-        )
-    except Exception as exc:
-        return _WebDownloadResult(
-            error=f"web.download failed: url={url!r}, download_id={download_id!r}, target_path='', content_type='application/octet-stream', bytes_written=0, reason={type(exc).__name__}: {resolved.mask.text(str(exc))}"
-        )
-    finally:
-        directory.close()
-
-
 async def _download_to_file(
+    command: PreparedDownloadStart,
     *,
-    url: str,
     resolved: _ResolvedDownload,
     directory: DownloadDirectory,
-    requested_filename: str | None,
-    timeout_s: float,
-    max_bytes: int | None,
     download_id: str,
     egress: NetworkEgressPort,
     job: WebTransferOperationPort,
-) -> _DownloadWriteResult:
+) -> HandleWorkResult:
+    """The path of the whole file, with the versions of the page and the file."""
+
     bytes_written = 0
     digest = hashlib.sha256()
-    async with httpx.AsyncClient(
-        transport=EgressAsyncTransport(egress),
-        timeout=timeout_s,
-        follow_redirects=True,
-        event_hooks={
-            "request": [
-                credential_redirect_guard(
-                    url=resolved.url, headers=resolved.headers, mask=resolved.mask
-                )
-            ]
-        },
-    ) as client:
-        async with client.stream(
-            "GET", resolved.url, headers=resolved.headers
-        ) as response:
+    stage: DownloadStage | None = None
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=EgressAsyncTransport(egress),
+                timeout=command.timeout_seconds,
+                follow_redirects=True,
+                event_hooks={
+                    "request": [
+                        credential_redirect_guard(
+                            url=resolved.url,
+                            headers=resolved.headers,
+                            mask=resolved.mask,
+                        )
+                    ]
+                },
+            ) as client,
+            client.stream("GET", resolved.url, headers=resolved.headers) as response,
+        ):
             response.raise_for_status()
-            filename = filename_from_response(
-                url, response, requested_filename, mask=resolved.mask
+            stage = await directory.stage(
+                filename_from_response(
+                    command.url, response, command.filename, mask=resolved.mask
+                ),
+                download_id,
+                job,
             )
-            destination = await directory.reserve(filename, job)
-            try:
-                stage = await destination.stage(download_id, job)
-                try:
-                    writer = MaskedFileWriter(stage.stream, resolved.mask)
-                    async for chunk in response.aiter_bytes():
-                        bytes_written += len(chunk)
-                        if max_bytes is not None and bytes_written > max_bytes:
-                            raise OperationRefused(
-                                "web.download: the response is larger than "
-                                "max_bytes, so the download was stopped.",
-                                details={
-                                    "url": url,
-                                    "download_id": download_id,
-                                    "max_bytes": max_bytes,
-                                    "bytes_written": bytes_written,
-                                },
-                            )
-                        digest.update(chunk)
-                        # A later explicit none is observed before every byte mutation.
-                        await stage.authorize_write()
-                        writer.write(chunk)
-                    await stage.authorize_write()
-                    writer.finish()
-                    await stage.commit(job)
-                    return _DownloadWriteResult(
-                        target_path=destination.path,
-                        content_type=response_content_type(response),
-                        size_bytes=bytes_written,
-                        sha256=digest.hexdigest(),
+            writer = MaskedFileWriter(stage.stream, resolved.mask)
+            async for chunk in response.aiter_bytes():
+                bytes_written += len(chunk)
+                if command.max_bytes is not None and bytes_written > command.max_bytes:
+                    raise OperationRefused(
+                        "web.download: the response is larger than "
+                        "max_bytes, so the download was stopped.",
+                        details={
+                            "url": command.url,
+                            "download_id": download_id,
+                            "max_bytes": command.max_bytes,
+                            "bytes_written": bytes_written,
+                        },
                     )
-                finally:
-                    stage.close()
-            finally:
-                destination.close()
+                digest.update(chunk)
+                # A later explicit none is observed before every byte mutation.
+                await stage.authorize_write()
+                writer.write(chunk)
+            await stage.authorize_write()
+            writer.finish()
+        # Named last: nothing that could still be stopped follows it.
+        path = await stage.commit(job)
+    finally:
+        if stage is not None:
+            stage.close()
+    # A check repeats the request without the headers or secrets this one may
+    # have carried, so only a plain request's answer is a version it can compare.
+    plain = resolved.url == command.url and not resolved.headers
+    sources = [
+        SourceRead(
+            source=command.url, version=response_version(response) if plain else None
+        )
+    ]
+    if not resolved.mask:
+        # A masked file does not hold the bytes that were counted.
+        sources.append(
+            SourceRead(
+                source=str(path.resolve()),
+                version=SourceVersion(
+                    kind=SourceVersionKind.DIGEST, value=digest.hexdigest()
+                ),
+            )
+        )
+    return HandleWorkResult(str(path), sources=tuple(sources))
 
 
 async def _search_selected_route(
@@ -2605,12 +1853,11 @@ class _PreparedSearchCancelInput(BaseModel):
 
 
 class WebSearchDriver:
-    """Runs each ``web.search`` as a background task on the shared Handle path.
+    """Runs each ``web.search`` as Handle work of its own call.
 
-    Settings and the provider capability are resolved in the submitting Step.
-    Each attempt acquires credentials through its admitted native Operation; submission,
-    completion, cancellation and Job release are the shared async Handle
-    mechanisms. The search's one deadline bounds the selected route.
+    Its service is chosen before the call has its Handle, so a refusal fails the
+    call. Each attempt asks the Host for the key again, which it gives only while
+    that service is still the one in use.
     """
 
     def __init__(
@@ -2627,8 +1874,6 @@ class WebSearchDriver:
             settings if settings is not None else default_web_search_settings()
         )
         self._settings_resolver = settings_resolver
-        self._completions = HandleCompletionTasks()
-        self._searches: dict[OperationId, asyncio.Task[WebSearchResultsView]] = {}
 
     @classmethod
     def operation_declarations(cls) -> tuple[KernelOperationRegistration, ...]:
@@ -2645,6 +1890,7 @@ class WebSearchDriver:
                 cls.web_search_cancel,
                 module="web",
                 prepare=KernelPreparationBinding(cls._prepare_cancel, owner_type=cls),
+                ceiling=SyscallCeiling.LOCAL,
             ),
         )
 
@@ -2653,14 +1899,8 @@ class WebSearchDriver:
             operation.bind_to(self) for operation in self.operation_declarations()
         )
 
-    async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
-
-    async def release_context(self, context_id: ContextId) -> None:
-        await self._completions.release_context(context_id)
-
     async def shutdown(self) -> None:
-        await self._completions.shutdown()
+        """The driver holds nothing: the runtime owns each running search."""
 
     async def prepare(
         self, search_args: WebSearchArgs, ctx: StepKernelCtx
@@ -2671,7 +1911,7 @@ class WebSearchDriver:
         if effective_settings.providers:
             selected = effective_settings.providers[0]
             operations = require_run_owned_operations(ctx)
-            service = await operations.prepare_search_service(selected)
+            service = await operations.search.prepare_search_service(selected)
             if service.provider is not selected:
                 raise PermissionError(
                     "Search preparation changed its selected provider"
@@ -2685,7 +1925,7 @@ class WebSearchDriver:
         selected_model = ctx.active_model_metadata
         if selected_model is None:
             raise ValueError("web.search: no actual selected model is bound")
-        port = await require_run_owned_operations(ctx).prepare_provider_search(
+        port = await require_run_owned_operations(ctx).search.prepare_provider_search(
             selected_model, self._host_egress
         )
         return PreparedWebSearch(
@@ -2700,16 +1940,16 @@ class WebSearchDriver:
     async def run(
         self, prepared: PreparedWebSearch, *, deadline: LocalDeadline
     ) -> WebSearchResultsView:
-        """Search under one absolute deadline; expiry raises ``TimeoutError``."""
-        async with asyncio.timeout_at(deadline.monotonic_at):
-            results = await _search_selected_route(
-                self._clients,
-                prepared.query,
-                prepared.num_results,
-                prepared.provider,
-                self._host_egress,
-                operation_deadline=deadline,
-            )
+        """Ask the selected route; `deadline` bounds each request it makes."""
+
+        results = await _search_selected_route(
+            self._clients,
+            prepared.query,
+            prepared.num_results,
+            prepared.provider,
+            self._host_egress,
+            operation_deadline=deadline,
+        )
         return WebSearchResultsView(query=prepared.query, results=list(results))
 
     async def _prepare_start(
@@ -2721,352 +1961,143 @@ class WebSearchDriver:
         )
         prepared = await self.prepare(search_args, ctx)
         admission = prepared.host_admission
-        provider_input = _PreparedSearchStartInput(
-            query=prepared.query,
-            num_results=prepared.num_results,
-            timeout_seconds=timeout_seconds,
-            provider=prepared.provider.provider,
-            host_admission=admission,
-        )
-        requirements = (
-            PermissionRequirement(object=admission.service, level=PermissionLevel.READ),
-            *(
-                PermissionRequirement(
-                    object=secret_binding_object(
-                        admission.service.instance_id, binding
-                    ),
-                    level=PermissionLevel.READ,
-                )
-                for binding in admission.bindings
+        return PreparedHandleWork(
+            provider_input=_PreparedSearchStartInput(
+                query=prepared.query,
+                num_results=prepared.num_results,
+                timeout_seconds=timeout_seconds,
+                provider=prepared.provider.provider,
+                host_admission=admission,
             ),
-        )
-        disclosure = (
-            PermissionDisclosureContext(
-                kind=PermissionDisclosure.MODEL_CONFIGURATION,
-                model_id=admission.model_id,
-            )
-            if isinstance(admission, ModelSearchAdmission)
-            else PUBLIC_PERMISSION_DISCLOSURE
-        )
-
-        async def execute(
-            value: _PreparedSearchStartInput, current: StepKernelCtx
-        ) -> JsonObject:
-            selected = replace(
-                prepared,
-                query=value.query,
-                num_results=value.num_results,
-                host_admission=value.host_admission,
-            )
-            return await self._start_prepared(selected, value.timeout_seconds, current)
-
-        return PreparedEffect(
-            provider_input=provider_input,
-            _execute=execute,
-            requirements=requirements,
-            disclosure=disclosure,
+            begin=partial(self._begin, prepared, timeout_seconds),
+            requirements=admission.requirements,
+            disclosure=admission.disclosure,
+            timeout_seconds=timeout_seconds,
         )
 
     async def web_search_start(
         self, arguments: dict[str, object], ctx: StepKernelCtx
     ) -> JsonObject:
-        prepared = await self._prepare_start(_json_arguments(arguments), ctx)
-        try:
-            await ctx.require_permissions(
-                prepared.requirements,
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                reason="Start the exact prepared search service",
-            )
-            result = await prepared.invoke(ctx)
-            if not isinstance(result, dict):
-                raise TypeError("Prepared search start must return a JSON object")
-            return result
-        finally:
-            prepared.close()
+        raise RuntimeError("Searches execute only a prepared effect")
 
-    async def _start_prepared(
-        self,
-        prepared: PreparedWebSearch,
-        timeout_seconds: float,
-        ctx: StepKernelCtx,
-    ) -> JsonObject:
-        context_id = ContextId(str(ctx.context_id))
-        search_id = secrets.token_hex(_SEARCH_ID_BYTES)
-        operation_id = OperationId(f"handle:web-search:{context_id}:{search_id}")
-        identity = WebSearchIdentity(search_id=search_id, query=prepared.query)
-        operations = require_run_owned_operations(ctx)
-        if (
-            not isinstance(prepared.host_admission, ConfiguredSearchAdmission)
-            and prepared.provider.prepared_port is None
-        ):
-            raise ValueError("Model search requires its prepared provider port")
-        await operations.submit_search_handle(
-            HandleOperationSubmission(
-                operation_id=operation_id,
-                identity=identity,
-                operation=_WEB_SEARCH_OPERATION,
-                timeout_seconds=timeout_seconds,
-            ),
-            prepared.host_admission,
+    async def _begin(
+        self, prepared: PreparedWebSearch, timeout_seconds: float, ctx: StepKernelCtx
+    ) -> HandleWork:
+        operation_id = ctx.operation_id
+        identity = WebSearchIdentity(
+            search_id=handle_token(operation_id), query=prepared.query
         )
-        if isinstance(prepared.host_admission, ConfiguredSearchAdmission):
-            admission = prepared.host_admission
+        admission = prepared.host_admission
+        if isinstance(admission, ConfiguredSearchAdmission):
+            operations = require_run_owned_operations(ctx)
 
             async def resolve_api_key() -> str:
-                resolver = await operations.materialize_search_handle(operation_id)
-                value = resolver.resolve(str(admission.bindings[0].name))
+                secrets = await operations.search.running_search_secrets(admission)
+                value = secrets.resolve(str(admission.bindings[0].name))
                 if not value:
                     raise ValueError("The admitted search credential is unavailable")
                 return value
 
-            bound_provider = replace(prepared.provider, resolve_api_key=resolve_api_key)
-        else:
-            port = prepared.provider.prepared_port
-            if port is None:
-                raise ValueError("Model search requires its prepared provider port")
-            bound_provider = replace(
-                prepared.provider, prepared_port=port.bind(operation_id)
+            prepared = replace(
+                prepared,
+                provider=replace(prepared.provider, resolve_api_key=resolve_api_key),
             )
-        bound_search = replace(prepared, provider=bound_provider)
-        deadline = LocalDeadline(asyncio.get_running_loop().time() + timeout_seconds)
-        task = asyncio.create_task(
-            self.run(bound_search, deadline=deadline), name=f"web-search-{search_id}"
-        )
-        self._searches[operation_id] = task
 
-        async def close() -> None:
-            await self._stop(operation_id)
-
-        # The Handle's own `cancel()` and a Job release stop the search the
-        # same way, so releasing a Job reuses the one closer.
-        self._completions.register_context_work(
-            operation_id, run_id=ctx.run_id, context_id=context_id, close=close
-        )
-        task.add_done_callback(
-            lambda finished: self._on_search_finished(
-                finished,
-                run_id=ctx.run_id,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                context_id=context_id,
-                timeout_seconds=timeout_seconds,
+        async def run() -> JsonValue:
+            deadline = LocalDeadline(
+                asyncio.get_running_loop().time() + timeout_seconds
             )
-        )
-        return {
-            "operation_id": str(operation_id),
-            "search_id": search_id,
-            "query": prepared.query,
-        }
+            try:
+                results = await self.run(prepared, deadline=deadline)
+            except TimeoutError:
+                raise
+            except Exception as failure:
+                raise HandleWorkFailed(
+                    permission_failure(failure, operation_id=operation_id)
+                    or _failed_search(failure, identity)
+                ) from failure
+            return results.model_dump(mode="json")
 
-    def _search_record(
-        self, value: _PreparedSearchCancelInput, ctx: StepKernelCtx
-    ) -> OperationRecord:
-        record = require_run_owned_operations(ctx).handle_operation_record(
-            value.operation_id
-        )
-        if (
-            record is None
-            or str(record.context_id) != str(ctx.context_id)
-            or str(record.run_id) != str(ctx.run_id)
-            or str(record.request.name) != _WEB_SEARCH_OPERATION
-        ):
-            raise RuntimeError(
-                "Search cancellation requires its exact owning operation"
-            )
-        arguments = record.request.arguments
-        if not isinstance(arguments, dict):
-            raise ValueError("Search operation must retain its canonical identity")
-        identity = WebSearchIdentity.model_validate(arguments.get("identity"))
-        if identity.search_id != value.search_id:
-            raise RuntimeError(
-                "Search cancellation identity differs from its operation"
-            )
-        return record
-
-    async def _prepare_cancel(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        value = _PreparedSearchCancelInput.model_validate(arguments)
-        context_read = PermissionRequirement(
-            object=ContextPermissionObject(
-                instance_id=ctx.instance_id, context_id=ContextId(str(ctx.context_id))
-            ),
-            level=PermissionLevel.READ,
-        )
-        await ctx.require_permissions(
-            (context_read,),
-            ownership=(context_read,),
-            reason="Read the current Context's canonical search operation",
-        )
-        record = self._search_record(value, ctx)
-        operation = PermissionRequirement(
-            object=RuntimeResourcePermissionObject(
-                instance_id=ctx.instance_id,
-                context_id=record.context_id,
-                resource_kind="operation",
-                resource_identity=str(record.operation_id),
-            ),
-            level=PermissionLevel.READ_WRITE,
-        )
-        requirements = (context_read, operation)
-        return PreparedEffect(
-            provider_input=value,
-            _execute=self._cancel_prepared,
-            requirements=requirements,
-            ownership=requirements,
-        )
-
-    async def _cancel_prepared(
-        self, value: _PreparedSearchCancelInput, ctx: StepKernelCtx
-    ) -> JsonObject:
-        record = self._search_record(value, ctx)
-        if record.result is not None or record.error is not None:
-            return {"ok": True, "cancelled": False, "search_id": value.search_id}
-        cancelled = await self._stop(value.operation_id)
-        return {"ok": True, "cancelled": cancelled, "search_id": value.search_id}
-
-    async def web_search_cancel(
-        self, data: dict[str, object], ctx: StepKernelCtx
-    ) -> JsonObject:
-        prepared = await self._prepare_cancel(_json_arguments(data), ctx)
-        try:
-            await ctx.require_permissions(
-                prepared.requirements,
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                reason="Cancel the exact owned search operation",
-            )
-            result = await prepared.invoke(ctx)
-            if not isinstance(result, dict):
-                raise TypeError(
-                    "Prepared search cancellation must return a JSON object"
+        def stopped(outcome: OperationOutcome) -> SyscallError:
+            if outcome is OperationOutcome.CANCELLED:
+                return _search_error(
+                    SyscallErrorCategory.EXTERNAL,
+                    "web_search_cancelled",
+                    "web.search was cancelled",
+                    identity,
                 )
-            return result
-        finally:
-            prepared.close()
-
-    async def _stop(self, operation_id: OperationId) -> bool:
-        task = self._searches.get(operation_id)
-        if task is None or task.done():
-            return False
-        task.cancel()
-        await asyncio.wait({task})
-        return task.cancelled()
-
-    def _on_search_finished(
-        self,
-        finished: asyncio.Task[WebSearchResultsView],
-        *,
-        run_id: RunId,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebSearchIdentity,
-        context_id: ContextId,
-        timeout_seconds: float,
-    ) -> None:
-        self._searches.pop(operation_id, None)
-        # A search that failed after its Job was released has nobody to commit
-        # to; retrieving the error keeps it from surfacing as an unretrieved
-        # task exception long after the run that made it.
-        if not finished.cancelled():
-            finished.exception()
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete(
-                finished,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                timeout_seconds=timeout_seconds,
-            ),
-            run_id=run_id,
-            context_id=context_id,
-            settlement=CompletionSettlement(
-                operations=operations,
-                identity=identity,
-                operation=_WEB_SEARCH_OPERATION,
-            ),
-        )
-
-    @staticmethod
-    async def _complete(
-        finished: asyncio.Task[WebSearchResultsView],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebSearchIdentity,
-        timeout_seconds: float,
-    ) -> None:
-        try:
-            results = await await_operation_outcome(finished)
-        except HandleOperationCancelled:
-            status = OperationOutcome.CANCELLED
-            error = _search_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_search_cancelled",
-                "web.search was cancelled",
-                identity,
-            )
-        except TimeoutError:
-            status = OperationOutcome.TIMED_OUT
-            error = _search_error(
+            return _search_error(
                 SyscallErrorCategory.TIMEOUT,
                 "web_search_timed_out",
                 f"web.search ran out of time after {timeout_seconds:g} seconds",
                 identity,
                 {"timeout_seconds": timeout_seconds},
             )
-        except WebSearchProviderError as failure:
-            status = OperationOutcome.FAILED
-            error = _search_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_search_failed",
-                str(failure),
-                identity,
-                failure.details(),
-            )
-        except (
-            PermissionDeniedError,
-            PermissionRequiredError,
-            PermissionUnavailableError,
-        ) as failure:
-            status = OperationOutcome.FAILED
-            policy_error = permission_failure(failure, operation_id=operation_id)
-            if policy_error is None:
-                raise RuntimeError(
-                    "A permission refusal has no policy projection"
-                ) from failure
-            error = policy_error
-        except Exception as failure:
-            status = OperationOutcome.FAILED
-            error = _search_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_search_failed",
-                f"web.search failed: {type(failure).__name__}: {failure}",
-                identity,
-            )
-        else:
-            await operations.complete_handle_operation(
-                HandleCompletionWithResult(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=_WEB_SEARCH_OPERATION,
-                    status=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=results.model_dump(mode="json")),
-                )
-            )
-            return
-        await operations.complete_handle_operation(
-            HandleCompletionWithError(
-                operation_id=operation_id,
-                identity=identity,
-                operation=_WEB_SEARCH_OPERATION,
-                status=status,
-                error=error,
-            )
+
+        return HandleWork(
+            handle={"search_id": identity.search_id, "query": prepared.query},
+            run=run,
+            stopped=stopped,
         )
+
+    async def _prepare_cancel(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        value = _PreparedSearchCancelInput.model_validate(arguments)
+        record = require_run_owned_operations(ctx).handle_operation_record(
+            value.operation_id
+        )
+        if (
+            record is None
+            or record.request.name != WEB_SEARCH_START
+            or (record.context_id, record.run_id) != (ctx.context_id, ctx.run_id)
+        ):
+            raise PermissionError("Web search operation belongs to another source")
+        requirement = PermissionRequirement(
+            object=RuntimeResourcePermissionObject(
+                instance_id=ctx.instance_id,
+                context_id=ctx.context_id,
+                resource_kind="operation",
+                resource_identity=str(value.operation_id),
+            ),
+            level=PermissionLevel.READ_WRITE,
+        )
+        return PreparedEffect(
+            provider_input=value,
+            _execute=self._cancel_prepared,
+            requirements=(requirement,),
+            ownership=(requirement,),
+        )
+
+    async def _cancel_prepared(
+        self, value: _PreparedSearchCancelInput, ctx: StepKernelCtx
+    ) -> JsonObject:
+        operations = require_run_owned_operations(ctx)
+        if not isinstance(operations, HandleWorkCancellation):
+            raise TypeError("Cancelling a search requires its running effects")
+        return {
+            "ok": True,
+            "cancelled": await operations.cancel_handle_work(value.operation_id),
+            "search_id": value.search_id,
+        }
+
+    async def web_search_cancel(
+        self, data: dict[str, object], ctx: StepKernelCtx
+    ) -> JsonObject:
+        raise RuntimeError("Searches execute only a prepared effect")
+
+
+def _failed_search(failure: Exception, identity: WebSearchIdentity) -> SyscallError:
+    known = isinstance(failure, WebSearchProviderError)
+    return _search_error(
+        SyscallErrorCategory.EXTERNAL,
+        "web_search_failed",
+        str(failure)
+        if known
+        else f"web.search failed: {exception_text(failure, named=True)}",
+        identity,
+        failure.details() if known else None,
+    )
 
 
 def _search_error(

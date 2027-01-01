@@ -5,7 +5,7 @@ from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 
 def test_work_identity_keeps_its_exact_context() -> None:
     handle = WorkItemHandle(context_id="opaque-context", work_item_id="opaque-work")
-    assert WorkItemHandle.start.build_handle_method_data(handle, {}) == {
+    assert WorkItemHandle.reopen.build_handle_method_data(handle, {}) == {
         "context_id": "opaque-context",
         "work_item_id": "opaque-work",
     }

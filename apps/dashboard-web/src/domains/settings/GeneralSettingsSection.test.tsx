@@ -76,7 +76,7 @@ const DOCUMENT: LocalizedSettingsDocument = {
   context_id: null,
   scope: "instance",
   surfaces: [PROFILE_SURFACE],
-  run_id: null,
+  inference_id: null,
   revision: 7,
   lineage: [],
   read_only: false,
@@ -99,8 +99,6 @@ async function renderGeneral() {
           backendSectionQuery={IDLE_BACKEND_QUERY}
           document={DOCUMENT}
           onSave={async () => undefined}
-          scopedSettingsFailed={false}
-          scopedSettingsLoading={false}
           surface={PROFILE_SURFACE}
           target={{ scope: "instance" }}
         />

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-channel-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue the approved v7 Runtime migration of non-IM and non-email conversation, Channel and Agent authority tests from Mailbox-era scripts to native communication."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continued parallel implementation of the v7 refactor and migration of its integration tests on the async Runtime trial branch."
+
+[change.contract]
+version = 1
+approved_base = "a5225a98542f76aa11182101153f92d1ae65b051" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Ordinary Channel and Agent tests exercise the retained message, wake, attribution and authorization behavior through native Inferences and CodeRuns."
+acceptance = ["Prove current message anchors, real replies and attachments, Context ownership, pending input delivery, and retained conversation observations through the public Host without the old Mailbox coordinates. Preserve existing positive and negative evidence for retained behavior."]
+
+[change.contract.autonomy]
+allowed = ["Migrate ordinary Channel and Agent tests assigned to M4b, using canonical Message identities and native CodeRun settlement observations."]
+requires_confirmation = ["Changing a v7 architectural decision or removing retained behavior evidence."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Convert scripted replies and dialogue observations to native code, validate real message delivery and report any native product gap."

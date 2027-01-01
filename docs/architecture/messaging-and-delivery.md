@@ -15,32 +15,53 @@ delivery lifecycle in the owning Context MessageLog.
 A directed Message shared by Context members has one canonical
 `communication.message_posted` in the Channel owner's Context store. A
 different receiving Context commits `context.message_received` with required
-`source_context_id` and `source_message_id`, the source frame, Channel
-membership and receiver-local attachment references. Its communication and
-inbox views are derived projections of that reference. Existing Resource
-registration copies attachments into the receiving Context's capabilities.
+`source_context_id`, `source_message_id` and the Channel. The same commit keeps
+the copy as a Message row under the source's id, in the receiver's Channel and
+with the receiver's own files; every view, prompt and input reads that row.
+Existing Resource registration copies attachments into the receiving Context's
+capabilities.
 The receive fact has an internal delivery identity; Agent-visible
 `message_id` and reply edges retain the original posted Message identity.
 A reply routes through the canonical Channel owner. This introduces no
 second communication POST or durable queue.
 
-An outbound send first commits the canonical communication and delivery facts.
-The provider attempt runs as a post-commit effect. Success or failure is then
-committed as a typed terminal delivery Message. Provider retries use the exact
-finite policy declared by that provider and persisted schedule Messages.
+An outbound send is one Operation. The commit that posts the Message requests one
+Operation for each external recipient; a Dashboard recipient has none, because
+storing the Message delivers it. One loop per Host starts each requested send and
+records its end on the same Operation. An attempt that certainly did not arrive
+returns the Operation to requested with the time of its next attempt, within the
+finite policy the provider declares. A send that may have arrived ends as unknown
+and is never made again, and an attempt a stop cut off ends the same way. Only a
+gateway that declares `delivery_supports_idempotency` is asked again in both cases,
+with the same key. The Context commits a provider's failure count and pause
+with the attempt's end. After a restart the same pause applies to new sends
+and retries. While a saved IM account connects or reconnects, a send
+for it stays requested. Publishing the live adapter wakes the waiting Contexts
+before they start an attempt. Other recipients can go on in the meantime.
 
 What a posted Message's provider delivery has reached is read in one place,
-`sent_message_delivery` over the Context's delivery records: not routed, pending,
-delivered, or failed with the abandoned delivery's recorded error. A delivery
+`sent_message_delivery` over the Operations of the Message: not routed, pending,
+delivered, or failed with the recorded error of the send. A delivery
 is delivered only on the provider's acknowledgement, which every adapter states
 by naming the message it sent. The channel send receipt states its delivery
 fields from that reading, and IM activation states its verification greeting
 from it on every call, so `connected` is that acknowledgement, a greeting on
 its way is `attached_verification_pending`, and an abandoned greeting is its
-recorded cause. A Host provider posts and reads an execution-owned Message through
+recorded cause. A Host provider posts and reads a Message it owns through
 `RunOwnedOperationPort.post_owned_message` and `owned_message_delivery`: the
-MessageId is derived from the owning execution, the Channel and that identity, so the Message is found without reading Channel history.
-Activation owns its greeting this way, one generation per abandoned delivery.
+MessageId is derived from the owning Context, the Channel and the identity the
+provider names, so a later call of the Context finds the Message too, without
+reading Channel history. Activation owns its greeting this way: its identity
+names the calling Operation, with one generation per failed send.
+
+A plain send is meant for the person in Perdura and the members of the Channel
+that can be reached there. A reply is meant for the author of the Message it
+answers too. Whatever takes in a Message from outside states whether a reply here
+reaches its author, and otherwise the way that does, if there is one; the Message
+keeps that. Where there is another way, a reply is refused before anything is
+posted and names it: a mail, once opened, has a `reply` of its own. Without one,
+as for the speaker of an imported conversation, the reply is posted, and its
+receipt and Handle say that this author was not reached.
 
 Dashboard delivery and an external provider delivery are distinct recipients.
 A dashboard projection does not prove that an IM or email provider accepted the
@@ -61,9 +82,9 @@ retains its actual source and aliases; authorization precedes reading its bytes
 or opening a mail connection. TLS consumes the captured certificate data, never
 reopens the configured path and never changes the Host trust store. Connection
 acquisition retains the certificate selection, not its PEM bytes. Reconnection
-and delivery check the current File policy independently of account ownership;
-an explicit File denial still refuses them. A later read of the same authorized
-file may capture rotated content without changing its object identity.
+and delivery check the current File policy independently of account ownership:
+the sandbox mode and always-allow decide whether the file may be read. A later
+read of the same authorized file may capture rotated content without changing its object identity.
 
 Reader attention — unread Messages and unanswered interaction requests — is
 derived from the canonical per-Channel read cursor, never stored. One scan
@@ -76,8 +97,7 @@ read. The `Channel` projection carries those terms alongside the Channel's last
 message and whether its Context can still act; whether a Channel is
 "ended" is derived from those by the reader and has no stored representation.
 
-An alert is an ordinary posted Message whose `communication.message_posted`
-payload carries `alert: true`; `me.dashboard.send(..., alert=True)` is the only
+An alert is an ordinary posted Message whose row carries `alert: true`; `me.dashboard.send(..., alert=True)` is the only
 Agent producer. It has no read state of its own: the same scan's unread entries
 that carry the flag are `unread_alerts_for_reader`, so an alert stops needing
 the reader exactly when their Channel cursor covers it. The Dashboard attention
@@ -94,8 +114,7 @@ read from `operator_channel_id` with membership verification, independently of
 those additional memberships. A Channel without a Dashboard reader cannot be
 acknowledged, because the reader is not in it.
 
-Read acknowledgements are monotonic at the command-decision and reducer
-boundaries. If a valid request names a message older than the committed cursor,
+Read acknowledgements are monotonic at the Command. If a valid request names a message older than the committed cursor,
 the existing read-cursor Message advances to the already committed target and
 the public `ChannelSeen` result returns that committed MessageId. The request is
 therefore idempotent under out-of-order completion without introducing a second
@@ -105,57 +124,59 @@ connection/Context/Channel acknowledgement queue, serialize at most one request,
 and suppress only exact duplicate MessageIds. The queue is an in-memory
 delivery projection and is not durable state.
 
-Execution inbox delivery is also distinct from provider delivery. The canonical
-`RunInboxDelivery` owns the execution's pending, reserved or consumed phase;
-`StepStarted.inbox_message_ids` owns the complete Step input. Dashboard
-`ChannelMessageView.run_inbox_deliveries` exposes opaque execution identity,
-phase and the effective receiving StepId. Public and Agent Channel projections
-omit execution attribution. For a cross-Context input, the reserved frame id
-names its local receive fact while the projected communication Message keeps
-its original source id. Pending has no
-Step, reserved uses the canonical reservation, and consumed resolves the unique
-committed Step input after excluding a runtime-interrupted Step whose inbox was
-requeued.
+Inbox claim is also distinct from provider delivery. The receiving Context's
+Inbox holds a received message as one pending input until its one consumer
+claims it; the claim is recorded and consumes it. Dashboard
+`ChannelMessageView` exposes which inference or CodeRun consumed a message, as
+opaque identities. Public and Agent Channel projections omit that attribution.
+For a cross-Context input the receive fact is the local record, while the
+projected communication Message keeps its original source id.
 
-An execution's own directed post remains eligible mailbox context without waking its
-sender. The visibility policy compares the posted Message's exact Context/execution
-origin with the receiving execution; operator ingress without an originating Step
-and another execution's directed post still wake their selected receiver. Sending
-does not consume the own echo. A later externally woken Step can read it as
-evidence of the effect the execution produced. Its item has no guide, and the
-successful `reply()` or `send()` tool-result row is not admitted beside it;
-a failed send keeps its row. The sender's `parent_preview` uses the bound
-declared in `kernel/communication/transform.py`.
+What one code sends to one Channel, and through it to one external chat or
+mailbox, is posted and arrives in the order of its calls, also when they run
+together: a send takes its place when its call reaches the Host, and gives it up
+when it is refused, cancelled or waits for a person's approval. A send that must be tried
+again holds back the later ones of that code to the same recipient until it has
+ended. Other Channels, other code and all other calls do not wait.
 
-Admission reserves every eligible pending delivery of the lane together. An
-answer committed before a Step is admitted can join its own pending request
-echo in `StepStarted.inbox_message_ids`. A Step reserves that input before
-its provider request, which is the edge an outside driver orders an answer
-against when parking and answering Steps must remain distinct.
-`helpers/queued_inference` is the only scripted provider endpoint and refuses
-an unbudgeted inference rather than silently accepting a truncated execution.
+A Context's own directed post joins its own context tail as evidence of the
+effect without waking its sender. Operator ingress and another Agent's directed
+post still wake their selected receiver. The successful `reply()` or `send()`
+tool-result row is not admitted beside the echo; a failed send keeps its row.
+The sender's `parent_preview` uses the bound declared in
+`kernel/communication/transform.py`. `helpers/queued_inference` is the only
+scripted provider endpoint and refuses an unbudgeted inference rather than
+silently accepting a truncated one.
 
-`ChannelMessageMeta.step_id` remains the communication Message's originating
-Step and is never reused as a receiving Step. Paginated Context Channel reads,
+`ChannelMessageMeta` records the communication Message's originating CodeRun
+and never a receiving one. Paginated Context Channel reads,
 archived retained-state reads, Agent `ChannelHandle.messages()`, and live
-Channel events all use the same application projection. `step.started` and
-Step terminal facts publish `message_updated` with the full current
+Channel events all use the same application projection. An inference's claim
+and a CodeRun's settlement publish `message_updated` with the full current
 `ChannelMessageView`; its cursor is the causing Context-log position. Consumers
 replace by MessageId. The update neither appends a communication Message nor
 changes Channel message counts.
 
-The Channel projector shares canonical Message/Step decoding with Dashboard
+A replayed fact may need a stored row that is damaged. The stream then sends an
+`unreadable` event with the row's `kind` and `key` and the cursor of that fact,
+and goes on with the next one.
+
+A Message whose input is damaged and that nothing answered carries that row's
+`kind` and `key` in `unreadable`; the Dashboard then says beside it that it was
+not answered.
+
+The Channel projector shares canonical Message decoding with Dashboard
 invalidation. Communication and execution evidence remain separate: Channel
 updates do not emit execution lifecycle kinds or synthesize Messages from
-runtime phases. Public/SDK observation follows Context state, messages, goal
-outcomes; detailed execution and Step attribution belongs to Dashboard reads.
+runtime phases. Public/SDK observation follows Context state, messages and
+WorkItem results; Inference and CodeRun attribution belongs to Dashboard reads.
 
 Inbound adapters validate provider payloads, register immutable media
 Resources, and submit typed communication Commands. Endpoint-to-channel
-membership is reducer state; adapters do not maintain persistent JSON binding
+membership is a row; adapters do not maintain persistent JSON binding
 registries. IM gateway session metadata is committed separately as an instance
-fact before attach; the communication reducer receives the resolved label in
-the attach command and uses it for both the IM endpoint descriptor and the
+fact before attach; the attach Command receives the resolved label
+and uses it for both the IM endpoint descriptor and the
 initial Channel name. Later channel renames remain Communication facts and are
 not overwritten by gateway discovery.
 
@@ -166,55 +187,40 @@ MessageLog state rather than copied receipt fields. Reply identity is the target
 MessageId. `ReplyAnchorProtocol` marks Handles that can supply that identity,
 including `CommunicationMessageHandle` and the per-intent interaction request
 Handles (`ApprovalRequestHandle` and its five siblings), whose
-sole public identity field is `message_id`. A trusted communication mailbox item
-is the other accepted anchor form: its `ChannelReplyHandle` or
-`UserChannelReplyHandle` fixes that MessageId and routes `reply()` through the
-same canonical send/delivery path. Destination Handles retain `send()` for new
-communication, while mailbox reply Handles cannot choose a new destination or
+sole public identity field is `message_id`. A received communication message,
+held by its id through `me.get(id)`, is the other accepted anchor form: its
+`ChannelHandle` carries that MessageId as `reply_to_message_id`, fixes it and
+routes `reply()` through the same canonical send/delivery path. Destination Handles retain `send()` for new
+communication, while reply Handles cannot choose a new destination or
 anchor. Only a communication Message posted through a Channel carries reply
-capability or anchors `reply_to`; a runtime record such as `run.opening_brief`
-has no reply member, and using one, or passing the record as `reply_to`, fails at
-the call naming it as a runtime record.
+capability or serves as a reply anchor; a runtime record has no reply member,
+and using one, or passing the record as an anchor, fails at the call naming it
+as a runtime record.
 Interaction responses use `reply_to` as their sole request relation.
 
-All six human typed answers remain answerable after their requesting execution
-ends while their Context is open and the sender is authorized. They are Context
+All six human typed answers remain answerable after their requesting CodeRun
+settles while their Context is open and the sender is authorized. They are Context
 inputs like Text/Media, not Agent function results. Exact retries retain one
 answer. Ordinary Agent replies remain text/files with the existing reply edges.
 
-Assigning input to execution reserves it; a committed Step read consumes it.
-Every ending releases all unread reservations, independent of input kind or
-ending. Historical delivery evidence remains and no historical execution is
-resurrected. A new automatic admission assigns all waiting input for which the
-Context is the unique receiver in one command. An exact Channel and Message can
-originate one automatic execution. If its own execution ends without reading
-it, it stays pending without originating a retry; later independent input can
-bring it into work, including after restart. Pending input is not necessarily
-actionable. Paused input queues until explicit Context resume. A Message's
-first delivery stays with the execution it arrived for, which every wake and
-deliverability rule reads it through. A later delivery that carried it into
-an ended execution, and that no Step of that execution listed as input,
-moves in place to the next execution it is carried into, so a Message keeps
-its first delivery and one carried pending delivery however many executions
-end before one reads it. Reserved and consumed deliveries stay. Admission,
-wake scans and that carrying read the Messages they change, never every
-earlier delivery.
+An inference claims every pending input of its Context when it starts; an
+input arriving during it waits for the next inference. A claimed input is
+consumed whatever its kind, and no historical inference or CodeRun is
+resurrected for it. An exact Channel and Message can start one automatic
+inference. Pending input is not necessarily actionable: the wake table decides.
+Paused input queues until explicit Context resume. Historical claim evidence
+remains. The Agent reads no CodeRun title of another Agent and no Context
+title; it reads instructions and directed messages.
 
-Each execution's first Step appends runtime-authored wake provenance after
-retained turns. Context mailbox coordinates and conversation history continue
-across executions. There is no second caller goal or execution Handle. Automatic
-execution names and input-excerpt fallbacks are Dashboard metadata; the Agent
-reads no execution name or Context title.
-
-An APPROVE answer emits the existing one-time grants atomically with direct
-assignment or admission of its actual receiver. An answer is granted once, on
-the first Run it reached; its grants hold for that Run's goal and end with it,
-and a later Run the answer reaches is not granted again.
+An APPROVE answer emits the existing one-time grants atomically with the claim
+of its actual receiver. An answer is granted once, to the consumer that claims
+it: Allow once to the one Operation that takes it, a workspace answer to the
+requesting Context; a later claim of the same answer is not granted again.
 Reading an answer and holding a grant are separate facts. File selection stays
 on the canonical response. Live Tool/File and Python/Shell Network authorities
-read the grants the Context holds for its current goal, then use the live
-recheck of current rules; nothing spends a grant, and the goal settling or
-being revised ends them. ALWAYS and opaque secret binding keep their existing
+read the workspace grants the Context holds and any Allow once its
+Operation took, then use the live recheck of current rules; nothing spends a
+workspace grant, and revising the instructions does not end it. ALWAYS and opaque secret binding keep their existing
 authorities.
 
 A `request_choice` or `request_choices` request always admits a free-text answer: its
@@ -238,7 +244,8 @@ the missing-authority cards and fails the current call without running its
 effect. Its response Message and the ordinary grant or durable-policy Commands
 are one atomic Context decision. An answer does not replay that failed call:
 the Agent must issue a new call, which checks current authority again.
-Non-interactive execution and explicit `none` refusals create no approval card.
+Non-interactive refusals create no approval card. The card for an explicit
+`none` names the blocking rule, and only changing that rule allows the call.
 Model-configuration failures expose only the selected model and retained request
 identities, never the endpoint or credential requirements. Shell
 execution has no separate elevation response, subject, capability, or approval
@@ -248,28 +255,143 @@ Dashboard states an untitled approval from its permissions in its own locale,
 a provider uses its default title, and plain-text previews use the Agent's
 permission reasons.
 
+An approval is posted in the external conversation that asked for the work, so
+the person who wrote there answers it there; in every other case it is posted on
+the operator Channel alone. The messages the Inference read are what asked. A
+report of the Agent's own earlier work (settled or still running code, a full
+context) may lead to more of that work, so it counts as the messages that work
+began with; the notice that a delivery ended asks for nothing. Work that more
+than one conversation may have asked for belongs to the operator Channel, and
+each external chat among them gets a text without buttons that names the card
+and its address, not what it asks. `requester_conversation` and
+`chats_sharing_a_request` own this rule.
+
+## Routing
+
+Routing is two separate decisions.
+
+| Layer | Decides | Owner |
+| --- | --- | --- |
+| Between Agents | Which Context a message enters | The Runtime, deterministically |
+| Inside an Agent | Which consumer takes an input that entered | The receiving ContextActor's atomic claim |
+
+Between Agents the Runtime stops at the first rule that holds and records the
+basis on the receiver's `context.message_received`:
+
+1. An explicit target: the workspace the Dashboard selected, or the Context a
+   Public API call names.
+2. The reply relation: a message whose reply chain reaches a delegation anchor
+   or a card enters the Context that owns that delegation or card.
+3. Otherwise Personal.
+
+This layer calls no model and runs no Agent code. A follow-up the person posts
+under the original request, an answer to a card and a message sent to a
+selected workspace therefore reach their workspace with no Personal inference.
+An anchor that no longer resolves, or one the sender may not reach, returns its
+reason; the Runtime never silently picks another target. Only a message with no
+anchor is left for Personal's model or its message subscriptions to route.
+Inside an Agent the [Inbox claim order](fact-to-mailbox-notice-pipeline.md)
+decides: a coroutine awaiting the message, then a matching message
+subscription, then the wake table.
+
+A Workspace or child Agent whose work has ended is not woken by a notice that a
+source refused an item, became unavailable or was restored. Its work has ended
+when its last inference other than Maintenance answered or failed and none of
+its code, calls, WorkItems or delegated tasks is open. The notice stays pending
+and is read with the next input that wakes the Agent; otherwise a connection
+that keeps failing would cost a model request for every failure. An Agent with
+an active subscription of its own that depends on the source still waits for
+it: a file subscription depends on the file events of its Context, a message
+subscription on the IM connection its channel or sender is reached through.
+"Unavailable" and "restored" wake that Agent, each once per lasting outage and not per
+retry; a refused item does not. A paused or cancelled subscription, or one of
+another Context, does not count. Personal,
+which people talk to directly, and an Agent that still waits are woken. The
+person sees the failing source on the Dashboard in every case.
+
+### Delegation
+
+A delegation is a message bound to a WorkItem.
+`item = await agent.delegate(task, done_when=..., returns=..., inputs=...,
+parent=...)` posts one message carrying its delegation identity and the
+anchor of the request it serves: the person's original message when Personal
+delegates for the person, or the delegator's own WorkItem named by `parent`.
+The submission identity derives from the call, so a retry reuses it. The
+receiving ContextActor creates the receiver's WorkItem in the same transaction
+that records the message, owned by the receiver and holding the delegation
+identity and anchor; nothing guesses the link from running code. The
+receiver's prompt states which delegation it received and which WorkItem
+stands for it. An ordinary `send` creates no WorkItem.
+
+The delegation thread is the existing reply relation: the reply chain that
+starts at the delegation anchor. Follow-ups, the receiver's questions and
+progress notes are messages on that chain, which the first routing rule
+follows to the delegated WorkItem. The Dashboard hangs the result under the
+original request by the same chain.
+
+The owner writes progress, waiting declarations, result versions and the
+terminal; the delegator, Personal and the Dashboard read the owner's WorkItem
+snapshot and never write it, and a late older version never overwrites a newer
+state. When the WorkItem ends, a coroutine awaiting it receives the result;
+otherwise the delegator wakes once to decide whether to add anything, while the
+Dashboard already shows the receipt under the original request. After a Host
+restart the delivery of committed terminals resumes from those records, deduplicated by
+delegation identity and terminal identity. A delegation made with `parent=W`
+places the receiver's WorkItem under `W`, forming a tree across Agents;
+cancelling `W` sends a cancellation request to each unfinished child. A
+cancellation request reaches the owner as an input; the owner decides which
+code to cancel and settles the item `cancelled`.
+
+### Speaking and waiting for replies
+
+Only code sends messages. Text the model writes is recorded in its own context
+and reaches nobody; every message, reply and delegation is a call in a
+CodeRun, written the same way in an inference's code and in a subscription's
+action. An inference that claimed inputs from several senders answers each
+explicitly, so no reply has an ambiguous address. `await
+me.get(message_id).reply(...)` answers a received message, and
+`await agent.send(...)` starts a new one.
+
+A send ends when the message is sent and returns its message Handle. Waiting
+for the answer is `answer = await m.response()`, which returns when a reply on
+that message arrives and holds no inference while it waits. A receiver that
+needs its delegator's judgment sends a question on the delegation thread with
+`m = await me.parent.send(...)` and awaits `m.response()`; that question is an
+ordinary message and wakes the delegator by the message rule. `NeedsDecision`
+wakes only the raising Agent's own model and never crosses Agents.
+
+Personal knows without being woken. Its message subscriptions are its standing
+rules and stay in its context. Each direct route or rule-based route records
+its basis on the receive fact, and Personal's current state lists the routes
+since its last inference, counted by target with the latest few;
+`me.history` reads them in full. Only an exception wakes Personal at once: a
+rule that raises `NeedsDecision`, a target that refuses or fails, or a
+delegated result no coroutine awaits.
+
 ## Composition and implementation entrypoints
 
 - [`perdura.kernel.communication`](../../packages/perdura/src/perdura/kernel/communication/)
   owns Channel and communication state.
-- [`perdura.kernel.delivery`](../../packages/perdura/src/perdura/kernel/delivery/) owns
-  delivery state and scheduling decisions.
-- [`perdura.app.delivery_executor`](../../packages/perdura/src/perdura/app/delivery_executor.py)
-  owns application-level delivery execution.
+- [`perdura.kernel.delivery`](../../packages/perdura/src/perdura/kernel/delivery/) reads
+  the sends of a Context from its Operations and states how each one ended.
+- [`perdura.infra.runtime.outbound_sends`](../../packages/perdura/src/perdura/infra/runtime/outbound_sends.py)
+  is the loop that makes the sends.
+- [`perdura.app.provider_request`](../../packages/perdura/src/perdura/app/provider_request.py)
+  resolves what one attempt gives its provider.
 - [`perdura.infra.runtime.provider_delivery`](../../packages/perdura/src/perdura/infra/runtime/provider_delivery.py)
   owns provider adapter execution.
 
 ## Dependencies and downstream consumers
 
 Delivery consumes committed communication facts, Endpoint/Channel membership,
-provider declarations, schedules, immutable Resources, and secret references.
+provider declarations, immutable Resources, and secret references.
 Agent handles, Dashboard projections, external providers, and recovery consume the
 same canonical lifecycle.
 
 ## Decisions, specifications, and active plans
 
-[Message-to-mailbox pipeline](fact-to-mailbox-notice-pipeline.md) owns
-Agent-visible projection. [Event log and storage](event-log-and-storage.md) owns
+[Message-to-Inbox pipeline](fact-to-mailbox-notice-pipeline.md) owns
+Agent-visible projection and the claim. [Event log and storage](event-log-and-storage.md) owns
 persistence. Gateway plans cannot redefine canonical delivery state.
 
 ## Validation entrypoints
@@ -282,7 +404,7 @@ persistence. Gateway plans cannot redefine canonical delivery state.
 
 ## Operations
 
-Provider delivery follows persisted finite attempt policy. An absent terminal
-provider result remains explicit durable evidence; Dashboard receipt and
-provider acceptance are never conflated. Operator diagnosis starts from the
-delivery Messages and correlated request identity.
+A send follows the finite attempt policy of its provider. A send without a known
+end is recorded as unknown; Dashboard receipt and provider acceptance are never
+conflated. Operator diagnosis starts from the send's Operation, whose id every
+attempt gives the provider as its idempotency key.

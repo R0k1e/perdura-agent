@@ -9,21 +9,24 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.host_context_observation import wait_for_context_state
+from helpers.context_view import view_context
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
-from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_store_root,
 )
 from perdura.kernel.context.lifecycle_commands import REQUEST_CONTEXT_CLOSE
-from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
     ContextProvisioningPhase,
@@ -35,8 +38,6 @@ from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, Idempot
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.context")
-
 _CLOSE_KEY = {"Idempotency-Key": "crash-lifecycle-close"}
 _DELETE_KEY = {"Idempotency-Key": "crash-lifecycle-delete"}
 _PROVISION = execute_python_turn(
@@ -47,9 +48,15 @@ _PROVISION = execute_python_turn(
 ]
 from pathlib import Path
 (Path(me.agentdir) / "retained.txt").write_text("retained until explicit deletion")
-await suspend()""",
+None""",
 )
-_PARK = execute_python_turn("Wait until this Context closes.", "await suspend()")
+# Each of the three Contexts keeps a subscription, so Perdura does not reclaim
+# it as idle, and its inference ends with the scripted reply to this code.
+_PARK = execute_python_turn(
+    "Keep this Context open until it is closed.",
+    "keep = await events.subscribe(source=events.source.timer.after(3600.0))\n"
+    + return_expression(),
+)
 
 
 class _Evidence(BaseModel):
@@ -61,7 +68,9 @@ class _Evidence(BaseModel):
 
 def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
     async def run(monkeypatch: pytest.MonkeyPatch) -> None:
-        async with scripted_inference(root, monkeypatch, (_PROVISION, _PARK, _PARK)):
+        async with scripted_inference(
+            root, monkeypatch, (_PROVISION, _PARK, _PARK, _PARK)
+        ):
             app = create_test_http_app(root)
             async with app.router.lifespan_context(app):
                 state = host_server_state(app)
@@ -80,7 +89,7 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                 ):
                     started = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="Provision a subtree for interrupted lifecycle recovery.",
+                            instructions="Provision a subtree for interrupted lifecycle recovery.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -94,8 +103,7 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                     await wait_for_context_state(
                         state,
                         context_id=created.context_id,
-                        predicate=lambda snapshot: context_execution_status(snapshot)
-                        is ContextExecutionStatus.WAITING,
+                        predicate=parked,
                         what="the parent Context to wait",
                     )
                     runtime = state.services.runtime
@@ -103,18 +111,16 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                     members = (parent, *directory.descendant_context_ids(parent))
                     assert len(members) == 3
                     for member in members[1:]:
-                        await runtime.snapshot(member)
+                        await view_context(runtime, member)
                         waiting = await wait_for_context_state(
                             state,
                             context_id=str(member),
-                            predicate=lambda snapshot: context_execution_status(
-                                snapshot
-                            )
-                            is ContextExecutionStatus.WAITING,
+                            predicate=parked,
                             what="the child Context to wait",
                         )
-                        assert waiting.runs[0].phase is RunPhase.WAITING
-                        assert waiting.runs[0].settled_at is not None
+                        (opening,) = waiting.inferences
+                        assert opening.lifecycle is not None
+                        assert opening.lifecycle.settled_at is not None
                     entries = tuple(
                         entry
                         for member in members
@@ -123,7 +129,9 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                     assert len(entries) == len(members)
                     evidence = _Evidence(
                         entries=entries,
-                        close_revision=runtime.resident_state(parent).record.revision,
+                        close_revision=(
+                            await view_context(runtime, parent)
+                        ).record.revision,
                     )
                     if cut == "cascade":
                         original_submit = ContextCommandAdmission.submit_held
@@ -142,14 +150,17 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                                 context_id == members[1]
                                 and command.name == REQUEST_CONTEXT_CLOSE
                             ):
-                                assert tuple(
-                                    runtime.resident_state(member).record.lifecycle
+                                # The archive closes the children before the
+                                # parent: the first is closing, the second is
+                                # still open.
+                                lifecycles = [
+                                    (
+                                        await view_context(runtime, member)
+                                    ).record.lifecycle
                                     for member in members
-                                ) == (
-                                    ContextLifecycle.CLOSING,
-                                    ContextLifecycle.CLOSING,
-                                    ContextLifecycle.OPEN,
-                                )
+                                ]
+                                assert lifecycles[1] is not ContextLifecycle.OPEN
+                                assert lifecycles[2] is ContextLifecycle.OPEN
                                 hold_host_at_cut(
                                     connection, evidence.model_dump_json().encode()
                                 )

@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "a-context-is-stored-as-rows"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure, section 8.u of the consolidation plan, line B on the Context side: every object of a Context is one row, a command writes rows, and the fact is appended in the same transaction."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost. Drafts of this change were written in a clone and are brought in after this record."
+
+[change.contract]
+version = 1
+approved_base = "eb6618c9fd8041a115f8de0680213d6739400602" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Context command writes the rows it changes and appends its facts in one transaction, and nothing else holds the truth of a Context."
+acceptance = ["A command that stops at any point is wholly done or not done.", "A repeated command id changes nothing and answers as before.", "Every input has one consumer.", "Authority is decided on rows of the same transaction.", "The aggregate, its reducers and its partitions are gone from the product."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "What a commit costs does not grow with the history of its Context, and an idle Context keeps no history in memory."
+acceptance = ["The steps a command takes in the store are equal after 40 and after 4,000 rounds."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A store of a released version opens with every object it held, and a failed or paused Run can still be retried or resumed."
+acceptance = ["The released captures convert and pass the checks of the store.", "Every entry of the feature list keeps its behaviour test."]
+
+[change.contract.autonomy]
+allowed = ["Replace kernel, infra and app code of a Context, its tests and its architecture pages", "Choose the row kinds, their lookups and the order of the commits"]
+requires_confirmation = ["A user-visible feature is lost or changes", "A decision constraint has to be reopened", "The third-party plugin interface changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Write every command of a Context on rows, with a test of each rule on a real store."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-002"]
+action = "Move the owner and every reader to the rows at once and delete the aggregate, its reducers and its partitions."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Convert the objects of a released Context store in the one step to the new format."

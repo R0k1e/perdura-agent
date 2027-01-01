@@ -9,10 +9,14 @@ server accepted.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
+from helpers.execution_path import native_execution
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -21,33 +25,37 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    configure_local_provider,
     execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationOutcome,
     OperationPhase,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
-    AllPermissionObjects,
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,
     PermissionLevel,
     PermissionRequirement,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
@@ -58,7 +66,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.gateway")]
+pytestmark = pytest.mark.anyio
 
 _SUPPLIER = "supplier@example.test"
 _PARENT = "<supplier-introduction@example.test>"
@@ -73,10 +81,10 @@ _INBOUND = (
 ).encode()
 
 # An open WorkItem with no registered wait does not let suspend park.
-_PARK = "\nawait ledger.wait(timeout=86400)\nawait suspend()"
+_PARK = "\nawait suspend()"
 _START = (
     'ledger = await work.create(goal="Keep the mailbox", refs=[me.mailbox[0][0]], '
-    'done_when=["Mailbox used"])\nawait ledger.start()\n'
+    'done_when=["Mailbox used"])\n'
 )
 _REFUSED = """from perdura.abi.execution.syscall import OperationFailed
 async def refused(action):
@@ -89,10 +97,45 @@ async def refused(action):
 """
 
 
-def _cards(state: ContextState) -> tuple[PostedCommunicationMessage, ...]:
+class _MailInference(QueuedInferenceServer):
+    """Run one prescribed program for each explicit operator request."""
+
+    def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
+        selected = super()._answer_outside_the_script(request)
+        return selected if selected is not None else "Waiting for another request."
+
+
+@asynccontextmanager
+async def _mail_script(
+    root: Path, monkeypatch: pytest.MonkeyPatch, turns: Mapping[str, ScriptedTurn]
+):
+    if not native_execution():
+        async with scripted_inference(root, monkeypatch, tuple(turns.values())):
+            yield
+        return
+    with _MailInference(()) as inference:
+        for marker, turn in turns.items():
+            inference.answer_when(marker, turn)
+        await configure_local_provider(root, inference.port, monkeypatch)
+        yield
+
+
+def _count_code(state: ContextView) -> int:
+    return len(state.code_run_ends)
+
+
+def _code_finished(state: ContextView, after: int) -> bool:
+    return (
+        _count_code(state) > after
+        and not state.open_code_runs
+        and not state.running_code
+    )
+
+
+def _cards(state: ContextView) -> tuple[PostedCommunicationMessage, ...]:
     return tuple(
         message
-        for message in state.communication.messages
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     )
@@ -110,10 +153,10 @@ def _requirements(
     )
 
 
-def _awaiting(state: ContextState, name: str):
+def _awaiting(state: ContextView, name: str):
     return tuple(
         operation
-        for operation in state.operations.operations
+        for operation in state.operations
         if str(operation.request.name) == name
         and operation.phase is OperationPhase.REQUEST_COMMITTED
         and operation.authorization is not None
@@ -121,7 +164,7 @@ def _awaiting(state: ContextState, name: str):
     )
 
 
-async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextState:
+async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextView:
     try:
         return await wait_for_context_state(
             host_server_state(host.app),
@@ -130,21 +173,23 @@ async def _until(host: LaneHost, owner: str, predicate, what: str) -> ContextSta
             what=what,
         )
     except AssertionError as error:
-        resident = host_server_state(host.app).services.runtime.resident_state(
-            ContextId(owner)
+        resident = await view_context(
+            host_server_state(host.app).services.runtime, ContextId(owner)
         )
         raise AssertionError(
-            f"{what}: cards={len(_cards(resident))} steps={len(resident.steps)} "
+            f"{what}: cards={len(_cards(resident))} code_count={_count_code(resident)} "
             f"last={[(c.content.request.waits_for_decision, len(c.content.request.blocks)) for c in _cards(resident)]} "
-            f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.operations.operations if str(o.request.name).startswith('email')]} "
-            f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.operations.operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
+            f"ops={[(str(o.request.name), str(o.phase), None if o.authorization is None else str(o.authorization.state)) for o in resident.operations if str(o.request.name).startswith('email')]} "
+            f"awaiting={[str(o.request.name) + str(o.phase) for o in resident.operations if o.authorization is not None and o.authorization.state is OperationAuthorizationState.AWAITING]} "
+            f"code={[(item.outcome.value, item.traceback) for item in resident.code_run_ends]} "
+            f"asks={[[(r.object.model_dump(mode='json'), r.level.value) for r in _requirements(c)] for c in _cards(resident)]} "
             f"{describe_context_progress(resident)[:300]}"
         ) from error
 
 
 async def _asked(
     host: LaneHost, owner: str, cards: int, operation: str, what: str
-) -> ContextState:
+) -> ContextView:
     return await _until(
         host,
         owner,
@@ -156,19 +201,16 @@ async def _asked(
 
 
 async def _parked(
-    host: LaneHost, owner: str, cards: int, what: str, *, after: ContextState | None
-) -> ContextState:
-    floor = len(after.steps) if after is not None else 0
+    host: LaneHost, owner: str, cards: int, what: str, *, after: ContextView | None
+) -> ContextView:
+    floor = _count_code(after) if after is not None else 0
     state = await _until(
         host,
         owner,
-        lambda state: bool(state.runs)
-        and len(_cards(state)) == cards
-        and len(state.steps) > floor
-        and state.runs[-1].phase in SETTLED_RUN_PHASES,
+        lambda state: len(_cards(state)) == cards and _code_finished(state, floor),
         what,
     )
-    assert state.runs[-1].phase is RunPhase.WAITING, describe_context_progress(state)
+    assert state.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
     return state
 
 
@@ -187,13 +229,16 @@ async def _answer(
     assert answered.status_code == 200, answered.text
 
 
-async def _goal(host: LaneHost, owner: str, goal: str, key: str) -> None:
+async def _instruct(host: LaneHost, owner: str, instructions: str, key: str) -> None:
     path = f"/ui-api/v1/contexts/{owner}"
     current = await host.http.get(path)
     assert current.status_code == 200, current.text
     response = await host.http.patch(
         path,
-        json={"expected_revision": current.json()["revision"], "goal": goal},
+        json={
+            "expected_revision": current.json()["revision"],
+            "instructions": instructions,
+        },
         headers=headers(key, key),
     )
     assert response.status_code == 200, response.text
@@ -226,7 +271,7 @@ async def _continue(host: LaneHost, owner: str, key: str) -> None:
     sent = await host.sdk.channels.send_message(
         SdkContextId(owner),
         ChannelId(str(operator_channel_id(ContextId(owner)))),
-        MessageRequest(message="Continue."),
+        MessageRequest(message=key if native_execution() else "Continue."),
         idempotency_key=IdempotencyKey(key),
     )
     assert isinstance(sent, Success), sent
@@ -289,7 +334,7 @@ async def _start_host(
         if line.startswith("data: ")
     ]
     assert statuses and statuses[-1]["state"] == "completed", statuses
-    await _goal(host, owner, goal, "object-goal")
+    await _instruct(host, owner, goal, "object-goal")
     return owner
 
 
@@ -302,46 +347,48 @@ def _send(subject: str) -> str:
     reason="The fixed Agent uses real mail and Work Handles without launching commands.",
 )
 def _once_script():
-    return (
-        execute_python_turn(
-            "Connect the mailbox after its card.",
-            _START + 'connecting = await comms.email.connect("vendor")\n'
-            "await ledger.wait(connecting)" + _PARK,
-        ),
-        execute_python_turn(
-            "Send after the recipient card.",
-            "account = await connecting.get()\n" + _send("First") + _PARK,
-        ),
-        execute_python_turn("Send again in the same goal.", _send("Second") + _PARK),
-        execute_python_turn("Send under a revised goal.", _send("Revised") + _PARK),
-        execute_python_turn("Finish.", "await ledger.cancel()\nreturn"),
+    start = (
+        _START.replace("refs=[me.mailbox[0][0]], ", "")
+        if native_execution()
+        else _START
     )
+    park = "" if native_execution() else _PARK
+    connect = 'connecting = comms.email.connect("vendor")\n'
+    if native_execution():
+        connect += "account = await connecting\n"
+    return {
+        "object-kickoff": execute_python_turn(
+            "Connect the mailbox after its card.",
+            start + connect + park,
+        ),
+        "object-first-send": execute_python_turn(
+            "Send after the recipient card.",
+            "account = await connecting\n" + _send("First") + park,
+        ),
+        "object-second-send": execute_python_turn(
+            "Send again in the same goal.", _send("Second") + park
+        ),
+        "object-revised-send": execute_python_turn(
+            "Send under a revised goal.", _send("Revised") + park
+        ),
+        "object-finish": execute_python_turn(
+            "Finish.",
+            "await ledger.cancel()" + ("" if native_execution() else "\nreturn"),
+        ),
+    }
 
 
-async def test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with_its_goal(
+async def test_the_account_is_asked_for_and_a_recipient_grant_lasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with (
         ScriptedSMTPServer() as smtp,
         ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
     ):
-        async with scripted_inference(
-            tmp_path / "instance", monkeypatch, _once_script()
-        ):
+        async with _mail_script(tmp_path / "instance", monkeypatch, _once_script()):
             async with open_lane_host(tmp_path / "instance") as host:
                 owner = await _start_host(
                     host, imap, smtp, "Keep the mailbox.", tmp_path / "materials"
-                )
-                await _rules(
-                    host,
-                    owner,
-                    [
-                        _rule(
-                            AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID),
-                            "read_write",
-                        )
-                    ],
-                    "object-all-objects",
                 )
                 await _continue(host, owner, "object-kickoff")
                 asked = await _asked(
@@ -354,15 +401,17 @@ async def test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with
                 connected = await _parked(
                     host, owner, 1, "the original connect continues", after=None
                 )
-                connects = [
-                    operation
-                    for operation in connected.operations.operations
-                    if str(operation.request.name) == "email.connect"
-                ]
-                assert connects and all(
-                    operation.outcome is OperationOutcome.SUCCEEDED
-                    for operation in connects
-                )
+                if not native_execution():
+                    connects = [
+                        operation
+                        for operation in connected.operations
+                        if str(operation.request.name) == "email.connect"
+                    ]
+                    assert connects and all(
+                        operation.outcome is OperationOutcome.SUCCEEDED
+                        for operation in connects
+                    )
+                # Natively the code that awaited the connection succeeded.
 
                 await _continue(host, owner, "object-first-send")
                 asked = await _asked(host, owner, 2, "email.send", "the recipient card")
@@ -372,7 +421,14 @@ async def test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with
                 )
                 assert recipient.object.counterpart_id == _SUPPLIER
                 assert smtp.data_exchanges_begun == 0
-                await _answer(host, owner, _cards(asked)[-1], "approve")
+                # Natively Allow once admits one call of code; the grant that
+                # lasts for the goal is the one asked for.
+                await _answer(
+                    host,
+                    owner,
+                    _cards(asked)[-1],
+                    "for_task" if native_execution() else "approve",
+                )
                 sent = await _parked(
                     host, owner, 2, "the first send continues", after=connected
                 )
@@ -386,40 +442,46 @@ async def test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with
                     lambda: len(smtp.accepted_messages) == 2, what="second"
                 )
 
-                await _goal(host, owner, "Keep the mailbox, revised.", "object-revised")
+                await _instruct(
+                    host, owner, "Keep the mailbox, revised.", "object-revised"
+                )
                 await _continue(host, owner, "object-revised-send")
-                again = await _until(
+                await _parked(
                     host,
                     owner,
-                    lambda state: len(_cards(state)) == 3
-                    and _cards(state)[-1].content.request.waits_for_decision,
-                    "the revised goal asks again",
+                    2,
+                    "revised instructions send without a card",
+                    after=second,
                 )
-                assert len(smtp.accepted_messages) == 2
-                asked_objects = {
-                    item.object for item in _requirements(_cards(again)[-1])
-                }
-                assert recipient.object in asked_objects
-                assert second.runs
+                await smtp.until(
+                    lambda: len(smtp.accepted_messages) == 3, what="revised"
+                )
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="The fixed Agent uses real mail and Work Handles without launching commands.",
 )
-def _revocation_script(attempts: str):
-    return (
-        execute_python_turn(
-            "Connect and send once.",
-            _START + 'connecting = await comms.email.connect("vendor")\n'
-            "await ledger.wait(connecting)\n"
-            "account = await connecting.get()\n"
-            "original = await account.open('INBOX', '7')\n"
-            "await original.get()\n" + _send("Granted") + _PARK,
-        ),
-        execute_python_turn("Use the revoked object.", _REFUSED + attempts + _PARK),
-        execute_python_turn("Finish.", "await ledger.cancel()\nreturn"),
+def _revocation_script(attempts: str, key: str):
+    start = (
+        _START.replace("refs=[me.mailbox[0][0]], ", "")
+        if native_execution()
+        else _START
     )
+    park = "" if native_execution() else _PARK
+    return {
+        "revoke-kickoff": execute_python_turn(
+            "Connect and send once.",
+            start + 'connecting = comms.email.connect("vendor")\n'
+            "account = await connecting\n"
+            "original = await account.open('INBOX', '7')\n" + _send("Granted") + park,
+        ),
+        key: execute_python_turn("Use the revoked object.", _REFUSED + attempts + park),
+        "object-finish": execute_python_turn(
+            "Finish.",
+            "await ledger.cancel()" + ("" if native_execution() else "\nreturn"),
+        ),
+    }
 
 
 _ACCOUNT_ATTEMPTS = (
@@ -434,8 +496,8 @@ _COUNTERPART_ATTEMPTS = (
 
 
 async def _deny_every_card(
-    host: LaneHost, owner: str, seen: int, floor: ContextState
-) -> tuple[ContextState, set]:
+    host: LaneHost, owner: str, seen: int, floor: ContextView
+) -> tuple[ContextView, set]:
     """Deny each blocking card the revoked attempts raise until the Agent parks."""
 
     blocked = set()
@@ -449,12 +511,11 @@ async def _deny_every_card(
             )
             or (
                 len(_cards(state)) == seen
-                and len(state.steps) > len(floor.steps)
-                and state.runs[-1].phase in SETTLED_RUN_PHASES
+                and _code_finished(state, _count_code(floor))
                 and not any(
                     operation.authorization is not None
                     and operation.phase is OperationPhase.REQUEST_COMMITTED
-                    for operation in state.operations.operations
+                    for operation in state.operations
                 )
             ),
             "a blocking card or the parked Agent",
@@ -469,20 +530,19 @@ async def _deny_every_card(
         await _answer(host, owner, card, "deny")
 
 
-def _refusals(state: ContextState, since: int) -> list[str]:
+def _refusals(state: ContextView, since: int) -> list[str]:
     return [
         str(operation.error.code)
-        for operation in state.operations.operations
+        for settled in state.code_run_ends[since:]
+        for operation in state.operations_of(settled.claim.claim_id)
         if operation.error is not None
         and str(operation.request.name).startswith("email.")
-        and state.operations.origin_step_id(operation)
-        in {step.step_id for step in state.steps[since:]}
     ]
 
 
 async def _granted_mailbox(
     host: LaneHost, owner: str, smtp: ScriptedSMTPServer
-) -> tuple[ContextState, object, object]:
+) -> tuple[ContextView, object, object]:
     await _continue(host, owner, "revoke-kickoff")
     account_card = _cards(
         await _asked(host, owner, 1, "email.connect", "the account card")
@@ -505,8 +565,8 @@ async def test_a_revoked_account_refuses_connect_send_and_reply_with_its_reason(
         ScriptedSMTPServer() as smtp,
         ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
     ):
-        script = _revocation_script(_ACCOUNT_ATTEMPTS)
-        async with scripted_inference(tmp_path / "instance", monkeypatch, script):
+        script = _revocation_script(_ACCOUNT_ATTEMPTS, "revoke-account-turn")
+        async with _mail_script(tmp_path / "instance", monkeypatch, script):
             async with open_lane_host(tmp_path / "instance") as host:
                 owner = await _start_host(
                     host, imap, smtp, "Use the mailbox.", tmp_path / "materials"
@@ -523,7 +583,7 @@ async def test_a_revoked_account_refuses_connect_send_and_reply_with_its_reason(
                     host, owner, len(_cards(granted)), granted
                 )
                 assert blocked == {account}
-                assert set(_refusals(state, len(granted.steps))) == {
+                assert set(_refusals(state, _count_code(granted))) == {
                     "object_permission_denied"
                 }
                 assert len(smtp.accepted_messages) == 1
@@ -536,8 +596,8 @@ async def test_a_revoked_counterpart_refuses_send_and_reply_with_its_reason(
         ScriptedSMTPServer() as smtp,
         ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
     ):
-        script = _revocation_script(_COUNTERPART_ATTEMPTS)
-        async with scripted_inference(tmp_path / "instance", monkeypatch, script):
+        script = _revocation_script(_COUNTERPART_ATTEMPTS, "revoke-counterpart-turn")
+        async with _mail_script(tmp_path / "instance", monkeypatch, script):
             async with open_lane_host(tmp_path / "instance") as host:
                 owner = await _start_host(
                     host, imap, smtp, "Use the mailbox.", tmp_path / "materials"
@@ -554,7 +614,68 @@ async def test_a_revoked_counterpart_refuses_send_and_reply_with_its_reason(
                     host, owner, len(_cards(granted)), granted
                 )
                 assert blocked == {recipient}
-                assert set(_refusals(state, len(granted.steps))) == {
+                assert set(_refusals(state, _count_code(granted))) == {
                     "object_permission_denied"
                 }
                 assert len(smtp.accepted_messages) == 1
+
+
+_ATTEMPT_LATER = f"""try:
+    await account.send(subject="Later", to="{_SUPPLIER}", body="Ready")
+except (OperationFailed, PermissionError):
+    pass
+"""
+
+
+async def test_a_send_under_a_forbidden_mailbox_password_does_not_leave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with (
+        ScriptedSMTPServer() as smtp,
+        ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
+    ):
+        script = {
+            **_revocation_script(_ATTEMPT_LATER, "send-under-the-rule"),
+            "send-after-the-rule": execute_python_turn("Send again.", _send("Last")),
+        }
+        async with _mail_script(tmp_path / "instance", monkeypatch, script):
+            async with open_lane_host(tmp_path / "instance") as host:
+                owner = await _start_host(
+                    host, imap, smtp, "Use the mailbox.", tmp_path / "materials"
+                )
+                granted, account, recipient = await _granted_mailbox(host, owner, smtp)
+                grants = [_rule(account, "read_write"), _rule(recipient, "read_write")]
+                password = next(
+                    secret_binding_object(
+                        LOCAL_INSTANCE_ID,
+                        SecretBindingMetadata(
+                            name=item.name,
+                            owner=IMProfileOwner.context(ContextId(owner)),
+                            binding_identity=item.binding_identity,
+                        ),
+                    )
+                    for item in granted.record.declarations.secret_bindings
+                    if "PASSWORD" in str(item.name).upper()
+                )
+                await _rules(
+                    host, owner, [*grants, _rule(password, "none")], "forbid-password"
+                )
+                await _continue(host, owner, "send-under-the-rule")
+                refused = await _until(
+                    host,
+                    owner,
+                    lambda state: _code_finished(state, _count_code(granted))
+                    and not state.open_sends,
+                    "the send under the rule to end",
+                )
+                assert len(smtp.accepted_messages) == 1
+
+                await _rules(host, owner, grants, "lift-password")
+                await _continue(host, owner, "send-after-the-rule")
+                await _until(
+                    host,
+                    owner,
+                    lambda state: _code_finished(state, _count_code(refused)),
+                    "the send after the rule",
+                )
+                await smtp.until(lambda: len(smtp.accepted_messages) == 2, what="last")

@@ -31,7 +31,7 @@ export const PUBLISHED_CLASS_PREFIXES = ["pl-"];
 //
 // The `is-` state prefix is composed as `... is-${expr}` across the production
 // tree, where `expr` is a tone/status/state enum and, at one site, an unbounded
-// server string (`step-status-state is-${stepDotTone(step.status)}` narrows, while
+// server string (`status-dot is-${tone}` narrows, while
 // `work-item-context-phase is-${item.phase}` does not — phase is typed `string`).
 // Because a composed `is-*` name never appears literally and the open case cannot
 // be enumerated, `is-` is declared live wholesale. This matches the specification,

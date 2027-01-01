@@ -20,21 +20,19 @@ from perdura.abi.execution.filesystem_identity import (
     FilesystemNamespace,
 )
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
     FilesystemWatchSource,
-    MsgActionSpec,
     SubscriptionId,
     TimerAtSource,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
-    PermissionConfiguration,
     PermissionLevel,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
@@ -50,40 +48,32 @@ from perdura.infra.persistence.message_log.schema import (
     validate_existing_store,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     FilesystemBindIntent,
     HeldDirectoryAnchor,
     HostFilesystemResources,
     walk_anchored,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.communication.context_opening import opening_communication_facts
-from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    reduce_communication,
+from perdura.kernel.communication.channel_records import EndpointProjection
+from perdura.kernel.communication.models import (
+    CommunicationEndpoint,
+    ContextEndpointDescriptor,
 )
-from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.current_state import (
-    assemble_context_state,
-    plan_initial_context_state,
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
 )
-from perdura.kernel.context.events.models import EventState
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
-    RunId,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -112,20 +102,17 @@ class CaptureSource(BaseModel):
 
 @dataclass(frozen=True)
 class CapturedCurrentFixture:
-    state: ContextState
+    rows: dict[str, tuple[BaseModel, ...]]
     context_path: Path
     instance_path: Path
     generation: int
 
 
 def current_definitions():
-    registry = MessageDefinitionRegistry()
-    registry.close()
-    effective, _installer = compose_effective_message_definition_registry(registry)
-    return effective
+    return build_context_message_definitions()
 
 
-def _constructed_state(workspace: Path) -> ContextState:
+def _constructed_rows(workspace: Path) -> tuple[BaseModel, ...]:
     workspace.mkdir()
     watched = workspace / "watched"
     watched.mkdir()
@@ -189,10 +176,8 @@ def _constructed_state(workspace: Path) -> ContextState:
         file = EventSubscription(
             subscription_id=FILE_SUBSCRIPTION,
             owner_context_id=CONTEXT_ID,
-            registered_by_run_id=RunId("fixture-registering-run"),
             source=FileEventSource(paths=("watched/*.txt",)),
             filesystem_source=source,
-            action=MsgActionSpec(text="The watched file changed"),
             origin=EventSubscriptionOrigin.AGENT,
         )
         timer = EventSubscription(
@@ -200,7 +185,6 @@ def _constructed_state(workspace: Path) -> ContextState:
             owner_context_id=CONTEXT_ID,
             source=TimerAtSource(fire_at=1893456000.0),
             filesystem_source=None,
-            action=MsgActionSpec(text="The timer fired"),
             origin=EventSubscriptionOrigin.AGENT,
         )
         permission = ObjectPermissionRule(
@@ -213,69 +197,53 @@ def _constructed_state(workspace: Path) -> ContextState:
             owner_context_id=CONTEXT_ID,
             provenance=PermissionRuleProvenance.OPERATOR_EDIT,
         )
-        state = ContextState(
-            record=ContextRecord(
+        rows: tuple[BaseModel, ...] = (
+            ContextMetadata(
                 context_id=CONTEXT_ID,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Current object permission fixture",
-                goal="Retain canonical File and Timer sources",
-                declarations=ContextDeclarations(
-                    permissions=PermissionConfiguration(rules=(permission,))
+                instructions="Retain canonical File and Timer sources",
+                responsible_endpoint_id=context_endpoint_id(CONTEXT_ID),
+                opened_message_id=MessageId("fixture-context-opened"),
+            ),
+            permission,
+            EndpointProjection(
+                endpoint=CommunicationEndpoint(
+                    endpoint_id=context_endpoint_id(CONTEXT_ID),
+                    descriptor=ContextEndpointDescriptor(
+                        kind=EndpointKind.CONTEXT,
+                        context_id=CONTEXT_ID,
+                        display_name="Fixture owner",
+                        role="Fixture capture",
+                        driver=LlmDriverSpec(description="Persisted fixture registrar"),
+                    ),
                 ),
+                registered_at=OccurredAt(1),
+            ),
+            EventSubscriptionRecord(
+                subscription=HeldSubscription.of(file),
+                registered_message_id=MessageId("fixture-file-registered"),
+                registered_at=OccurredAt(1),
+            ),
+            EventSubscriptionRecord(
+                subscription=HeldSubscription.of(timer),
+                registered_message_id=MessageId("fixture-timer-registered"),
+                registered_at=OccurredAt(1),
             ),
         )
-        responsible = ContextEndpointDescriptor(
-            kind=EndpointKind.CONTEXT,
-            context_id=CONTEXT_ID,
-            display_name="Fixture owner",
-            role="Fixture capture",
-            driver=LlmDriverSpec(description="Persisted fixture registrar"),
-        )
-        communication = CommunicationState()
-        for fact in opening_communication_facts(
-            responsible=responsible,
-            parent_endpoint=None,
-            opening_message_id=MessageId("fixture-context-opened"),
-            occurred_at=OccurredAt(1),
-            communication=communication,
-        ):
-            communication = reduce_communication(communication, fact)
-        state = ContextState.model_validate(
-            {
-                **state.model_dump(mode="python"),
-                "record": state.record.model_copy(
-                    update={"responsible_endpoint_id": context_endpoint_id(CONTEXT_ID)}
-                ),
-                "communication": communication,
-            }
-        )
-        lineage = ContextLineage(nodes=(state.record,))
-        state = admit_run(
-            state,
-            RunInvocation(
-                context_id=CONTEXT_ID,
-                run_id=RunId("fixture-registering-run"),
-                operation_id=OperationId("fixture-registering-operation"),
-            ),
-            lineage,
-            configuration=resolve_context(lineage),
-            responsible=responsible,
-            system_recovery_ceiling=3,
-        )
-        state = ContextState.model_validate(
-            {
-                **state.model_dump(mode="python"),
-                "events": EventState()
-                .register(file, MessageId("fixture-file-registered"))
-                .register(timer, MessageId("fixture-timer-registered")),
-            }
-        )
-        if str(workspace) in state.model_dump_json():
-            raise ValueError(
-                "Captured current state contains a physical workspace path"
-            )
-        return state
+        if any(str(workspace) in row.model_dump_json() for row in rows):
+            raise ValueError("A captured row contains a physical workspace path")
+        return rows
+
+
+async def stored_rows(log: SQLiteMessageLog) -> dict[str, tuple[BaseModel, ...]]:
+    """Every row of a Context store, by the name of its kind."""
+
+    def read(rows: ContextRows) -> dict[str, tuple[BaseModel, ...]]:
+        return {kind.name: held for kind in CONTEXT_KINDS if (held := rows.all(kind))}
+
+    return await log.read_rows(lambda rows, position: read(ContextRows(rows, position)))
 
 
 async def write_current_fixture(output: Path) -> CapturedCurrentFixture:
@@ -287,36 +255,40 @@ async def write_current_fixture(output: Path) -> CapturedCurrentFixture:
         instance_path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(LOCAL_INSTANCE_ID),
+        owner_id=LogOwnerId(LOCAL_INSTANCE_ID),
     )
     await instance.close()
     with TemporaryDirectory(prefix="perdura-current-fixture-") as temporary:
-        state = _constructed_state(Path(temporary).resolve() / "workspace")
+        constructed = _constructed_rows(Path(temporary).resolve() / "workspace")
         context_path = context_store_root(output / "instance", CONTEXT_ID) / "domain.db"
         context = await SQLiteMessageLog.create_exclusive(
             context_path,
             definitions=definitions,
             scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId(CONTEXT_ID),
-            initial_plan=plan_initial_context_state(state),
+            owner_id=LogOwnerId(CONTEXT_ID),
+            first_rows=lambda rows: ContextTransaction(rows, LogPosition(0)).put(
+                *constructed
+            ),
         )
         try:
-            if assemble_context_state(await context.read_complete_state()) != state:
-                raise ValueError(
-                    "Current SQLite capture changed its initial typed state"
-                )
+            captured = await stored_rows(context)
         finally:
             await context.close()
+    written = [row for held in captured.values() for row in held]
+    if len(written) != len(constructed) or any(
+        row not in written for row in constructed
+    ):
+        raise ValueError("Current SQLite capture changed its initial rows")
     reopened = await SQLiteMessageLog.open(
         context_path,
         definitions=definitions,
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        owner_id=LogOwnerId(CONTEXT_ID),
         existing_only=True,
     )
     try:
-        if assemble_context_state(await reopened.read_complete_state()) != state:
-            raise ValueError("Current SQLite reopen changed the captured typed state")
+        if await stored_rows(reopened) != captured:
+            raise ValueError("Current SQLite reopen changed the captured rows")
     finally:
         await reopened.close()
     generation = await run_sync(validate_existing_store, context_path)
@@ -336,11 +308,11 @@ async def write_current_fixture(output: Path) -> CapturedCurrentFixture:
             path,
             definitions=definitions,
             scope=scope,
-            owner_id=ActorStateOwnerId(owner),
+            owner_id=LogOwnerId(owner),
             existing_only=True,
         )
         await finalized.close()
-    return CapturedCurrentFixture(state, context_path, instance_path, generation)
+    return CapturedCurrentFixture(captured, context_path, instance_path, generation)
 
 
 @local_launch_effect(
@@ -467,7 +439,7 @@ def main() -> int:
                 "schema_version": 1,
                 "status": "preview" if options.preview else "captured",
                 "generation": captured.generation,
-                "context_id": str(captured.state.record.context_id),
+                "context_id": str(CONTEXT_ID),
             },
             sort_keys=True,
         )

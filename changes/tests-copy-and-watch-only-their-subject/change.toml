@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "tests-copy-and-watch-only-their-subject"
+
+[change.source]
+kind = "human_direction"
+summary = "On Linux a test that keeps the files of a killed Host copies the cache too, where the sandbox leaves a folder nobody may read. Under coverage a test that forbids every file access of the process also forbids those of the coverage tracer."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 under the running consolidation. The repository owner has not confirmed this wording."
+
+[change.contract]
+approved_base = "06f183633eed8dbe12880b24861752835f12c813" # pragma: allowlist secret
+version = 1
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every test that keeps the files of a running Host and puts them back does it in one way, which leaves the cache where it is."
+acceptance = ["The tests of a killed Host and of a power loss pass with a folder in the cache that nobody may read."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The test of the captured file changes fails for a file access of the projection and not for one of a tool that follows its code."
+acceptance = ["It passes under coverage as the first caller of the module, and fails when the projection reads a path."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and wording"]
+requires_confirmation = ["Any change of the product"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Move the copy of the power loss tests to a helper that both use, and let the projection run once before its file accesses are forbidden."

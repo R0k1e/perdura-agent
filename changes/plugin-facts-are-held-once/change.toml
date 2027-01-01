@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "plugin-facts-are-held-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Line D of the core closure in the architecture consolidation plan, section 8.u, requested 2026-12-25: the plugin internals keep one form per fact."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Approved the core closure: each fact in the core keeps one form, by replacement, with no feature lost and the third-party plugin interface unchanged. The coordinating Agent passed this direction on. Drafts of this change were written in a separate clone before this record was committed."
+
+[change.contract]
+version = 1
+approved_base = "fd3d80818418b4c416212f30b8b434bc38455417" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Host holds each fact of an installed plugin once: one declaration document per package, one registry entry per tool surface, and no published Message definitions or exact definition pins."
+acceptance = ["No cache, copy or second registry of a declaration or a tool contract is reachable.", "A plugin that declares Message definitions, presentations or guides loads as before.", "History written by release 0.1.4 stays readable, tested on copies of the released stores."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every package is opened and every Agent plugin operation is performed through one path."
+acceptance = ["Builtin, Instance and Context packages open through the same method.", "Tests of plugin authoring, install and removal use the path the product uses."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The public plugin interface keeps every name and its version."
+acceptance = ["Every name importable from the plugin interface stays importable.", "The interface version stays 1.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Delete plugin internals, their call sites and the tests that only exercised them", "Port behaviour tests to the path the product uses", "Update the architecture documents that describe the plugin internals"]
+requires_confirmation = ["Changing or removing a name of the public plugin interface", "Losing any user-visible feature or reading of old work", "Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Keep one declaration document per package, one owner of Message definitions and one registry entry per tool surface, and delete the other forms."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Open packages through one method and delete the Agent operations only tests call."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-003"]
+action = "Check an external plugin, the public interface names and copies of the released stores."

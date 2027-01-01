@@ -52,10 +52,6 @@ class IdentitySpan:
     previous_stop: int
     resulting_stop: int
 
-    @property
-    def appends_only(self) -> bool:
-        return self.previous_stop == self.start
-
 
 def identical_prefix_length(
     previous: Sequence[object],

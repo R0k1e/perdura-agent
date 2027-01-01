@@ -112,7 +112,7 @@ class JsonFileMcpOAuthStateStore:
             if selected is None:
                 raise ValueError(
                     "JsonFileMcpOAuthStateStore.consume_attempt: state is unknown or "
-                    f"expired; state={state!r} now={now!r}"
+                    "expired; start the sign-in again"
                 )
             if selected.issuer != issuer:
                 raise ValueError(

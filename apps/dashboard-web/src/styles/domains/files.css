@@ -207,11 +207,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.files-content-meta-item.is-note {
-  color: var(--status-warn);
-  font-weight: var(--weight-regular);
-}
-
 .files-tree-error {
   padding: var(--spacing-normal) var(--spacing-normal);
   color: var(--status-error);

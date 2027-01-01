@@ -4,7 +4,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
+import pytest
 from helpers.authorized_memory_store import (
     AuthorizedMemoryStore,
     context_memory_resource,
@@ -15,6 +17,7 @@ from helpers.builtin_plugins import (
 )
 from helpers.config_service import build_test_secret_backend
 from helpers.long_context_reads import call_context
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
@@ -25,15 +28,19 @@ from perdura.abi.plugin.memory_records import MemoryRecord
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import BoundaryCallContext
-from perdura.app.memory_queries import ContextMemoryRead, MemoryQueries
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.memory_queries import MemoryQueries
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_memory_root,
 )
+from perdura.infra.runtime.context_memory_reads import LocalContextMemoryReads
+from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
@@ -43,6 +50,7 @@ from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     MessageId,
     PluginName,
     PluginVersion,
@@ -110,26 +118,35 @@ class _NoRunAccess:
 
 
 @dataclass(frozen=True)
-class _ReadPort:
-    runtimes: MemoryRuntimes
+class _Declared:
+    """What the Context declares, as the Host reads it."""
+
+    record: ContextRecord
     configuration: ResolvedContext
 
-    async def read(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextMemoryRead:
-        assert context_id == self.configuration.lineage[-1].context_id
-        if call.principal_id is None:
-            raise PermissionError(
-                "An operator snapshot requires its authenticated principal"
-            )
-        return ContextMemoryRead(
-            runtime=self.runtimes.operator_runtime_for(
-                self.configuration, call.principal_id
-            ),
-            memory_root="memory"
-            if self.runtimes.is_bound(self.configuration)
-            else None,
+    async def now(self, call: BoundaryCallContext, context_id: ContextId) -> ContextNow:
+        assert context_id == self.record.context_id
+        return ContextNow(position=LogPosition(1), record=self.record)
+
+    async def configuration_for(self, state: ContextNow) -> ResolvedContext:
+        return self.configuration
+
+
+def _queries(
+    runtimes: MemoryRuntimes,
+    record: ContextRecord,
+    configuration: ResolvedContext,
+    directories: ContextDirectories,
+) -> MemoryQueries:
+    declared = _Declared(record, configuration)
+    return MemoryQueries(
+        LocalContextMemoryReads(
+            cast(LocalOperatorContextReads, declared),
+            configurations=cast(ContextRuntimeQueries, declared),
+            memory=runtimes,
+            directories=directories,
         )
+    )
 
 
 @dataclass(frozen=True)
@@ -146,6 +163,7 @@ async def _reading(
     *,
     configured: bool = True,
     bind: bool = True,
+    lifecycle: ContextLifecycle = ContextLifecycle.OPEN,
     seed: tuple[MemoryRecord, ...] = (),
 ) -> AsyncIterator[_MemoryRead]:
     package = next(
@@ -164,7 +182,8 @@ async def _reading(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Personal memory",
-        goal="",
+        lifecycle=lifecycle,
+        instructions="",
         opened_message_id=MessageId("memory-open"),
         declarations=ContextDeclarations(
             plugin_bindings=(binding,) if configured else ()
@@ -197,8 +216,8 @@ async def _reading(
             directories.memory(_OWNER),
             implementations=builtin_implementations("llm-wiki"),
         )
-        for record in seed:
-            await seed_store.upsert(record)
+        for concept in seed:
+            await seed_store.upsert(concept)
         await seed_store.shutdown()
     async with MemoryRuntimes(
         materializer=_Materializer(configuration, _RuntimeView(registry)),
@@ -213,7 +232,7 @@ async def _reading(
             _OWNER,
             runtimes,
             configuration,
-            MemoryQueries(_ReadPort(runtimes, configuration)),
+            _queries(runtimes, record, configuration, directories),
         )
 
 
@@ -272,22 +291,28 @@ async def test_bound_context_without_a_selected_provider_is_available_with_no_se
         assert view.section is None
 
 
-async def test_unbound_provider_is_unavailable_even_for_an_open_context(
-    tmp_path: Path,
+@pytest.mark.parametrize("lifecycle", [ContextLifecycle.OPEN, ContextLifecycle.CLOSED])
+async def test_an_open_context_at_rest_shows_its_memory(
+    tmp_path: Path, lifecycle: ContextLifecycle
 ) -> None:
-    async with _reading(tmp_path, bind=False) as reading:
+    """It has done nothing since the Host started, so nothing opened its store."""
+
+    record = MemoryRecord(
+        path="kept.md", type="insight", title="Kept", content="Stored before the start"
+    )
+    async with _reading(
+        tmp_path, bind=False, seed=(record,), lifecycle=lifecycle
+    ) as reading:
         view = (
             await reading.queries.snapshot(call_context(), reading.context_id)
         ).unwrap()
 
-        assert view.available is False
-        assert view.memory_root is None
-        assert view.section is None
+    is_open = lifecycle is ContextLifecycle.OPEN
+    assert (view.available, view.section is not None) == (is_open, is_open)
 
 
 async def test_provider_is_not_resident_before_its_binding(tmp_path: Path) -> None:
     async with _reading(tmp_path, bind=False) as reading:
-        assert not reading.runtimes.is_bound(reading.configuration)
         assert (
             reading.runtimes.operator_runtime_for(
                 reading.configuration, call_context().principal_id
@@ -295,7 +320,6 @@ async def test_provider_is_not_resident_before_its_binding(tmp_path: Path) -> No
             is None
         )
         await reading.runtimes.ensure(reading.configuration)
-        assert reading.runtimes.is_bound(reading.configuration)
         assert (
             reading.runtimes.operator_runtime_for(
                 reading.configuration, call_context().principal_id
@@ -320,17 +344,12 @@ async def test_release_removes_the_provider_view_but_preserves_the_store(
         assert runtime is not None
         await reading.runtimes.release_context(reading.context_id)
 
-        assert not reading.runtimes.is_bound(reading.configuration)
         assert (
             reading.runtimes.operator_runtime_for(
                 reading.configuration, call_context().principal_id
             )
             is None
         )
-        view = (
-            await reading.queries.snapshot(call_context(), reading.context_id)
-        ).unwrap()
-        assert (view.available, view.memory_root, view.section) == (False, None, None)
         assert context_memory_root(tmp_path, reading.context_id).is_dir()
         await reading.runtimes.ensure(reading.configuration)
         rebound = reading.runtimes.operator_runtime_for(

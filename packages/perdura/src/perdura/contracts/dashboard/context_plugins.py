@@ -8,7 +8,12 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.configuration import PluginConfigEntryRemoval
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.contracts.dashboard.plugins import DashboardPluginConfigView
-from perdura.primitive.identities import ContextId, PluginName, PluginVersion, RunId
+from perdura.primitive.identities import (
+    ContextId,
+    InferenceAddress,
+    PluginName,
+    PluginVersion,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -54,7 +59,7 @@ class DashboardContextPluginBindingView(BaseModel):
 class DashboardContextPluginListView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     revision: int = Field(ge=0)
     lineage: tuple[ContextRevision, ...]
     read_only: bool
@@ -64,7 +69,7 @@ class DashboardContextPluginListView(BaseModel):
 class DashboardContextPluginConfigView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
-    run_id: RunId | None
+    inference_id: InferenceAddress | None
     revision: int = Field(ge=0)
     lineage: tuple[ContextRevision, ...]
     config: DashboardPluginConfigView

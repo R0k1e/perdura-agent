@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "a-dependency-install-is-one-call-of-the-host"
+
+[change.source]
+kind = "human_direction"
+summary = "Installing the optional Python dependencies of a Plugin runs as one Operation of the Host on the Personal Context, can be cancelled from the Plugin page, installs into a copy that replaces the installed packages once whole, and admits one installer per Instance."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized carrying over the single-operation Plugin dependency installation onto the row-based syscall and effects architecture before release, with host operation origin, cancel support, atomic package replacement with bounded cleanup, and real-Host proof across failure, kill, concurrency, CLI contention, disk-full, and v0.1.4 store upgrade."
+
+[change.contract]
+version = 1
+approved_base = "996f6a0c17cfea80c55a4794de7ad16e22266f62" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Installing a Plugin's optional Python dependencies is one Operation of the Personal Context with origin host, run through run_beside and RunningEffects without changing the effect runner."
+acceptance = ["Starting an installation records one Operation on the Personal Context and reports installing, restarting, ready, or failed from that row.", "A person can cancel a running installation from the Plugin page and try again.", "A killed Host leaves the Operation with an unknown outcome and starts no second installer after restart."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Package installation writes into a copy and swaps it in once whole under one Instance-wide OS lock, leaving existing packages intact on failure, cancel, disk full, or kill, and cleaning up the replaced directory."
+acceptance = ["A failing, cancelled, disk-full, or killed installation leaves previously installed packages intact and half-installed files absent.", "Only one installer runs at a time across concurrent Dashboard requests and CLI invocations.", "The replaced packages directory is deleted after swap or on the next startup after a kill and never grows."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The Plugin page exposes install, progress, failure, and cancel controls in English and Chinese and opens v0.1.4 stores cleanly."
+acceptance = ["English and Chinese Dashboard strings cover install, progress, failure, retry, and cancel.", "A v0.1.4 store opened by this build upgrades cleanly and installs Plugin dependencies without error."]
+
+[change.contract.autonomy]
+allowed = ["Carry over HostOperationOrigin, atomic installer, Host runner wiring, cancel endpoint, regenerated UI schema/client, and Dashboard UI", "Fix disk-full copy failure and replaced/staging cleanup on kill", "Replace in-memory attempt tests with real-Host integration tests"]
+requires_confirmation = ["Changing kernel/communication, infra/inbox/scheduler.py policy, HostApprovalGrants, app/interaction_use_cases.py, or app/task_permissions.py", "Changing run_beside or infra/runtime/effects/running.py"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add HostOperationOrigin to ABI and kernel operation rows with computed structure digests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Implement Instance-locked copy-and-swap installation, disk-full handling, cache staging, and startup cleanup of replaced packages."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-003"]
+action = "Run HostPluginDependencyInstallation through run_beside and RunningEffects, add the cancel endpoint, regenerate OpenAPI and UI client, and update the Plugin page and docs."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Prove all scenarios on a real Host with local packages, verify the Dashboard visually and in unit tests, and run prepare and static checks."

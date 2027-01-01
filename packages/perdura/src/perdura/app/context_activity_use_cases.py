@@ -1,7 +1,5 @@
 """Operator ingress for the canonical Context activity projection."""
 
-from typing import Protocol
-
 from perdura.abi.plugin.events import SubscriptionId
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -19,34 +17,6 @@ from perdura.contracts.dashboard.activity import (
 )
 from perdura.primitive.identities import ContextId, WorkItemId
 from returns.result import Failure, Result
-
-
-class ContextActivityApplicationService(Protocol):
-    async def page(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        filter: DashboardWorkActivityFilter = DashboardWorkActivityFilter.WORK,
-        work_item_id: WorkItemId | None = None,
-        event_id: SubscriptionId | None = None,
-        since: float | None = None,
-        until: float | None = None,
-        cursor: str | None = None,
-        limit: int = 50,
-    ) -> Result[DashboardWorkActivityPage, BoundaryError]: ...
-
-    async def global_page(
-        self,
-        call: BoundaryCallContext,
-        *,
-        filter: DashboardWorkActivityFilter = DashboardWorkActivityFilter.WORK,
-        since: float | None = None,
-        until: float | None = None,
-        workspace_id: ContextId | None = None,
-        cursor: DashboardGlobalActivityCursor | None = None,
-        limit: int = 50,
-    ) -> Result[DashboardGlobalActivityPage, BoundaryError]: ...
 
 
 class ContextActivityUseCases:

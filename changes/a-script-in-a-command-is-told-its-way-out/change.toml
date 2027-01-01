@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-script-in-a-command-is-told-its-way-out"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of the consolidation plan: a code call whose command holds a script that Python cannot read lost the sentence that says what to do instead."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "365ffa0f438811d96eccd742dd16093c8858a054" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The refusal of a code call with an unreadable script inside a command tells the Agent to write the script to a file and run it."
+acceptance = ["The refusal names the syntax error and the way out.", "Any other syntax error is refused without that sentence.", "The parser of the retired Step form, which held the sentence, is gone."]
+
+[change.contract.autonomy]
+allowed = ["Write the sentence where the refusal of a code call is written", "Delete the parser of Step completions that nothing calls"]
+requires_confirmation = ["What code is refused changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move the sentence to the refusal of a code call and delete the unused parser."

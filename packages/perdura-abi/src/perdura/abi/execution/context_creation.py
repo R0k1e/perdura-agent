@@ -11,6 +11,7 @@ from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.runtime_settings import MCPServerConfig
+from perdura.abi.tool.availability import AgentRole
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CapabilityToken,
@@ -52,6 +53,9 @@ class ContextCreationDeclarations(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    layer: AgentRole = Field(
+        default=AgentRole.WORKSPACE, exclude_if=lambda role: role is AgentRole.WORKSPACE
+    )
     name: str | None = None
     sandbox: SandboxMode | None = None
     approval: ApprovalPolicy | None = None
@@ -64,6 +68,13 @@ class ContextCreationDeclarations(BaseModel):
     plugins: tuple[Path, ...] = ()
     mcp_eager_activation: bool = False
     skill_eager_activation: tuple[str, ...] = ()
+
+    @field_validator("layer")
+    @classmethod
+    def _operator_layer(cls, value: AgentRole) -> AgentRole:
+        if value is AgentRole.PERSONAL:
+            raise ValueError("Personal already belongs to the Instance")
+        return value
 
     @field_validator("model_id")
     @classmethod

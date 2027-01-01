@@ -13,14 +13,23 @@ platform-gated `acquire()` path is not needed to prove this contract.
 
 from __future__ import annotations
 
+import json
 import os
-import socket
+import stat
 import sys
 from pathlib import Path
 
 import anyio
 import pytest
-from perdura.abi.execution.sandbox import SandboxProcessHome
+from helpers.controlled_child_process import (
+    controlled_child_process,
+    earlier_process,
+)
+from perdura.abi.execution.sandbox import (
+    SandboxProcessHome,
+    credential_mask_layer,
+)
+from perdura.infra.process import process_liveness
 from perdura.infra.process.managed_process import (
     ManagedProcess,
     ManagedProcessKind,
@@ -37,11 +46,7 @@ from perdura.infra.runtime.sandbox.process_home import (
     TaskProcessHomeNamespace,
     UnreleasedProcessHome,
 )
-from perdura.infra.runtime.sandbox.temp_root import (
-    allocate_sandbox_socket_path,
-)
 from perdura.infra.runtime.shutdown_debt import (
-    OwnedSocketIdentity,
     ShutdownDebtPublication,
     ShutdownDebtRecord,
     reclaim_shutdown_debt,
@@ -136,6 +141,34 @@ async def test_reclaim_discards_scratch_keeps_upper_and_clears_the_record(
     assert not shutdown_debt_path(tmp_path).exists()
 
 
+async def test_reclaim_changes_nothing_a_masked_link_leads_to(tmp_path: Path) -> None:
+    """The masks keep a linked folder of the Host home as the link it is."""
+
+    process_home = _process_home(tmp_path, "task-a")
+    _write_scratch(process_home)
+    dotfiles = Path(process_home.host_home) / "dotfiles"
+    dotfiles.mkdir()
+    dotfiles.chmod(0o755)
+    masks = Path(credential_mask_layer(process_home))
+    masks.mkdir(parents=True)
+    (masks / ".docker").symlink_to(dotfiles)
+    await _publish_debt(
+        tmp_path,
+        ShutdownDebtRecord(
+            entries=(
+                UnreleasedProcessHome(
+                    runtime_identity="task-a", process_home=process_home
+                ),
+            )
+        ),
+    )
+
+    await reclaim_shutdown_debt(tmp_path)
+
+    assert not masks.exists()
+    assert stat.S_IMODE(dotfiles.stat().st_mode) == 0o755
+
+
 async def test_reclaim_on_a_clean_instance_is_silent(tmp_path: Path) -> None:
     """The overwhelming majority of starts: no sidecar, nothing to do."""
     reclaimed = await reclaim_shutdown_debt(tmp_path)
@@ -186,21 +219,26 @@ async def test_failed_reclaim_preserves_the_durable_resource_statement(
     )
 
 
-async def test_reclaim_preserves_a_replacement_at_an_owned_socket_path(
+async def test_a_statement_that_names_shared_sockets_still_reconciles(
     tmp_path: Path,
 ) -> None:
-    path = allocate_sandbox_socket_path("debt-test")
-    with socket.socket(socket.AF_UNIX) as owned:
-        owned.bind(str(path))
-        identity = OwnedSocketIdentity.capture(path)
-        await _publish_debt(tmp_path, ShutdownDebtRecord(hub_sockets=(identity,)))
-        path.unlink()
-        path.write_text("replacement", encoding="utf-8")
+    """A Host that stopped before each sandbox had its own channel wrote these."""
 
-        await reclaim_shutdown_debt(tmp_path)
+    path = shutdown_debt_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "processes": [],
+                "hub_sockets": [{"path": "/gone.sock", "device": 1, "inode": 1}],
+                "entries": [],
+            }
+        ),
+        encoding="utf-8",
+    )
 
-        assert path.read_text(encoding="utf-8") == "replacement"
-        path.unlink()
+    assert (await reclaim_shutdown_debt(tmp_path)).is_clean
+    assert not path.exists()
 
 
 async def test_reclaim_does_not_signal_a_recycled_process_identity(
@@ -216,9 +254,7 @@ async def test_reclaim_does_not_signal_a_recycled_process_identity(
     try:
         identity = capture_process_identity(process.pid)
         assert identity is not None
-        previous = ProcessIdentity(
-            pid=identity.pid, create_time=identity.create_time - 1.0
-        )
+        previous = earlier_process(identity)
         await _publish_debt(tmp_path, ShutdownDebtRecord(processes=(previous,)))
 
         await reclaim_shutdown_debt(tmp_path)
@@ -226,6 +262,51 @@ async def test_reclaim_does_not_signal_a_recycled_process_identity(
         assert process.is_alive
     finally:
         await process.hard_kill()
+
+
+async def test_reclaim_keeps_what_an_undecided_live_process_may_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older Linux record after a clock step may name the live process.
+
+    It may as well name a stranger, so the process is not signalled, its home
+    stays, and the record waits for a start that can decide.
+    """
+
+    home = _process_home(tmp_path, "task-a")
+    _write_scratch(home)
+    async with controlled_child_process() as child:
+        pid = child.identity.pid
+        recorded = ProcessIdentity(pid=pid, create_time=1_766_634_123.77)
+        stepped = ProcessIdentity(
+            pid=pid,
+            create_time=recorded.create_time - 5.0,
+            boot_id="3f1c6f0e-8a41-4a7e-9f0b-5a1f7f8f2d10",
+            start_ticks=8_412_377,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                process_liveness, "observe_process_identity", lambda _pid: stepped
+            )
+            record = ShutdownDebtRecord(
+                processes=(recorded,),
+                entries=(
+                    UnreleasedProcessHome(runtime_identity="task-a", process_home=home),
+                ),
+            )
+            await _publish_debt(tmp_path, record)
+
+            assert await reclaim_shutdown_debt(tmp_path) == record
+
+            assert child.process.returncode is None
+            assert (Path(home.work) / "leftover.tmp").is_file()
+            assert shutdown_debt_path(tmp_path).is_file()
+        await child.release()
+
+    await reclaim_shutdown_debt(tmp_path)
+
+    assert not Path(home.work).exists()
+    assert not shutdown_debt_path(tmp_path).exists()
 
 
 def _fake_namespace(
@@ -347,13 +428,14 @@ async def test_a_bounded_aclose_names_only_what_it_did_not_confirm(
         await registry.aclose()
 
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.execution"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 async def _create_fake_namespace(
-    *, runtime_identity: str, process_home: SandboxProcessHome
+    *,
+    runtime_identity: str,
+    process_home: SandboxProcessHome,
+    credential_files: tuple[Path, ...],
 ) -> TaskProcessHomeNamespace:
+    del credential_files
     return _fake_namespace(process_home, runtime_identity)

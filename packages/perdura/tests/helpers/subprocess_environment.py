@@ -47,6 +47,7 @@ from perdura.infra.config.host_environment import (
     PERDURA_TASK_ENVIRONMENT_CACHE_DIR_ENV,
     TASK_ENVIRONMENT_SEED_ENV_ALLOWLIST,
 )
+from refuse_outside import GUARD_ENV_NAMES
 
 # A Host seeds Task environments, so its `uv` needs what production forwards to
 # that seed. It also needs the run-wide Task environment cache the test session
@@ -64,6 +65,7 @@ _TEST_PROCESS_FLOOR_NAMES = (
     frozenset(CORE_ENVIRONMENT_NAMES)
     | DEVELOPER_TOOL_LOCATION_NAMES
     | {KEYRING_BACKEND_ENV}
+    | GUARD_ENV_NAMES
 )
 
 

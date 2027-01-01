@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import builtins
+import os
 import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -13,14 +14,13 @@ from importlib.machinery import ModuleSpec, SourceFileLoader
 from pathlib import Path
 from types import CodeType, ModuleType
 
-from anyio import to_thread
 from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
     PluginModulePackage,
     normalize_plugin_module,
     plugin_builtin_module_prefix,
 )
-from perdura.infra.runtime.instance_cache import hold_existing_cache_entry
+from perdura.infra.runtime.cache_entry_lock import hold_existing_cache_entry
 from perdura.primitive.identities import PluginContentDigest
 from pydantic import BaseModel
 
@@ -45,6 +45,8 @@ class _ProcessModules:
         self.owners: dict[_ModuleKey, int] = {}
         self.waiting: dict[int, int] = {}
         self.roots: dict[PluginContentDigest, Future[_PackageRoot]] = {}
+        # Every package root and lease lock this process has opened.
+        self.files: set[str] = set()
 
     def close(self) -> None:
         with self.lock:
@@ -87,6 +89,15 @@ class PluginModuleLoader:
         self._owners = _PROCESS_MODULES.owners
         self._waiting = _PROCESS_MODULES.waiting
         self._roots = _PROCESS_MODULES.roots
+        self._files = _PROCESS_MODULES.files
+
+    def owns_file(self, path: str) -> bool:
+        """Whether a resolved path is a loaded package's file or lease lock."""
+
+        return any(
+            path == held or path.startswith(held + os.sep)
+            for held in tuple(self._files)
+        )
 
     def load_module(self, package: PluginModulePackage, module: str) -> ModuleType:
         with self._package_scope(package) as owner:
@@ -108,6 +119,11 @@ class PluginModuleLoader:
                     self._roots[digest] = pending
             if owns_root:
                 resources = ExitStack()
+                self._files.update(
+                    os.path.realpath(held)
+                    for held in (package.root, package.lease_lock)
+                    if held is not None
+                )
                 try:
                     if package.lease_lock is not None:
                         resources.enter_context(
@@ -222,13 +238,6 @@ class PluginModuleLoader:
         for attribute in binding.attribute.split("."):
             resolved = getattr(resolved, attribute)
         return resolved
-
-    async def prepare(
-        self,
-        package: PluginModulePackage,
-        reference: str | PluginCallableReference,
-    ) -> object:
-        return await to_thread.run_sync(self.resolve, package, reference)
 
     def _parent(self, package: PluginModulePackage, local: str) -> ModuleType:
         with self._lock:

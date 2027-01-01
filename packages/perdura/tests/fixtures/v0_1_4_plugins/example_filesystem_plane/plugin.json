@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "example-filesystem-plane",
+  "version": "0.1.0",
+  "description": "Standard filesystem-plane example with per-job and per-task seed payloads.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "filesystem": [
+        {
+          "scope": "context",
+          "package_relative_source": "seeds/job_seed",
+          "plugin_relative_target": "job_seed"
+        },
+        {
+          "scope": "run",
+          "package_relative_source": "seeds/task_seed",
+          "plugin_relative_target": "task_seed"
+        }
+      ]
+    }
+  }
+}

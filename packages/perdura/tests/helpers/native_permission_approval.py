@@ -1,6 +1,5 @@
 """Actual Context approval commands through the native Actor/SQLite writer."""
 
-from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
@@ -8,46 +7,43 @@ from perdura.abi.plugin.interaction_protocol import (
     ApprovalResponse,
     InteractionIntent,
 )
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.interaction_commands import (
     RESOLVE_INTERACTION,
     ResolveInteraction,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    PostCommunicationMessage,
+    new_post,
 )
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
 )
-from perdura.kernel.communication.queries import context_operator_channel
+from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
     OccurredAt,
-    RunId,
-    StepId,
 )
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_view import view_context
 
 
 async def resolve_native_approval(
     opened,
     context_id: ContextId,
-    run_id: RunId,
-    step_id: StepId,
+    claim: CodeRunClaim,
     *,
     permissions,
     decision: ApprovalDecision,
     request_key: str,
 ):
-    state = await opened.contexts.snapshot(context_id)
-    channel = context_operator_channel(state.communication, context_id)
-    if channel is None:
-        raise ValueError("The actual Context opening must provide its operator Channel")
+    state = await view_context(opened.contexts, context_id)
+    channel_id = operator_channel_id(context_id)
     request_id = MessageId(f"{request_key}:request")
     grant_ids = tuple(
         MessageId(f"{request_key}:policy:{index}")
@@ -58,13 +54,14 @@ async def resolve_native_approval(
         Command(
             command_id=CommandId(f"{request_key}:post"),
             name=POST_MESSAGE,
-            data=PostCommunicationMessage(
-                channel_id=channel.definition.channel_id,
-                sender_endpoint_id=context_endpoint_id(context_id),
-                content=InteractionRequestContent(
+            data=new_post(
+                request_id,
+                channel_id=channel_id,
+                sender=context_endpoint_id(context_id),
+                says=InteractionRequestContent(
                     kind=MessageContentKind.INTERACTION_REQUEST,
                     context_id=context_id,
-                    run_id=run_id,
+                    run_id=None,
                     request=ApprovalRequest(
                         goal_epoch=state.record.permission_goal_epoch,
                         intent=InteractionIntent.APPROVAL,
@@ -73,15 +70,8 @@ async def resolve_native_approval(
                         allow_always=True,
                     ),
                 ),
-                attachments=(),
-                message_id=request_id,
-                occurred_at=OccurredAt(6),
-                reply_to=None,
-                origin=CommunicationOrigin(
-                    context_id=context_id,
-                    run_id=run_id,
-                    step_id=step_id,
-                ),
+                at=OccurredAt(6),
+                code_run_id=str(claim.code_run_id),
             ),
         ),
         deadline=actor_test_deadline(),
@@ -93,8 +83,8 @@ async def resolve_native_approval(
             name=RESOLVE_INTERACTION,
             data=ResolveInteraction(
                 context_id=context_id,
-                run_id=run_id,
-                channel_id=channel.definition.channel_id,
+                run_id=None,
+                channel_id=channel_id,
                 sender_endpoint_id=dashboard_endpoint_id(context_id),
                 request_message_id=request_id,
                 response_message_id=MessageId(f"{request_key}:response"),
@@ -109,4 +99,4 @@ async def resolve_native_approval(
         ),
         deadline=actor_test_deadline(),
     )
-    return await opened.contexts.snapshot(context_id), grant_ids
+    return await view_context(opened.contexts, context_id), grant_ids

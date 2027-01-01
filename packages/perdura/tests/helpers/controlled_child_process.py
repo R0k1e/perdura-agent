@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import anyio
 from perdura.infra.process.process_liveness import (
@@ -32,6 +32,16 @@ class ControlledChildProcess:
         return await asyncio.wait_for(
             self.original_wait(), timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
         )
+
+
+def earlier_process(identity: ProcessIdentity) -> ProcessIdentity:
+    """Name the process that held this pid before a reuse."""
+    ticks = identity.start_ticks
+    return replace(
+        identity,
+        create_time=identity.create_time - 1.0,
+        start_ticks=None if ticks is None else ticks - 1,
+    )
 
 
 @contextlib.asynccontextmanager

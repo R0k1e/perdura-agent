@@ -6,6 +6,7 @@ plugin taxonomy entry or a second plugin package kind.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from perdura.abi.plugin.ownership import (
@@ -34,6 +35,7 @@ class ProviderSpecRegistration:
     spec: ProviderSpec
     owner: str
     scope: PluginContributionOwner
+    warmups: tuple[Callable[[], object], ...]
 
 
 class ProviderRegistry:
@@ -55,6 +57,7 @@ class ProviderRegistry:
         *,
         owner: str,
         scope: PluginContributionOwner,
+        warmups: tuple[Callable[[], object], ...] = (),
     ) -> None:
         scoped = self._registrations.setdefault(scope, {})
         if spec.name in scoped:
@@ -77,6 +80,7 @@ class ProviderRegistry:
             spec=spec,
             owner=owner,
             scope=scope,
+            warmups=warmups,
         )
 
     def release_owner(self, owner: str) -> None:
@@ -112,19 +116,24 @@ class ProviderRegistry:
                 return registration
         return None
 
-    def _resolved_specs(
+    def _resolved_registrations(
         self,
         chain: ContributionOwnerChain,
-    ) -> tuple[ProviderSpec, ...]:
+    ) -> tuple[ProviderSpecRegistration, ...]:
         """Collect the nearest owner's spec for every configured provider name."""
 
-        resolved: dict[str, ProviderSpec] = {}
+        resolved: dict[str, ProviderSpecRegistration] = {}
         for owner in chain:
             for name, registration in self._registrations.get(owner, {}).items():
                 if name in resolved:
                     continue
-                resolved[name] = registration.spec
+                resolved[name] = registration
         return tuple(resolved.values())
+
+    def _resolved_specs(
+        self, chain: ContributionOwnerChain
+    ) -> tuple[ProviderSpec, ...]:
+        return tuple(item.spec for item in self._resolved_registrations(chain))
 
     def require(
         self,
@@ -205,6 +214,15 @@ class ProviderRegistry:
             .capability_for(provider_name)
             .descriptor()
             for provider_name in self.list_catalog_provider_names(chain=chain)
+        )
+
+    def warmups(
+        self, *, chain: ContributionOwnerChain
+    ) -> tuple[Callable[[], object], ...]:
+        return tuple(
+            load
+            for item in self._resolved_registrations(chain)
+            for load in item.warmups
         )
 
     def sandbox_env_mutators(

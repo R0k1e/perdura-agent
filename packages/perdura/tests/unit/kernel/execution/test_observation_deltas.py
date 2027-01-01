@@ -2,36 +2,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from perdura.abi.notice.data_plane_observation import (
+    AgentDataPlaneFunction,
+    AgentDataPlaneHandleObservation,
+    AgentDataPlaneNamespaceObservation,
+    AgentDataPlaneVariable,
+)
+from perdura.abi.tool.handle_status import ReferenceState
+from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
+from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.kernel.execution.observation_deltas import (
     NamespaceDiffKind,
+    code_head_call,
+    handle_deltas_between,
     namespace_category_diff,
-    text_size,
-    text_size_delta,
+    step_namespace_change_counts,
+    variable_deltas_between,
 )
-
-
-def test_text_size_keeps_characters_and_utf8_bytes_distinct() -> None:
-    measured = text_size("内容")
-
-    assert measured.characters == 2
-    assert measured.utf8_bytes == 6
-
-
-def test_text_size_delta_reports_growth_against_previous() -> None:
-    delta = text_size_delta("内容更多", "内容")
-
-    assert delta.current.characters == 4
-    assert delta.character_delta == 2
-    assert delta.utf8_byte_delta == 6
-
-
-def test_text_size_delta_against_empty_previous_is_the_current_size() -> None:
-    delta = text_size_delta("abc", "")
-
-    assert delta.character_delta == 3
-    assert delta.utf8_byte_delta == 3
 
 
 @dataclass(frozen=True)
@@ -208,3 +198,70 @@ def test_diff_never_reports_a_key_more_than_once(
 
     reported = [row.public_path for row in rows]
     assert len(reported) == len(set(reported))
+
+
+def test_code_head_call_extracts_first_executable_call_or_none() -> None:
+    assert (
+        code_head_call(
+            'import json\nreceipt = await shell.run("pytest")\nprint(receipt)'
+        )
+        == 'receipt = await shell.run("pytest")'
+    )
+    assert (
+        code_head_call(
+            'def helper():\n    return 1\nawait work.create(\n    title="Check",\n)'
+        )
+        == "await work.create(...)"
+    )
+    assert code_head_call("x = 1 + 2") is None
+    assert code_head_call("def broken(:") is None
+    assert code_head_call("a" + "+a" * 3000) is None
+    assert code_head_call("f()\x00") is None
+    assert code_head_call("x = 1\n" * 35_000) is None
+
+
+def test_step_namespace_change_counts_counts_variables_functions_and_handles() -> None:
+    var = AgentDataPlaneVariable(
+        public_path="total",
+        value_type="int",
+        bounded_value_excerpt="42",
+        estimated_bytes=28,
+        value_fingerprint="fp-1",
+    )
+    fn = AgentDataPlaneFunction(
+        public_path="summarize",
+        signature="(rows)",
+        documentation_summary="Summarize rows",
+        is_coroutine=False,
+        created_step_id="step-1",
+        last_modified_step_id="step-1",
+    )
+    handle = AgentDataPlaneHandleObservation(
+        public_path="item",
+        handle_type="WorkItemHandle",
+        lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+        state=HandleStateResult(
+            kind="work_item",
+            identity={"work_item_id": "w1"},
+            reference=ReferenceState.PRESENT,
+            summary="active",
+            details={},
+        ),
+    )
+    published = AgentDataPlaneNamespaceObservation(
+        variables=(var,),
+        functions=(fn,),
+        handles=(handle,),
+        variable_memory_total_bytes=28,
+    )
+    assert step_namespace_change_counts(
+        published, None, variable_deltas=variable_deltas_between(published, None)
+    ) == StepNamespaceChangeCounts(variables=1, functions=1, handles=1)
+    assert step_namespace_change_counts(
+        published,
+        published,
+        variable_deltas=variable_deltas_between(published, published),
+    ) == StepNamespaceChangeCounts(variables=0, functions=0, handles=0)
+    with pytest.raises(TypeError):
+        step_namespace_change_counts(published, None)  # type: ignore[call-arg]
+    assert handle_deltas_between(published, published) == ()

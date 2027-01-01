@@ -52,6 +52,15 @@ class Corpus:
     def trees(self) -> dict[str, ast.Module]:
         return {p: ast.parse(source, filename=p) for p, source in self.sources.items()}
 
+    @cached_property
+    def example_plugins(self) -> dict[str, ast.Module]:
+        return {
+            p.relative_to(self.root).as_posix(): ast.parse(
+                p.read_text(encoding="utf-8")
+            )
+            for p in sorted(self.root.glob("examples/plugins/**/*.py"))
+        }
+
 
 def _name(node: ast.AST) -> str:
     if isinstance(node, ast.Name):
@@ -414,7 +423,7 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura-abi/src/perdura/abi/execution/sandbox.py": (
-        6,
+        2,
         "external-protocol",
     ),
     "packages/perdura-abi/src/perdura/abi/notice/message.py": (1, "runtime-schema"),
@@ -427,33 +436,29 @@ ANY_BOUNDARY_INVENTORY = {
         1,
         "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py": (
-        1,
-        "runtime-schema",
-    ),
     "packages/perdura/src/perdura/plugins/builtin/browser/locator_replay.py": (
         3,
         "third-party",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py": (
-        17,
+        14,
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap_commands.py": (
-        25,
+        7,
         "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_flow.py": (
-        37,
-        "runtime-schema",
+    "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_flow.py": (
+        9,
+        "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py": (
-        4,
-        "runtime-schema",
+    "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_protocol.py": (
+        1,
+        "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py": (7, "third-party"),
+    "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py": (5, "third-party"),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process.py": (
-        26,
+        22,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_env.py": (
@@ -461,22 +466,18 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_ipc.py": (
-        24,
-        "external-protocol",
-    ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py": (
         11,
         "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/step_verdict.py": (
-        1,
-        "runtime-schema",
-    ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py": (
-        10,
+    "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py": (
+        8,
         "external-protocol",
     ),
-    "packages/perdura/src/perdura/infra/runtime/sandbox/zmq_hub.py": (
+    "packages/perdura/src/perdura/infra/runtime/sandbox/sandbox_channel.py": (
+        1,
+        "external-protocol",
+    ),
+    "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py": (
         10,
         "external-protocol",
     ),
@@ -497,32 +498,23 @@ ANY_BOUNDARY_INVENTORY = {
         "third-party",
     ),
     "packages/perdura/src/perdura/plugins/builtin/mcp/driver.py": (
-        21,
+        11,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/plugins/builtin/mcp/handles.py": (
         14,
         "external-protocol",
     ),
-    "packages/perdura/src/perdura/plugins/builtin/shell/driver.py": (
-        2,
-        "runtime-schema",
-    ),
     "packages/perdura/src/perdura/plugins/builtin/telegram/adapter.py": (
-        22,
+        18,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/plugins/builtin/web/arg_types.py": (
         1,
         "runtime-schema",
     ),
-    "packages/perdura/src/perdura/plugins/builtin/web/driver.py": (2, "third-party"),
-    "packages/perdura/src/perdura/plugins/gateway/common/tencent_text.py": (
-        2,
-        "external-protocol",
-    ),
     "packages/perdura-sdk/src/perdura/sdk/_generated/models.py": (
-        5,
+        6,
         "external-protocol",
     ),
 }
@@ -539,7 +531,9 @@ _PERMISSION_READERS = {
             "perdura/app/email_connection_use_cases.py",
             "perdura/app/email_delivery_use_cases.py",
             "perdura/app/im_delivery_use_cases.py",
-            "perdura/infra/runtime/execution/run_owned_operation_executor.py",
+            "perdura/infra/runtime/execution/im_setup_calls.py",
+            "perdura/infra/runtime/execution/search_selection.py",
+            "perdura/infra/runtime/execution/web_transfer_operation.py",
         }
     ),
 }
@@ -1159,17 +1153,10 @@ def shape_doc_keys_match_returns(corpus: Corpus) -> Iterator[Finding]:
 
 # The modules that assemble what an Agent reads. Each states an error through
 # its `agent_sentence` alone (decision-constraints: the Agent reads the
-# sentence); developer text lives on `.developer` and in the boundary refusal
-# summary, which the import contract keeps out of these modules.
+# sentence); developer text lives on `.developer`, which the import contract
+# keeps out of these modules.
 _AGENT_TEXT_MODULES = (
     f"{PERDURA}/kernel/execution/agent_prompt_",
-    f"{PERDURA}/kernel/execution/step_report_transform.py",
-    f"{PERDURA}/kernel/execution/code_history_entry.py",
-    f"{PERDURA}/kernel/execution/code_history_state.py",
-    f"{PERDURA}/kernel/execution/step_failure_guide.py",
-    f"{PERDURA}/kernel/execution/return_not_taken.py",
-    f"{PERDURA}/kernel/run/boundary_refusal_guide.py",
-    f"{PERDURA}/kernel/run/parked_waker.py",
     f"{ABI}/abi/plugin/tool_result.py",
 )
 
@@ -1203,6 +1190,37 @@ def agent_text_reads_no_developer_diagnostic(corpus: Corpus) -> Iterator[Finding
                 yield _finding(path, node, rule, "formats an exception's text")
 
 
+_OPERATION_DECLARATIONS = frozenset(
+    {"kernel_op", "KernelOperationRegistration", "PluginOperationDocument"}
+)
+
+
+def operations_state_their_class(corpus: Corpus) -> Iterator[Finding]:
+    """A package outside this repository may omit the class and gets a second."""
+
+    for path, tree in (corpus.trees | corpus.example_plugins).items():
+        aliases = {
+            alias.asname
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.name in _OPERATION_DECLARATIONS and alias.asname
+        }
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and _name(node.func).rpartition(".")[2]
+                in _OPERATION_DECLARATIONS | aliases
+                and all(keyword.arg != "ceiling" for keyword in node.keywords)
+            ):
+                yield _finding(
+                    path,
+                    node,
+                    "operations-state-their-class",
+                    "a kernel operation states no ceiling",
+                )
+
+
 def check(root: Path) -> tuple[Finding, ...]:
     corpus = Corpus(root)
     return tuple(
@@ -1221,6 +1239,7 @@ def check(root: Path) -> tuple[Finding, ...]:
             tools_do_not_touch_host_boundaries,
             shape_doc_keys_match_returns,
             agent_text_reads_no_developer_diagnostic,
+            operations_state_their_class,
         )
         for finding in rule(corpus)
     )

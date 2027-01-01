@@ -1,18 +1,22 @@
-"""Immutable lane-based filesystem adapter for terminal-Step generations."""
+"""Immutable lane-based filesystem adapter for committed namespace generations."""
 
 from __future__ import annotations
 
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from hashlib import file_digest, sha256
 from pathlib import Path
 
 from loguru import logger
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.infra.persistence.context.layout import (
     context_namespace_root,
     context_runtime_root,
+)
+from perdura.infra.persistence.message_log.released_upgrade.namespace_owner import (
+    generations_named_by_backup,
 )
 from perdura.infra.runtime.retained_directory import reconcile_retained_children
 from perdura.kernel.execution.namespace_generation import (
@@ -21,14 +25,17 @@ from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     HeldNamespaceBuffer,
     NamespaceBufferDescriptor,
+    NamespaceCodeRunOwner,
     NamespaceGenerationAvailability,
     NamespaceGenerationBaseUnavailable,
     NamespaceGenerationCorrupt,
     NamespaceGenerationDiskManifest,
     NamespaceGenerationManifest,
+    NamespaceGenerationOwner,
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
     NamespaceGenerationRef,
+    NamespaceGenerationUnreadable,
     NamespaceGenerationWriteError,
     NamespaceGraphBuffer,
     NamespaceHandleBinding,
@@ -43,16 +50,18 @@ from perdura.kernel.execution.namespace_generation import (
 )
 from perdura.kernel.execution.namespace_transport import encode_generation
 from perdura.kernel.messaging.json_codec import parse_json_object
+from perdura.kernel.run.generation_recovery import NamespaceCheckpoint
 from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
     publish_staged,
+    read_present,
     sync_directory,
     sync_file,
     sync_published_directory,
     write_new_file,
 )
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.primitive.json import canonical_json
 from pydantic import BaseModel, ValidationError
 
@@ -87,17 +96,6 @@ def namespace_generation_dir(
     )
 
 
-def namespace_generation_path(
-    instance_root: Path,
-    context_id: ContextId,
-    step_terminal_message_id: str,
-) -> Path:
-    return (
-        namespace_generation_dir(instance_root, context_id, step_terminal_message_id)
-        / _MANIFEST_FILENAME
-    )
-
-
 def demoted_namespace_generation_dir(
     instance_root: Path,
     context_id: ContextId,
@@ -117,7 +115,7 @@ class FilesystemNamespaceGenerationStore:
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
@@ -147,7 +145,7 @@ class FilesystemNamespaceGenerationStore:
             reference = self._write_staging(
                 staging,
                 context_id=context_id,
-                run_id=run_id,
+                owner=owner,
                 manifest=manifest,
                 base=base,
             )
@@ -162,7 +160,7 @@ class FilesystemNamespaceGenerationStore:
                 raise
             raise NamespaceGenerationWriteError(
                 "FilesystemNamespaceGenerationStore.write_generation: immutable "
-                f"generation publish failed; run_id={run_id!r} "
+                f"generation publish failed; owner={owner!r} "
                 f"step_terminal_message_id={manifest.step_terminal_message_id!r} "
                 f"target={str(target)!r} reason={type(error).__name__}: {error}"
             ) from error
@@ -170,15 +168,41 @@ class FilesystemNamespaceGenerationStore:
     def read(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
+        return self._read(context_id, owner, candidates, self._read_generation_lanes)
+
+    def read_observation(
+        self,
+        context_id: ContextId,
+        owner: NamespaceGenerationOwner,
+        candidates: tuple[NamespaceGenerationRef, ...],
+    ) -> NamespaceCheckpoint | None:
+        """Read the observation and the manifest's availability without opening values."""
+        return self._read(context_id, owner, candidates, self._read_checkpoint)
+
+    def _read[T](
+        self,
+        context_id: ContextId,
+        owner: NamespaceGenerationOwner,
+        candidates: tuple[NamespaceGenerationRef, ...],
+        reader: Callable[
+            [Path, NamespaceGenerationDiskManifest, NamespaceGenerationRef], T
+        ],
+    ) -> T | None:
+        """The first candidate that is neither absent nor damaged.
+
+        Raises ``NamespaceGenerationUnreadable`` when one that is there cannot
+        be read: it is not lost, so no older one takes its place.
+        """
+
         seen: set[MessageId] = set()
         for candidate in candidates:
             if candidate.step_terminal_message_id in seen:
                 raise ValueError(
                     "FilesystemNamespaceGenerationStore.read: duplicate candidate "
-                    f"reference; run_id={run_id!r} "
+                    f"reference; owner={owner!r} "
                     f"step_terminal_message_id={candidate.step_terminal_message_id!r}"
                 )
             seen.add(candidate.step_terminal_message_id)
@@ -194,14 +218,21 @@ class FilesystemNamespaceGenerationStore:
                     candidate.step_terminal_message_id,
                 ),
             ):
-                restored = self._read_candidate(
-                    context_id=context_id,
-                    run_id=run_id,
-                    directory=directory,
-                    reference=candidate,
-                )
-                if restored is not None:
-                    return restored
+                try:
+                    manifest = self._read_candidate(
+                        context_id=context_id,
+                        owner=owner,
+                        directory=directory,
+                        reference=candidate,
+                    )
+                    if manifest is not None:
+                        return reader(directory, manifest, candidate)
+                except OSError as error:
+                    raise NamespaceGenerationUnreadable(
+                        "The saved namespace could not be read "
+                        f"({error.strerror or type(error).__name__}). It is kept; "
+                        "run the code again to start from it"
+                    ) from error
         return None
 
     def remove_orphans(
@@ -228,7 +259,8 @@ class FilesystemNamespaceGenerationStore:
 
         Only a caller that knows no Step of the Context is between writing a
         generation and committing it may call this: an uncommitted generation
-        is in no lineage and is removed.
+        is in no lineage and is removed. A released generation that the backup
+        of an upgrade names stays in place until the backup goes.
         """
         root = context_namespace_root(self._instance_root, context_id)
         head = lineage[0] if lineage else None
@@ -247,13 +279,12 @@ class FilesystemNamespaceGenerationStore:
                 shutil.rmtree(published)
                 continue
             publish_staged(published, demoted, mode=PublicationMode.REPLACE)
+        kept = generations_named_by_backup(self._instance_root, context_id)
+        if head is not None:
+            kept |= {head.generation.step_terminal_message_id}
         reconcile_retained_children(
             root,
-            frozenset()
-            if head is None
-            else frozenset(
-                {_identity_segment(head.generation.step_terminal_message_id)}
-            ),
+            frozenset(_identity_segment(identity) for identity in kept),
             keep_root_when_empty=True,
         )
 
@@ -262,7 +293,7 @@ class FilesystemNamespaceGenerationStore:
         staging: Path,
         *,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         base: NamespaceGenerationRef | None,
     ) -> NamespaceGenerationRef:
@@ -316,7 +347,10 @@ class FilesystemNamespaceGenerationStore:
             format_id=NAMESPACE_GENERATION_FORMAT_ID,
             format_revision=NAMESPACE_GENERATION_FORMAT_REVISION,
             context_id=context_id,
-            run_id=run_id,
+            run_id=None if isinstance(owner, NamespaceCodeRunOwner) else owner,
+            code_run_claim_id=(
+                owner.claim_id if isinstance(owner, NamespaceCodeRunOwner) else None
+            ),
             step_terminal_message_id=manifest.step_terminal_message_id,
             committed_command_id=manifest.committed_command_id,
             handles_filename=_HANDLES_FILENAME,
@@ -391,10 +425,10 @@ class FilesystemNamespaceGenerationStore:
         self,
         *,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         directory: Path,
         reference: NamespaceGenerationRef,
-    ) -> NamespaceGenerationRead | None:
+    ) -> NamespaceGenerationDiskManifest | None:
         manifest_bytes = self._read_manifest_bytes(directory, reference)
         if manifest_bytes is None:
             return None
@@ -408,25 +442,37 @@ class FilesystemNamespaceGenerationStore:
             disk_manifest.format_id != NAMESPACE_GENERATION_FORMAT_ID
             or disk_manifest.format_revision != NAMESPACE_GENERATION_FORMAT_REVISION
             or disk_manifest.context_id != context_id
-            or disk_manifest.run_id != run_id
+            or disk_manifest.owner != owner
             or disk_manifest.step_terminal_message_id
             != reference.step_terminal_message_id
         ):
             return None
 
-        return self._read_generation_lanes(directory, disk_manifest, reference)
+        return disk_manifest
 
     @staticmethod
     def _read_manifest_bytes(
         directory: Path, reference: NamespaceGenerationRef
     ) -> bytes | None:
-        try:
-            manifest_bytes = (directory / _MANIFEST_FILENAME).read_bytes()
-        except (FileNotFoundError, OSError):
+        manifest_bytes = read_present(directory / _MANIFEST_FILENAME)
+        if manifest_bytes is None:
             return None
         if sha256(manifest_bytes).hexdigest() != reference.manifest_sha256:
             return None
         return manifest_bytes
+
+    def _read_checkpoint(
+        self,
+        directory: Path,
+        disk_manifest: NamespaceGenerationDiskManifest,
+        reference: NamespaceGenerationRef,
+    ) -> NamespaceCheckpoint:
+        observation = self._read_observation(directory, disk_manifest.observation)
+        return NamespaceCheckpoint(
+            reference,
+            observation if observation is not None else self._empty_observation(),
+            disk_manifest.value_graph_unavailable,
+        )
 
     def _read_generation_lanes(
         self,
@@ -435,17 +481,12 @@ class FilesystemNamespaceGenerationStore:
         reference: NamespaceGenerationRef,
     ) -> NamespaceGenerationRead:
         handle_bindings = self._read_handles(directory / disk_manifest.handles_filename)
-        observation = self._read_observation(
-            directory,
-            disk_manifest.observation,
-        )
+        checkpoint = self._read_checkpoint(directory, disk_manifest, reference)
         value_graph = self._read_lane(directory, disk_manifest.value_graph)
         buffers = self._read_buffers(directory, disk_manifest.value_graph_buffers)
-        unavailable = disk_manifest.value_graph_unavailable
+        unavailable = checkpoint.unavailable
         if handle_bindings is None:
             handle_bindings = ()
-        if observation is None:
-            observation = self._empty_observation()
         if disk_manifest.value_graph is not None and (
             value_graph is None or buffers is None
         ):
@@ -459,7 +500,7 @@ class FilesystemNamespaceGenerationStore:
                 value_graph=value_graph,
                 value_graph_buffers=buffers,
                 handle_bindings=handle_bindings,
-                observation=observation,
+                observation=checkpoint.observation,
             )
         else:
             payload = NamespaceGenerationPayload(
@@ -470,7 +511,7 @@ class FilesystemNamespaceGenerationStore:
                     summary="value graph unavailable",
                 ),
                 handle_bindings=handle_bindings,
-                observation=observation,
+                observation=checkpoint.observation,
             )
         return NamespaceGenerationRead(
             reference=reference,
@@ -483,18 +524,19 @@ class FilesystemNamespaceGenerationStore:
         )
 
     def _read_handles(self, path: Path) -> tuple[NamespaceHandleBinding, ...] | None:
-        """Return this generation's Handle bindings, or `None` if unreadable.
+        """Return this generation's Handle bindings, or `None` if lost.
 
         Empty is a real answer: a generation with no Handles writes an empty
-        file, and this method returns `()` for it. Not being able to read the
-        file at all is a different answer, and returning `()` for that too made
-        a damaged generation look like a Handle-free one. The lane reads beside
-        this one already distinguish the two by returning `None`.
+        file, and this method returns `()` for it. An absent or damaged file is
+        a different answer, as in the lane reads beside this one.
         """
 
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except (FileNotFoundError, OSError, UnicodeError) as error:
+            payload = read_present(path)
+            if payload is None:
+                raise FileNotFoundError("the Handle lane is absent")
+            lines = payload.decode("utf-8").splitlines()
+        except (FileNotFoundError, UnicodeError) as error:
             logger.warning(
                 "namespace generation Handle lane unreadable | path={} reason={}",
                 str(path),
@@ -549,9 +591,8 @@ class FilesystemNamespaceGenerationStore:
         path = directory / descriptor.filename
         if path.parent != directory:
             return None
-        try:
-            payload = path.read_bytes()
-        except (FileNotFoundError, OSError):
+        payload = read_present(path)
+        if payload is None:
             return None
         if (
             len(payload) != descriptor.payload_size
@@ -640,7 +681,13 @@ class FilesystemNamespaceGenerationStore:
                 self._instance_root, context_id, base.step_terminal_message_id
             ),
         ):
-            manifest_bytes = self._read_manifest_bytes(directory, base)
+            try:
+                manifest_bytes = self._read_manifest_bytes(directory, base)
+            except OSError as error:
+                raise NamespaceGenerationBaseUnavailable(
+                    "FilesystemNamespaceGenerationStore._held_buffer_files: the "
+                    f"generation this one continues could not be read; {error}"
+                ) from error
             if manifest_bytes is None:
                 continue
             try:
@@ -667,9 +714,8 @@ class FilesystemNamespaceGenerationStore:
         buffers: list[bytes] = []
         for descriptor in descriptors:
             path = directory / _BUFFERS_DIRNAME / _buffer_filename(descriptor.ordinal)
-            try:
-                payload = path.read_bytes()
-            except OSError:
+            payload = read_present(path)
+            if payload is None:
                 return None
             if (
                 len(payload) != descriptor.payload_size
@@ -716,5 +762,4 @@ __all__ = [
     "context_namespace_generations_root",
     "demoted_namespace_generation_dir",
     "namespace_generation_dir",
-    "namespace_generation_path",
 ]

@@ -5,8 +5,6 @@ from __future__ import annotations
 from perdura.abi.execution.run_idle_reason import RunIdleReason
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.kernel.context.change import ContextChanged
-from perdura.kernel.context.work.models import WorkWaitResolved
 from perdura.kernel.execution.captured_file_operations import CapturedFileOperations
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
@@ -18,7 +16,7 @@ from perdura.kernel.execution.step_write_receipt import StepWriteReceiptBody
 from perdura.kernel.run.commands import RunTransition
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import ContextId, MessageId, RunId, StepId
+from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel, ConfigDict, Field
 
 RUN_FAILED = parse_message_name("run.failed")
@@ -39,19 +37,9 @@ class RunChanged(BaseModel):
     run: RunRecord
 
 
-class WaitResolutionAtAdmission(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    caused_by: MessageId | None
-    data: WorkWaitResolved
-    context_change: ContextChanged | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-
-
 class StepStarted(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     step: StepProjection
-    wait_resolutions: tuple[WaitResolutionAtAdmission, ...] = ()
 
 
 class StepExitFacts(BaseModel):

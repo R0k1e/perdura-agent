@@ -162,38 +162,27 @@ export function pluginConfigWithField(
 }
 
 /**
- * How the entries of one declared inheritance unit read at this scope: the ones
- * it set, the ones reaching it from an ancestor, and the ones it stated do not
- * apply. A removed entry leaves the inherited group, because the statement is
- * what the scope holds about it.
+ * The entries of one declared inheritance unit that this scope does not set:
+ * the ones reaching it from an ancestor, and the ones it stated do not apply.
+ * A removed entry leaves the inherited group, because the statement is what the
+ * scope holds about it.
  */
-export type PluginConfigEntryGroups = Readonly<{
-  local: readonly PluginConfigEntry[];
-  inherited: readonly Readonly<{ entry: PluginConfigEntry; scope: OwnerScopeKind; contextOrigin: ContextRevisionOutput | null }>[];
-  removed: readonly string[];
-}>;
-
-export function pluginConfigEntryGroups(
+export function pluginConfigEntryGroups<Entry extends { name: string }>(
   view: PluginConfigOriginView,
-  effectiveEntries: readonly PluginConfigEntry[],
+  effectiveEntries: readonly Entry[],
   fieldName: string,
-): PluginConfigEntryGroups {
-  const identityKey = pluginConfigIdentityKey(view, fieldName);
-  if (identityKey === null) {
-    throw new Error(
-      `pluginConfigEntryGroups: field_name="${fieldName}" is not a declared `
-      + "inheritance unit, so it has no addressable entries",
-    );
-  }
+): Readonly<{
+  inherited: readonly Readonly<{ entry: Entry; scope: OwnerScopeKind; contextOrigin: ContextRevisionOutput | null }>[];
+  removed: readonly string[];
+}> {
   const removed = pluginConfigRemovedEntryKeys(view, fieldName);
-  const local = pluginConfigEntries(view.local_values, fieldName, identityKey);
   const inherited = effectiveEntries.flatMap((entry) => {
-    const entryKey = String(entry[identityKey]);
+    const entryKey = entry.name;
     if (removed.includes(entryKey)) {
       return [];
     }
     const origin = pluginConfigValueOrigin(view, fieldName, entryKey);
     return origin.kind === "inherited" ? [{ entry, scope: origin.scope, contextOrigin: origin.contextOrigin }] : [];
   });
-  return { inherited, local, removed };
+  return { inherited, removed };
 }

@@ -5,7 +5,7 @@ import { TracesPanel, buildWaterfall, formatDuration } from "./TracesPanel";
 import type { SpanRecordOutput } from "@/generated/ui/schemas";
 
 const observations = vi.hoisted(() => [{
-  trace_id: "host-trace", root_name: "host.start", context_id: null, run_id: null,
+  trace_id: "host-trace", root_name: "host.start", context_id: null, inference_id: null,
   start_ns: 0, duration_ns: 1_000_000, span_count: 1, status: "UNSET",
 }]);
 vi.mock("./observabilityQueries", () => ({
@@ -15,7 +15,7 @@ vi.mock("./observabilityQueries", () => ({
 
 it("renders a retained Host trace without inventing execution identity", () => {
   const markup = renderToStaticMarkup(createElement(TracesPanel, {
-    scope: { contextId: null, runId: null },
+    scope: { contextId: null, inferenceId: null },
   }));
   expect(markup).toContain(observations[0].root_name);
 });
@@ -34,7 +34,7 @@ function span(
     start_ns: 0,
     status_code: "UNSET",
     status_message: "",
-    run_id: "run-1",
+    inference_id: "run-1",
     trace_id: "trace-1",
     ...overrides,
   };
@@ -47,7 +47,7 @@ describe("buildWaterfall", () => {
 
   it("nests spans by their parent chain", () => {
     const rows = buildWaterfall([
-      span({ span_id: "root", name: "step", start_ns: 0, end_ns: 4_000_000 }),
+      span({ span_id: "root", name: "code_run", start_ns: 0, end_ns: 4_000_000 }),
       span({
         span_id: "child",
         name: "llm.complete",
@@ -65,7 +65,7 @@ describe("buildWaterfall", () => {
     ]);
 
     expect(rows.map((row) => [row.span.name, row.depth])).toEqual([
-      ["step", 0],
+      ["code_run", 0],
       ["llm.complete", 1],
       ["sandbox.syscall", 2],
     ]);

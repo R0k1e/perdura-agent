@@ -11,9 +11,12 @@ capability and resolves nothing itself.
 from collections.abc import Awaitable, Callable
 from typing import NoReturn, Protocol
 
-from perdura.abi.execution.effect_deadline import pause_effect_deadline
+import anyio
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.syscall import OperationAuthorizationState
+from perdura.abi.execution.syscall_budget import (
+    outside_the_syscall_ceiling_for_a_person,
+)
 from perdura.abi.execution.verified_route import (
     AdmissionLease,
     GrantedObject,
@@ -31,12 +34,13 @@ from perdura.abi.plugin.permission import (
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.execution.approval_wait import finish_posted_approvals
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, MessageId
 from returns.result import Failure, Result, Success
 
 
-class ApprovalSubscriber(Protocol):
+class ApprovalSubscriber(ContextReads, Protocol):
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
 
 
@@ -86,10 +90,9 @@ async def grant_with_approval[Granted](
     coordinator: ContextAdmissionCoordinator,
     contexts: ApprovalSubscriber,
     context_id: ContextId,
-    snapshot: Callable[[], Awaitable[ContextState]],
-    validate_source: Callable[[ContextState], None],
-    remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
-    | None,
+    validate_source: Callable[[RowReader], None],
+    standing: Callable[[], tuple[AlwaysAllowEntry, ...]],
+    code_end: anyio.Event | None,
     note: Callable[
         [tuple[MessageId, ...], OperationAuthorizationState], Awaitable[None]
     ],
@@ -112,16 +115,18 @@ async def grant_with_approval[Granted](
                     pending_requirements = pending.requirements
                     pending_disclosure = pending.disclosure
                     await note(message_ids, OperationAuthorizationState.AWAITING)
-            with pause_effect_deadline():
+            with outside_the_syscall_ceiling_for_a_person():
                 await finish_posted_approvals(
                     coordinator=coordinator,
-                    snapshot=snapshot,
+                    contexts=contexts,
+                    context_id=context_id,
                     validate_source=validate_source,
                     subscription=subscription,
                     message_ids=message_ids,
                     requirements=pending_requirements,
                     disclosure=pending_disclosure,
-                    remember_always=remember_always,
+                    standing=standing,
+                    code_end=code_end,
                 )
             async with coordinator.hold():
                 await note(message_ids, OperationAuthorizationState.GRANTED)

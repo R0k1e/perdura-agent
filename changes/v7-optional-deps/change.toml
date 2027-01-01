@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-optional-deps"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member covers the on-demand installation of heavy Plugin dependencies from phase P5."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "6b7f580716dbbc120d75f3a753ed07a7f9812b78" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Playwright and the Feishu SDK are installed on demand by the Plugins that need them instead of with Perdura, so the installed environment shrinks markedly, and a missing dependency guides its installation."
+acceptance = ["The installed venv size is measured before and after.", "Using the browser or Feishu Plugin without its dependency reports how to install it, and works after installation."]
+
+[change.contract.autonomy]
+allowed = ["Change packaging, Plugin dependency declarations and installation flows within this measure"]
+requires_confirmation = ["Publishing packages or changing release channels"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

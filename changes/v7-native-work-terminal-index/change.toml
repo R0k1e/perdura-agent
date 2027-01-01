@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-work-terminal-index"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 runtime convergence and legacy execution retirement plan. Native WorkItem waiting and delegation settlement require the owning Context's exact committed terminal projection, including previous completions observed after reopen."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 runtime refactor through coordinated parallel members, including replacing native WorkItem terminal history reads with indexed current ownership evidence."
+
+[change.contract]
+version = 1
+approved_base = "caa1148cc29208fb8fa00d212ddffd119684e620" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Native WorkItem waits and delegation settlement select exact committed owner terminal facts without reading raw execution history or assembling all past completions into live current Context state."
+acceptance = ["A same-owner wait receives the first terminal after its actual recorded operation request position, even when the item completes, reopens and completes again before observation. A cross-owner observation uses the target Context's position, never the caller's position.", "Delegated result receipts and live waits use the exact owner terminal identity and immutable result publication references, including when the receiver reopens before the source observes completion. Preserve cancellation reason, returned value and exact attachment receipt semantics.", "A checked typed indexed projection is committed atomically with the terminal fact; a bounded read selects at most the required terminal through the caller's observed high-water without scanning the raw log or loading all terminal rows. A missing or incompatible projection refuses storage admission instead of fabricating evidence.", "Adjacent revision 6 to 7 materialization derives terminal records and native wait request positions solely from actual retained facts, without modifying the source log; upgraded and restarted stores preserve exact historical results and legacy decoding."]
+
+[change.contract.autonomy]
+allowed = ["Add a Context-owned typed derived Work terminal table and its bounded first-after and exact-id reads", "Materialize recorded native wait positions and the adjacent generation upgrade, route native waits and delegation receipts through the existing owner authority, and exercise race, restart, migration and attachment evidence", "Reconcile the corresponding current architecture and persistence format declaration"]
+requires_confirmation = ["Changing WorkItem phase or result authority, cancellation/reopen policy, or external admission and authorization", "Reopening a decision declared in the approved v7 plan"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Derive typed compact terminal records at owner commit, register exact storage and index admission with a finite migration, retain the actual wait position, replace native wait and delegation terminal reads, and verify ordered reopen/restart and attachment receipt behavior."

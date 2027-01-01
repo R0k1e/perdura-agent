@@ -34,7 +34,7 @@ from perdura.kernel.context.metadata_commands import (
     ChangeContextMetadata,
     ContextMetadataChanged,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -59,27 +59,15 @@ _OPERATOR_SOURCE = RuntimeMessageSource(
 class RenameRuntime(Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     def command_time(self) -> OccurredAt: ...
-    async def snapshot(
+    async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
+    ) -> ContextNow: ...
     async def submit(
         self, call_context: MutationCallContext, context_id: ContextId, command: Command
     ) -> AppendReceipt: ...
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
-
-
-class RenameApplicationService(Protocol):
-    async def retitle_context(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        *,
-        expected_revision: int,
-        title: str | None = None,
-        goal: str | None = None,
-    ) -> Result[ContextMetadataResult, BoundaryError]: ...
 
 
 def _unauthenticated() -> Failure[BoundaryError]:
@@ -107,7 +95,7 @@ class RenameUseCases:
         *,
         expected_revision: int,
         title: str | None = None,
-        goal: str | None = None,
+        instructions: str | None = None,
     ) -> Result[ContextMetadataResult, BoundaryError]:
         if call.call.principal_id is None:
             return _unauthenticated()
@@ -119,7 +107,7 @@ class RenameUseCases:
             message_id = derive_message_id(command_id, 0)
 
             async def change(
-                restored: ContextState | None,
+                restored: ContextNow | None,
             ) -> tuple[PositionedMessage | None, AgentRole]:
                 # A person who renames or revises a workspace Perdura reclaimed
                 # reopens it, as a message does. A revision they read just before
@@ -131,7 +119,7 @@ class RenameUseCases:
                     if closed - 2 <= expected_revision <= closed:
                         revision = restored.record.revision
                 state = (
-                    await self._runtime.snapshot(call.call, context_id)
+                    await self._runtime.now(call.call, context_id)
                     if restored is None
                     else restored
                 )
@@ -146,7 +134,7 @@ class RenameUseCases:
                             expected_revision=revision,
                             title=title,
                             title_source=ContextTitleSource.MANUAL,
-                            goal=goal,
+                            instructions=instructions,
                             message_id=message_id,
                             occurred_at=self._runtime.command_time(),
                             source=_OPERATOR_SOURCE,
@@ -174,15 +162,15 @@ class RenameUseCases:
                 message.meta.name != CONTEXT_METADATA_CHANGED
                 or not isinstance(fact, ContextMetadataChanged)
                 or fact.context_id != context_id
-                or fact.goal is None
+                or fact.instructions is None
             ):
                 raise ValueError("Rename receipt does not identify this mutation")
             return ContextMetadataResult(
                 context_id=context_id,
                 title=project_context_title(
-                    context_id, layer, fact.title, fact.title_source, fact.goal
+                    context_id, layer, fact.title, fact.title_source, fact.instructions
                 ),
-                goal=fact.goal,
+                instructions=fact.instructions,
                 revision=fact.expected_revision + 1,
                 title_source=fact.title_source,
             )
@@ -190,4 +178,4 @@ class RenameUseCases:
         return await boundary_result(write)
 
 
-__all__ = ["RenameApplicationService", "RenameRuntime", "RenameUseCases"]
+__all__ = ["RenameRuntime", "RenameUseCases"]

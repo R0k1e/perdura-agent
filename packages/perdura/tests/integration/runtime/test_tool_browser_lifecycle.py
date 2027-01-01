@@ -15,10 +15,12 @@ Playwright's default timeout).
 
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 import threading
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -27,20 +29,26 @@ import anyio
 import httpx
 import pytest
 import yaml
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
+from helpers.context_view import ContextView, view_context
 from helpers.grounded_work_prelude import (
     GROUNDED_WORK_PRELUDE_STEPS,
     grounded_programs,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
     open_test_http_client,
     read_test_context_state,
+    read_test_context_step_context,
     read_test_context_steps,
-    read_test_run_step_context,
     test_operator_http,
 )
 from helpers.queued_inference import (
@@ -50,6 +58,7 @@ from helpers.queued_inference import (
     written_report_return,
     written_report_turn,
 )
+from helpers.recorded_step import RecordedStep
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
@@ -65,26 +74,27 @@ from perdura.abi.execution.network import (
     NetworkEgressPort,
     NetworkHttpRequestHead,
 )
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+)
+from perdura.abi.execution.syscall_budget import MIN_SECONDS
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.plugin.channel import OperationCommunicationOrigin
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
-from perdura.abi.plugin.permission import (
-    NetworkEndpointPermissionObject,
-    PermissionRequirement,
-)
 from perdura.abi.plugin.permission_refusal import DeniedPermissionRefusal
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.api.http.deps import HostServerState
+from perdura.contracts.dashboard.code_runs import DashboardOperationRecordView
 from perdura.infra.config.paths import instance_config_path
-from perdura.infra.runtime.execution.run_network_admission import RunNetworkAdmission
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.syscall.messages import SYSCALL_EXECUTION_STARTED
 from perdura.plugins.builtin.browser.browser_results import BROWSER_READ_CHAR_BUDGET
-from perdura.plugins.builtin.browser.locator_surface_generated import (
-    PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
-)
 from perdura.plugins.builtin.browser.operation_budget import IN_STEP_BOUND_MS
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.primitive.text import (
@@ -94,7 +104,6 @@ from perdura.primitive.text import (
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
     ContextLifecycle,
@@ -111,21 +120,63 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.browser")
+
+async def _wait_for_stored_state(
+    store_root: Path,
+    context_id: ContextId,
+    predicate: Callable[[ContextView], bool],
+    *,
+    what: str,
+) -> ContextView:
+    """Poll the stored Context state, history included, until it holds."""
+
+    with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while True:
+            state = await read_test_context_state(store_root, context_id)
+            if predicate(state):
+                return state
+            # product-budget: polling interval inside the shared observation budget
+            await anyio.sleep(0.2)
+    raise AssertionError(
+        f"stored state never reached {what} within "
+        f"{RUNTIME_OBSERVATION_BUDGET_SECONDS}s"
+    )
 
 
-async def _run_steps(store_root: Path, run: ContextCompletionReport):
+def _settled_count(state: ContextView) -> int:
+    return len(state.code_run_ends)
+
+
+def _settlement(state: ContextView, index: int) -> CodeRunSettlement:
+    """The settlement of the Context's `index`th CodeRun, in submission order."""
+
+    settled = state.code_run_end(state.code_runs[index].code_run_id)
+    assert settled is not None, index
+    return settled
+
+
+def _idle(state: ContextView) -> bool:
+    """No inference is active and none waits to start."""
+
+    return state.active_inference is None and not state.open_code_runs
+
+
+async def _run_steps(store_root: Path, run: RunOutcome):
     return await read_test_context_steps(store_root, ContextId(run.context_id))
 
 
-async def _step_context_at_index(
-    store_root: Path, run: ContextCompletionReport, step_index: int
-):
-    steps = await _run_steps(store_root, run)
-    step = steps[step_index]
-    return await read_test_run_step_context(
-        store_root, ContextId(run.context_id), step.run_id, step.step_id
-    )
+def _recorded_calls(steps: list[RecordedStep]) -> list[DashboardOperationRecordView]:
+    """Check the operation links and return the calls in their own order."""
+
+    records = [item for step in steps for item in step.tool_calls]
+    calls = [item for item in records if item.tool_call]
+    parents = {call.operation_id: call for call in calls}
+    for operation in records:
+        if not operation.tool_call and operation.name.startswith("browser."):
+            assert operation.parent_operation_id is not None
+            parent = parents[operation.parent_operation_id]
+            assert parent.name == operation.name
+    return calls
 
 
 _PAGE_BODY = (
@@ -167,7 +218,6 @@ _WAIT_PAGE_BODY = (
     b"setTimeout(function(){ location.reload(); }, 750);</script>"
     b"</main></body></html>"
 )
-
 
 # The snapshot fixture: a heading, a semantic button, a role-less `div` that is
 # clickable only by its `cursor: pointer` and `onclick`, and an iframe holding a
@@ -246,7 +296,6 @@ _HELD_PAGE_BODY = (
     b"};</script></main></body></html>"
 )
 _SLOW_PAGE_BODY = b"<html><body><img src='/slow-image'></body></html>"
-
 
 _FIXTURE_PAGES = {
     "/budget.html": _BUDGET_PAGE_BODY,
@@ -393,7 +442,6 @@ forward_result = await page2.go_forward()
 import os
 from pathlib import Path
 
-
 def saved(path):
     with open(path, "rb") as image:
         head = image.read(4).hex()
@@ -478,9 +526,17 @@ report = {
 # KEEP: next-Step mailbox or next Provider prompt is the unique assertion
 # (snapshot fold, pinned screenshot).
 _RETURN_REPORT_PROGRAM = execute_python_turn(
-    "Returning the report the previous Step observed.",
-    """return report""",
+    "Returning the report the previous CodeRun observed.",
+    written_report_return("report"),
 )
+
+_MET_WAIT_LIMIT_MS = int(RUNTIME_OBSERVATION_BUDGET_SECONDS * 1000)
+"""The limit of a wait whose condition the program itself makes true later.
+
+Without one the wait ends at the native default of a few seconds, which the calls
+between its start and that later moment can take on a busy machine. The default
+and the floor are judged on waits of their own.
+"""
 
 
 # KEEP: named_wake — wait then suspend(); the next Provider turn is a new Step.
@@ -491,18 +547,19 @@ def _browser_wait_program(port: int) -> ExecutePythonTurn:
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-page_event = await page.wait_for_event("load")
-dom_change = await page.locator("#late").wait_for(state="visible")
+page_event = await page.wait_for_event("load", timeout={_MET_WAIT_LIMIT_MS}).handle()
+dom_change = await page.locator("#late").wait_for(
+    state="visible", timeout={_MET_WAIT_LIMIT_MS}
+).handle()
 wait_handle_types = [type(item).__name__ for item in [page_event, dom_change]]
-await scenario_work.wait([page_event, dom_change])
-await suspend()""",
+None""",
     )
 
 
 _BROWSER_WAIT_COLLECT_PROGRAM = execute_python_turn(
     "Collecting durable browser wait results.",
-    """event_result = await page_event.get()
-dom_result = await dom_change.get()
+    """event_result = await page_event
+dom_result = await dom_change
 try:
     await page.wait_for_event("load", predicate=lambda value: True)
     callback_refusal = {"rejected": False}
@@ -563,8 +620,7 @@ async def test_public_browser_event_and_dom_waits_use_handle_ready_and_work_wait
 
 # PAGE- and LOCATOR-CONDITION-WAIT-IS-A-HANDLE, CONDITION-WAIT-RETURNS-NO-LIVE-
 # OBJECT, CONDITION-WAIT-POLLING and CONDITION-WAIT-SURVIVES-NAVIGATION: both
-# condition waits started from Agent code, parked on with work.wait, and read
-# with get() in the next Step. The through-case clicks `Add` on the page its
+# condition waits started from Agent code and awaited in the next Step. The through-case clicks `Add` on the page its
 # wait is pending on, so the third item exists only if that click ran while
 # the wait was pending.
 # KEEP: named_wake — wait then suspend(); the next Provider turn is a new Step.
@@ -580,15 +636,17 @@ items_wait = await page.wait_for_function(
     '(n) => document.querySelectorAll("li").length > n'
     ' && [...document.querySelectorAll("li")].map(e => e.textContent)',
     arg=2,
-)
+    timeout={_MET_WAIT_LIMIT_MS},
+).handle()
 await page.get_by_role("button", name="Add").click()
 status_wait = await page.locator("#status").wait_for_function(
-    "(el, want) => el.textContent === want", arg="done"
-)
+    "(el, want) => el.textContent === want",
+    arg="done",
+    timeout={_MET_WAIT_LIMIT_MS},
+).handle()
 await page.evaluate("window.rerender(300)")
 condition_handle_types = [type(item).__name__ for item in [items_wait, status_wait]]
-await scenario_work.wait([items_wait, status_wait])
-await suspend()""",
+None""",
     )
 
 
@@ -598,23 +656,24 @@ _CONDITION_FAILURES_PROGRAM = execute_python_turn(
     f"""def failure(exc):
     return {{"rejected": True, "type": type(exc).__name__, "message": str(exc)[:400]}}
 
-items_result = await items_wait.get()
-status_result = await status_wait.get()
+items_result = await items_wait
+status_result = await status_wait
 watch = await session.new_page()
 await watch.goto(page_url)
 reload_wait = await watch.wait_for_function(
     '() => {{ const after = document.querySelector("#after");'
     ' return after && after.textContent; }}',
     polling=100,
-)
+    timeout={_MET_WAIT_LIMIT_MS},
+).handle()
 await watch.evaluate("sessionStorage.setItem('reloaded', '1')")
 await watch.reload()
-node_wait = await page.wait_for_function("() => document.body")
-oversized_wait = await page.wait_for_function(
+node_wait = page.wait_for_function("() => document.body")
+oversized_wait = page.wait_for_function(
     "(n) => Array.from({{length: n}}, (_, i) => i)", arg={BROWSER_READ_CHAR_BUDGET}
 )
-throwing_wait = await page.wait_for_function("() => null.missing")
-raf_wait = await page.wait_for_function("() => 'painted'", polling="raf")
+throwing_wait = page.wait_for_function("() => null.missing")
+raf_wait = page.wait_for_function("() => 'painted'", polling="raf")
 refusals = {{}}
 for name, options in [
     ("polling_below_100", {{"polling": 50}}),
@@ -625,12 +684,8 @@ for name, options in [
         refusals[name] = {{"rejected": False}}
     except BaseException as exc:
         refusals[name] = failure(exc)
-await scenario_work.wait(
-    [reload_wait, node_wait, oversized_wait, throwing_wait, raf_wait]
+None""",
 )
-await suspend()""",
-)
-
 
 _CONDITION_REPORT_PROGRAM = execute_python_turn(
     "Reading how each condition wait ended.",
@@ -639,7 +694,7 @@ _CONDITION_REPORT_PROGRAM = execute_python_turn(
 
 async def outcome(handle):
     try:
-        return {"rejected": False, "value": await handle.get()}
+        return {"rejected": False, "value": await handle}
     except BaseException as exc:
         return failure(exc)
 
@@ -647,8 +702,8 @@ report = {
     "condition_handle_types": condition_handle_types,
     "items_result": items_result,
     "status_result": status_result,
-    "reload_result": await reload_wait.get(),
-    "raf_result": await raf_wait.get(),
+    "reload_result": await reload_wait,
+    "raf_result": await raf_wait,
     "node_outcome": await outcome(node_wait),
     "oversized_outcome": await outcome(oversized_wait),
     "throwing_outcome": await outcome(throwing_wait),
@@ -762,12 +817,7 @@ async def test_page_condition_polling_is_raf_or_at_least_100_ms(
         assert refusal["rejected"] is True, (name, refusal)
 
 
-# A readiness states this key only when it delivers its Handle's value, so its
-# absence is how a readiness says no value is left to read.
-_DELIVERED_VALUE_KEY = "result"
-
-
-# KEEP: named_wake — the started waits park; later Steps read delivered readiness.
+# The started waits settle on their own; a later CodeRun reads each of them.
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="Builds fixed prepared-browser wait, settlement-barrier and session-close calls. The sole interpolation is the local integer port inside quoted HTTP URLs; no caller code, dependency installation or launch environment is supplied.",
@@ -775,24 +825,31 @@ _DELIVERED_VALUE_KEY = "result"
 def _delivered_waits_program(port: int):
     return execute_python_turn(
         "Starting every durable wait kind and reading none of them.",
-        f"""page_url = "http://0.0.0.0:{port}/held.html"
+        f"""import asyncio
+
+# A later program can start while this one still runs: it waits on these.
+waits_started = asyncio.Event()
+waits_read = asyncio.Event()
+page_url = "http://0.0.0.0:{port}/held.html"
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-load_wait = await page.wait_for_load_state()
-await page.locator("#never").wait_for(timeout=300)
-await page.wait_for_function("() => document.querySelector('#ready') !== null")
-await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'")
-await page.locator("#ready").wait_for(state="visible")
-await page.wait_for_url(page_url)
-await page.wait_for_function("() => window.late", polling=100)
-await page.locator("#late").wait_for_function("(el) => el.textContent === 'late'")
-await page.locator("#late").wait_for(state="visible")
-await page.wait_for_url("**/held.html#later")
+waits = {{}}
+met_within = {_MET_WAIT_LIMIT_MS}
+waits["load"] = await page.wait_for_load_state(timeout=met_within).handle()
+waits["short_timeout"] = await page.locator("#never").wait_for(timeout=300).handle()
+waits["ready_function"] = await page.wait_for_function("() => document.querySelector('#ready') !== null", timeout=met_within).handle()
+waits["ready_locator_function"] = await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'", timeout=met_within).handle()
+waits["ready_visible"] = await page.locator("#ready").wait_for(state="visible", timeout=met_within).handle()
+waits["url"] = await page.wait_for_url(page_url, timeout=met_within).handle()
+waits["late_function"] = await page.wait_for_function("() => window.late", polling=100, timeout=met_within).handle()
+waits["late_locator_function"] = await page.locator("#late").wait_for_function("(el) => el.textContent === 'late'", timeout=met_within).handle()
+waits["late_visible"] = await page.locator("#late").wait_for(state="visible", timeout=met_within).handle()
+waits["later_url"] = await page.wait_for_url("**/held.html#later", timeout=met_within).handle()
 slow = await session.new_page()
 await slow.goto("http://0.0.0.0:{port}/slow.html", wait_until="commit")
-await slow.wait_for_load_state("load")
-await slow.wait_for_event("load")
+waits["slow_load"] = await slow.wait_for_load_state("load", timeout=met_within).handle()
+waits["slow_event"] = await slow.wait_for_event("load", timeout=met_within).handle()
 await slow.evaluate("fetch('/release-slow-image').then(response => response.text())")
 await page.evaluate("window.makeLate()")
 await slow.evaluate(
@@ -800,81 +857,80 @@ await slow.evaluate(
     " document.readyState === 'complete' ? done() : addEventListener('load', done); }})"
 )
 await page.evaluate("new Promise(r => setTimeout(r, 400))")
-await page.evaluate("fetch('/waits-settled').then(response => response.text())")
-# Observe default and unlimited deadlines without leaving their intentionally
-# unsatisfied waits alive to wake a new Run after the final report.
-default_wait = await page.locator("#never").wait_for()
-zero_wait = await page.locator("#never").wait_for(timeout=0)
+# One evaluate runs under the browser's own short limit, and the waits settle
+# when they settle: the page holds the answer and each look at it is short.
+await page.evaluate("void fetch('/waits-settled').then(() => {{ window.waitsSettled = true }})")
+while not await page.evaluate("window.waitsSettled === true"):
+    await asyncio.sleep(0.1)
+# Both waits remain pending until their session closes.
+waits["zero"] = await page.locator("#never").wait_for(timeout=0).handle()
+# Observe the default deadline without leaving its intentionally unsatisfied
+# wait alive to wake a new Run after the final report.
+waits["default"] = await page.locator("#never").wait_for().handle()
 await session.close()
 observation_report = {{
-    "default_wait": str(default_wait.operation_id),
-    "zero_wait": str(zero_wait.operation_id),
+    "operations": {{name: str(wait.operation_id) for name, wait in waits.items()}},
 }}
-await suspend()""",
+waits_started.set()
+None""",
     )
 
 
-# KEEP: unique assertion is the next Step's mailbox after this get().
-_READ_A_DELIVERED_WAIT_PROGRAM = execute_python_turn(
-    "Reading one wait whose readiness this Step was given.",
-    """observation_report["load_value"] = await load_wait.get()""",
+_READ_DELIVERED_WAITS_PROGRAM = execute_python_turn(
+    "Reading every wait the previous CodeRun started.",
+    """await waits_started.wait()
+read = {}
+for name, wait in waits.items():
+    try:
+        read[name] = {"value": await wait}
+    except BaseException as exc:
+        read[name] = {"raised": type(exc).__name__, "message": str(exc)}
+observation_report["read"] = read
+waits_read.set()""",
 )
 
-# KEEP: next-Step mailbox after the get; prefix cancel then return True is taken.
 _CLOSE_AND_RETURN_OBSERVATION_PROGRAM = execute_python_turn(
     "Closing the commitment this scenario opened.",
-    """await scenario_work.cancel()
+    """await waits_read.wait()
+await scenario_work.cancel()
 """
     + written_report_return("observation_report"),
 )
 
-
 _DELIVERED_WAIT_CALLS = {
-    "wait_for_load_state()": "PageHandle.wait_for_load_state",
-    "wait_for(timeout=300)": "LocatorHandle.wait_for",
-    "default_wait =": "LocatorHandle.wait_for",
-    "zero_wait =": "LocatorHandle.wait_for",
-    "document.querySelector('#ready') !== null": "PageHandle.wait_for_function",
-    "el.textContent === 'ready'": "LocatorHandle.wait_for_function",
-    '"#ready").wait_for(state': "LocatorHandle.wait_for",
-    "wait_for_url(page_url)": "PageHandle.wait_for_url",
-    "window.late": "PageHandle.wait_for_function",
-    "el.textContent === 'late'": "LocatorHandle.wait_for_function",
-    '"#late").wait_for(state': "LocatorHandle.wait_for",
-    "held.html#later": "PageHandle.wait_for_url",
-    'wait_for_load_state("load")': "PageHandle.wait_for_load_state",
-    "wait_for_event": "PageHandle.wait_for_event",
+    "load": "browser.page.wait_for_load_state",
+    "short_timeout": "browser.locator.wait_for",
+    "default": "browser.locator.wait_for",
+    "zero": "browser.locator.wait_for",
+    "ready_function": "browser.page.wait_for_function",
+    "ready_locator_function": "browser.locator.wait_for_function",
+    "ready_visible": "browser.locator.wait_for",
+    "url": "browser.page.wait_for_url",
+    "late_function": "browser.page.wait_for_function",
+    "late_locator_function": "browser.locator.wait_for_function",
+    "late_visible": "browser.locator.wait_for",
+    "later_url": "browser.page.wait_for_url",
+    "slow_load": "browser.page.wait_for_load_state",
+    "slow_event": "browser.page.wait_for_event",
 }
-"""Each started wait whose readiness is read, by a fragment of its own line."""
+"""Each started wait, by the name the program binds it to, and its call."""
 
 _HELD_AT_START = {
-    "wait_for_load_state()": True,
-    "document.querySelector('#ready') !== null": True,
-    "el.textContent === 'ready'": True,
-    '"#ready").wait_for(state': True,
-    "wait_for_url(page_url)": True,
-    "window.late": False,
-    "el.textContent === 'late'": False,
-    '"#late").wait_for(state': False,
-    "held.html#later": False,
-    'wait_for_load_state("load")': False,
-    "wait_for_event": None,
+    "load": True,
+    "ready_function": True,
+    "ready_locator_function": True,
+    "ready_visible": True,
+    "url": True,
+    "late_function": False,
+    "late_locator_function": False,
+    "late_visible": False,
+    "later_url": False,
+    "slow_load": False,
+    "slow_event": None,
 }
 """What each succeeded wait's result says about its condition at start."""
 
 _DELIVERED_WAIT_PROGRAM_COUNT = GROUNDED_WORK_PRELUDE_STEPS + 3
-
-
-def _program_line(code: JsonValue, fragment: str) -> int:
-    """The 1-based line of the Agent's block that holds ``fragment``, once."""
-
-    assert isinstance(code, str), code
-    (line,) = [
-        index
-        for index, text in enumerate(code.splitlines(), start=1)
-        if fragment in text
-    ]
-    return line
 
 
 async def _delivered_waits_facet(
@@ -885,7 +941,6 @@ async def _delivered_waits_facet(
     host: HostServerState,
     waits_settled: threading.Event,
 ) -> JsonObject:
-    program = _delivered_waits_program(port)
     created = await create_agent_context(
         client,
         "start every durable browser wait and read none",
@@ -893,29 +948,22 @@ async def _delivered_waits_facet(
 
     async def release_after_settlement() -> None:
         def expected_waits_settled(current):
-            children = tuple(
+            waits = tuple(
                 item
-                for item in current.operations.operations
-                if item.host_handle_source_operation_id is not None
-                and str(item.request.name).startswith("browser.")
+                for item in current.operations
+                if item.returned_handle
+                and str(item.request.name) in _DELIVERED_WAIT_CALLS.values()
             )
-            return (
-                len(children) == len(_DELIVERED_WAIT_CALLS) - 2
-                and all(item.phase is OperationPhase.SETTLED for item in children)
-                and sum(item.outcome is OperationOutcome.TIMED_OUT for item in children)
-                == 1
-                and all(
-                    item.outcome
-                    in {OperationOutcome.SUCCEEDED, OperationOutcome.TIMED_OUT}
-                    for item in children
-                )
+            # However each one ended: the tests judge every outcome by its name.
+            return len(waits) == len(_DELIVERED_WAIT_CALLS) - 2 and all(
+                item.phase is OperationPhase.SETTLED for item in waits
             )
 
         await wait_for_context_state(
             host,
             context_id=created.context_id,
             predicate=expected_waits_settled,
-            what="all successful browser waits and the short timeout to settle before session close",
+            what="every wait started before the page asks for them to settle",
         )
         waits_settled.set()
 
@@ -930,44 +978,36 @@ async def _delivered_waits_facet(
         waits_settled.set()
     assert isinstance(completed, Success), completed
     run = completed.unwrap()
-    assert run.execution_status.value in {"idle", "waiting"}, run
-    assert run.execution_error is None, run
+    assert run.state.status.value in {"idle", "waiting"}, run
+    assert run.error is None, run
 
     report = await read_written_json_object(
         store_root,
         ContextId(run.context_id),
         context="delivered browser waits run output",
     )
-    later_steps = tuple(
-        range(GROUNDED_WORK_PRELUDE_STEPS + 1, GROUNDED_WORK_PRELUDE_STEPS + 3)
-    )
-    inputs: list[JsonValue] = []
-    for step_index in later_steps:
-        context = await _step_context_at_index(store_root, run, step_index)
-        assert context.mailbox_items is not None
-        inputs.append(
-            [
-                {
-                    "name": str(item.message.meta.name),
-                    "data": item.message.data,
-                }
-                for item in context.mailbox_items
-            ]
-        )
     state = await read_test_context_state(store_root, ContextId(run.context_id))
-    deadlines: JsonObject = {}
-    for key in ("default_wait", "zero_wait"):
-        operation = state.operations.require(OperationId(str(report[key])))
-        deadlines[key] = (
-            None
+    operations: JsonObject = {}
+    for key, operation_id in json_object(
+        report["operations"], context="delivered wait operations"
+    ).items():
+        operation = state.operation(OperationId(str(operation_id)))
+        operations[key] = {
+            "call": str(operation.request.name),
+            "outcome": None if operation.outcome is None else operation.outcome.value,
+            "deadline": None
             if operation.deadline_at is None
-            else float(operation.deadline_at) - float(operation.requested_at)
-        )
+            # The limit counts from the start, which may follow the request late.
+            else round(
+                float(operation.deadline_at)
+                - _started_at(
+                    store_root, ContextId(run.context_id), str(operation.operation_id)
+                )
+            ),
+        }
     return {
         "report": report,
-        "inputs": inputs,
-        "deadlines": deadlines,
-        "program": program.code,
+        "operations": operations,
         "step_count": run.step_count,
     }
 
@@ -992,7 +1032,7 @@ _BROWSER_WAIT_SCENARIOS = {
     "delivered": (
         lambda port: grounded_programs(
             _delivered_waits_program(port),
-            _READ_A_DELIVERED_WAIT_PROGRAM,
+            _READ_DELIVERED_WAITS_PROGRAM,
             _CLOSE_AND_RETURN_OBSERVATION_PROGRAM,
         ),
         None,
@@ -1055,6 +1095,24 @@ async def _browser_waits_observation(
                         test_operator_http.reset(marker)
 
 
+def _started_at(store_root: Path, context_id: ContextId, operation_id: str) -> float:
+    """When the Host recorded that this call's work had started."""
+
+    with closing(
+        sqlite3.connect(str(context_store_path(store_root, context_id)))
+    ) as connection:
+        rows = connection.execute(
+            "SELECT occurred_at, data_json FROM message_log WHERE name = ?",
+            (str(SYSCALL_EXECUTION_STARTED),),
+        ).fetchall()
+    (started,) = (
+        float(at)
+        for at, data in rows
+        if json.loads(decode_payload_bytes(data))["operation_id"] == operation_id
+    )
+    return started
+
+
 async def _observed_browser_waits(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1083,39 +1141,13 @@ def _string_list(value: JsonValue) -> list[str]:
     return [item for item in value if isinstance(item, str)]
 
 
-def _step_rows(observed: JsonObject, offset: int) -> list[JsonObject]:
-    inputs = observed["inputs"]
-    assert isinstance(inputs, list)
-    rows = inputs[offset]
-    assert isinstance(rows, list)
-    return [_mapping(row) for row in rows]
+def _wait_operation(observed: JsonObject, name: str) -> JsonObject:
+    return _mapping(_mapping(observed["operations"])[name])
 
 
-def _readinesses(observed: JsonObject) -> dict[int, JsonObject]:
-    """Every delivered readiness, by the line of the call that started it.
-
-    A readiness is in exactly one Step's input, so the union over the Steps
-    after the one that started the waits holds each of them once.
-    """
-
-    by_line: dict[int, JsonObject] = {}
-    inputs = observed["inputs"]
-    assert isinstance(inputs, list)
-    for offset in range(len(inputs)):
-        for row in _step_rows(observed, offset):
-            if row["name"] != "handle.ready":
-                continue
-            data = _mapping(row["data"])
-            line = data["line"]
-            assert isinstance(line, int), data
-            assert line not in by_line, (line, data)
-            by_line[line] = row
-    return by_line
-
-
-def _readiness_for(observed: JsonObject, fragment: str) -> JsonObject:
-    program = observed["program"]
-    return _readinesses(observed)[_program_line(program, fragment)]
+def _wait_read(observed: JsonObject, name: str) -> JsonObject:
+    report = _mapping(observed["report"])
+    return _mapping(_mapping(report["read"])[name])
 
 
 @pytest.mark.xdist_group("browser-waits")
@@ -1128,32 +1160,19 @@ async def test_a_discarded_wait_delivers_its_result_naming_its_call(
 
     observed = await _observed_browser_waits(module_temp_root, monkeypatch, "delivered")
     assert observed["step_count"] == _DELIVERED_WAIT_PROGRAM_COUNT
-    program = observed["program"]
-    readinesses = _readinesses(observed)
-    expected_lines = {
-        _program_line(program, fragment): call
-        for fragment, call in _DELIVERED_WAIT_CALLS.items()
-    }
+    # Every wait the program started is its own Operation of the call it made.
     assert {
-        line: _mapping(row["data"])["call"] for line, row in readinesses.items()
-    } == (expected_lines)
-    for row in readinesses.values():
-        data = _mapping(row["data"])
-        assert data["step"] == GROUNDED_WORK_PRELUDE_STEPS, data
+        name: _wait_operation(observed, name)["call"] for name in _DELIVERED_WAIT_CALLS
+    } == _DELIVERED_WAIT_CALLS
 
-    succeeded = {
-        fragment: _readiness_for(observed, fragment) for fragment in _HELD_AT_START
-    }
-    for fragment, row in succeeded.items():
-        data = _mapping(row["data"])
-        assert data["status"] == "succeeded", (fragment, data)
-        result = _mapping(data["result"])
-        assert result["held_at_start"] is _HELD_AT_START[fragment], (fragment, result)
+    for name, held in _HELD_AT_START.items():
+        assert _wait_operation(observed, name)["outcome"] == "succeeded", name
+        result = _mapping(_wait_read(observed, name)["value"])
+        assert result["held_at_start"] is held, (name, result)
 
     # The page condition's value is the late value, and the slow page's load
     # wait was started, and the next call made, before that page had loaded.
-    late = _mapping(_mapping(succeeded["window.late"]["data"])["result"])
-    assert late == {
+    assert _wait_read(observed, "late_function")["value"] == {
         "wait_kind": "page_function",
         "value": "late value",
         "held_at_start": False,
@@ -1162,54 +1181,30 @@ async def test_a_discarded_wait_delivers_its_result_naming_its_call(
 
 @pytest.mark.xdist_group("browser-waits")
 @pytest.mark.anyio
-async def test_an_omitted_wait_timeout_is_playwrights_and_zero_has_none(
+async def test_an_omitted_wait_timeout_is_the_native_default_and_short_ones_are_raised_to_the_floor(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """WAIT-TIMEOUT-DEFAULTS-TO-PLAYWRIGHTS, through the recorded Operations."""
+    """An omitted wait uses Playwright's default, zero waits until close."""
 
     observed = await _observed_browser_waits(module_temp_root, monkeypatch, "delivered")
-    deadlines = _mapping(observed["deadlines"])
-    assert deadlines == {
-        "default_wait": PLAYWRIGHT_DEFAULT_TIMEOUT_MS / 1000,
-        "zero_wait": None,
-    }
+    assert _wait_operation(observed, "default")["deadline"] == 30
+    assert _wait_operation(observed, "zero")["deadline"] is None
 
-    timed_out = _mapping(_readiness_for(observed, "wait_for(timeout=300)")["data"])
-    assert timed_out["status"] == "timed_out"
-    assert _timeout_named(timed_out["error_sentence"]) == 0.3
-    assert _DELIVERED_VALUE_KEY not in timed_out
+    assert _wait_operation(observed, "short_timeout")["outcome"] == "timed_out"
+    timed_out = _wait_read(observed, "short_timeout")
+    assert "value" not in timed_out, timed_out
+    assert _timeout_named(timed_out["message"]) == MIN_SECONDS
 
-    # Closing the actual session ends these deliberately unsatisfied waits
-    # before the report's later Steps; no delayed timeout can start another Run.
-    for fragment in ("default_wait =", "zero_wait ="):
-        cancelled = _mapping(_readiness_for(observed, fragment)["data"])
-        assert cancelled["status"] == "cancelled", cancelled
-        assert _DELIVERED_VALUE_KEY not in cancelled
+    assert _wait_operation(observed, "zero")["outcome"] == "cancelled"
+    unlimited = _wait_read(observed, "zero")
+    assert "value" not in unlimited, unlimited
 
-
-@pytest.mark.xdist_group("browser-waits")
-@pytest.mark.anyio
-async def test_a_delivered_value_asks_for_no_call_and_is_not_delivered_again(
-    module_temp_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A-RESULT-IS-DELIVERED-ONCE."""
-
-    observed = await _observed_browser_waits(module_temp_root, monkeypatch, "delivered")
-
-    # The woken Step read the load wait whose readiness it was given: the value
-    # is the delivered one, and its read is not delivered to the Step after.
-    report = _mapping(_mapping(observed["report"]))
-    load_ready = _mapping(_readiness_for(observed, "wait_for_load_state()")["data"])
-    assert report["load_value"] == load_ready["result"]
-    read_rows = [
-        row
-        for offset in range(1, len(_list(observed["inputs"])))
-        for row in _step_rows(observed, offset)
-        if _mapping(row["data"]).get("tool") == "BrowserWaitHandle.get"
-    ]
-    assert read_rows == []
+    # Closing the actual session ends this deliberately unsatisfied wait
+    # before the report's later CodeRuns; no delayed timeout can start another
+    # inference.
+    assert _wait_operation(observed, "default")["outcome"] == "cancelled"
+    assert "value" not in _wait_read(observed, "default")
 
 
 async def _browser_lifecycle_observation(
@@ -1435,7 +1430,7 @@ _BUDGET_STEP_DEADLINE_SECONDS = 2 * _STEP_DEADLINE_SECONDS
 # after the in-Step bound, not at it.
 _LATE_BUTTON_MS = IN_STEP_BOUND_MS + 2000
 
-_TIMEOUT_MESSAGE = re.compile(r"Timeout (\d+)ms exceeded")
+_WAIT_TIMEOUT = re.compile(r"timed out after ([\d.]+) seconds")
 
 
 @local_launch_effect(
@@ -1446,16 +1441,18 @@ def _budget_open_program(port: int) -> ExecutePythonTurn:
     return execute_python_turn(
         "Opening the page whose buttons appear on a schedule.",
         f"""report = None
+budget_url = "http://0.0.0.0:{port}/budget.html"
 session = await browser.create()
 page = await session.new_page()
-await page.goto("http://0.0.0.0:{port}/budget.html")""",
+await page.goto(budget_url)""",
     )
 
 
-# One Step: an absent button raises inside the Step and the next read still
-# runs; a button that appears inside the action window is clicked; one that
-# appears after it is not, and is not clicked later either.
-# KEEP: named_wake — late wait then suspend(); the next Provider turn is a new Step.
+# One CodeRun: an absent button raises inside the CodeRun and the next read
+# still runs; a button that appears inside the action window is clicked; one
+# that appears after it is not. A click that outlived its window may still
+# land, so its owning page is closed: the target appearing later can no longer
+# be clicked by it. The CodeRun opens a fresh page after each such click.
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="Builds fixed browser click/locator probes against the prepared fixture page; interpolation supplies only the late-button millisecond delay, not executable command source.",
@@ -1469,6 +1466,14 @@ try:
     await page.get_by_role("button", name="Absent").click()
 except BaseException as exc:
     absent_error = str(exc)
+    absent_kind = type(exc).__name__
+absent_closed_page = None
+try:
+    await page.title()
+except BaseException as exc:
+    absent_closed_page = str(exc)
+page = await session.new_page()
+await page.goto(budget_url)
 status_after_absent = await page.locator("#status").text_content()
 await page.evaluate("window.appear('soon', 'Soon', 300)")
 soon_error = None
@@ -1483,88 +1488,71 @@ try:
     await page.get_by_role("button", name="Late").click()
 except BaseException as exc:
     late_error = str(exc)
-late_wait = await page.get_by_role("button", name="Late").wait_for()
-await scenario_work.wait(late_wait)
-await suspend()""",
+    late_kind = type(exc).__name__
+late_closed_page = None
+try:
+    await page.title()
+except BaseException as exc:
+    late_closed_page = str(exc)
+page = await session.new_page()
+await page.goto(budget_url)
+None""",
     )
 
 
 _BUDGET_ACTIONS_PROGRAM = _build_budget_actions_program()
 
-# KEEP: named_wake — late wait parks; this Step clicks after the wake.
-_BUDGET_AFTER_LATE_WAIT_PROGRAM = execute_python_turn(
-    "Reading the button after its durable wait resolves.",
-    """await page.evaluate("new Promise(function(resolve) { setTimeout(resolve, 300); })")
-clicks_before_fresh_click = await page.evaluate("window.clicks.join(',')")
-await page.get_by_role("button", name="Late").click()
-clicks_after_fresh_click = await page.evaluate("window.clicks.join(',')")""",
-)
-
-# WAIT-TIMEOUT-DEFAULTS-TO-PLAYWRIGHTS and
-# BROWSER-PW-003-DURABLE-TIMEOUT-ZERO-IS-PLAYWRIGHTS-NO-LIMIT: a wait with no
-# named timeout, and one with timeout=0, outlive the Agent's own one-second
-# WorkItem wait, stay pending, and complete when their button appears -- well
-# inside Playwright's default for the first.
-# KEEP: named_wake — work.wait timeout parks; the next Provider turn is a new Step.
+# A wait that should last until its condition holds names a large timeout:
+# it is still pending a second after it starts, and completes when its
+# button appears.
 _BUDGET_WAIT_UNBOUNDED_PROGRAM = execute_python_turn(
-    "Waiting without a bound, and parking for one second only.",
-    """import time
+    "Waiting with a large bound, finding the wait still pending, then making its button appear.",
+    """import asyncio
+import time
 
-oversized_wait = await page.get_by_role("button", name="Never").wait_for(timeout=300000)
+oversized_wait = await page.get_by_role("button", name="Never").wait_for(timeout=300000).handle()
 oversized_error = type(oversized_wait).__name__
-zero_wait = await page.get_by_role("button", name="Eventually").wait_for(timeout=0)
-unbounded_wait = await page.get_by_role("button", name="Eventually").wait_for()
-unbounded_parked_at = time.time()
-await scenario_work.wait([unbounded_wait, zero_wait], timeout=1)
-await suspend()""",
-)
-
-# KEEP: named_wake — the unbounded wait parks again; the next Provider turn is a new Step.
-# Each pending Handle is read in turn before making its button appear.
-_BUDGET_AFTER_EXPIRY_PROGRAM = execute_python_turn(
-    "Finding the unbounded wait still pending, then making its button appear.",
-    """import time
-
-unbounded_woke_after = time.time() - unbounded_parked_at
-
+long_wait = await page.get_by_role("button", name="Eventually").wait_for(timeout=600000).handle()
+long_parked_at = time.time()
+await asyncio.sleep(1)
+long_woke_after = time.time() - long_parked_at
 
 async def read_pending(wait):
     try:
-        await wait.get()
+        async with asyncio.timeout(0):
+            await wait
         return "ready"
+    except TimeoutError:
+        return "pending"
     except BaseException as exc:
         return type(exc).__name__
 
-
-unbounded_after_expiry = await read_pending(unbounded_wait)
-zero_after_expiry = await read_pending(zero_wait)
+long_after_expiry = await read_pending(long_wait)
 await page.evaluate("window.appear('eventually', 'Eventually', 300)")
-await scenario_work.wait([unbounded_wait, zero_wait])
-await suspend()""",
+
+async def read_result(wait):
+    try:
+        return await wait
+    except BaseException as exc:
+        return {"raised": type(exc).__name__, "message": str(exc)}
+
+long_result = await read_result(long_wait)""",
 )
 
-# KEEP: named_wake — unbounded wait parks; this Step reads the settled Handle.
-_BUDGET_UNBOUNDED_RESULT_PROGRAM = execute_python_turn(
-    "Reading the unbounded wait after its button appeared.",
-    """unbounded_result = await unbounded_wait.get()
-zero_result = await zero_wait.get()""",
-)
-
-# The named wait has its own Step so its bound does not depend on how long
-# the waits above took.
-# KEEP: named_wake — explicit wait parks; the next Provider turn is a new Step.
+# The named wait has its own CodeRun so its bound does not depend on how long
+# the waits above took. The inference continues at once; the next CodeRun
+# reads the wait.
 _BUDGET_WAIT_EXPLICIT_PROGRAM = execute_python_turn(
     "Waiting two seconds for a button that never appears.",
-    """explicit_wait = await page.get_by_role("button", name="Never").wait_for(timeout=2000)
-await scenario_work.wait(explicit_wait)
-await suspend()""",
+    """explicit_wait = await page.get_by_role("button", name="Never").wait_for(timeout=2000).handle()
+None""",
 )
 
 _BUDGET_EXPLICIT_RESULT_PROGRAM = execute_python_turn(
     "Reading the explicit wait failure and building the report.",
     """explicit_wait_error = None
 try:
-    await explicit_wait.get()
+    await explicit_wait
 except BaseException as exc:
     explicit_wait_error = str(exc)
 report = {
@@ -1572,15 +1560,15 @@ report = {
     "status_after_absent": status_after_absent,
     "soon_error": soon_error,
     "clicks_after_soon": clicks_after_soon,
+    "absent_kind": absent_kind,
+    "absent_closed_page": absent_closed_page,
     "late_error": late_error,
-    "clicks_before_fresh_click": clicks_before_fresh_click,
-    "clicks_after_fresh_click": clicks_after_fresh_click,
+    "late_kind": late_kind,
+    "late_closed_page": late_closed_page,
     "oversized_error": oversized_error,
-    "zero_after_expiry": zero_after_expiry,
-    "zero_result": zero_result,
-    "unbounded_woke_after": unbounded_woke_after,
-    "unbounded_after_expiry": unbounded_after_expiry,
-    "unbounded_result": unbounded_result,
+    "long_woke_after": long_woke_after,
+    "long_after_expiry": long_after_expiry,
+    "long_result": long_result,
     "explicit_wait_error": explicit_wait_error,
 }
 await scenario_work.complete()
@@ -1588,7 +1576,7 @@ await scenario_work.complete()
     + written_report_return("report"),
 )
 
-_BUDGET_PROGRAM_COUNT = GROUNDED_WORK_PRELUDE_STEPS + 8
+_BUDGET_PROGRAM_COUNT = GROUNDED_WORK_PRELUDE_STEPS + 5
 
 
 def _set_step_deadline(store_root: Path, seconds: int) -> None:
@@ -1606,9 +1594,7 @@ def _set_step_deadline(store_root: Path, seconds: int) -> None:
         else None
     ) or {}
     runtime = overlay.setdefault("runtime", {})
-    runtime.setdefault("step_execution", {})["runtime_operation_timeout_seconds"] = (
-        seconds
-    )
+    runtime.setdefault("execution", {})["runtime_operation_timeout_seconds"] = seconds
     config_path.write_text(yaml.safe_dump(overlay, sort_keys=True), encoding="utf-8")
 
 
@@ -1625,10 +1611,7 @@ async def _browser_step_budget_observation(
             grounded_programs(
                 _budget_open_program(fixture.port),
                 _BUDGET_ACTIONS_PROGRAM,
-                _BUDGET_AFTER_LATE_WAIT_PROGRAM,
                 _BUDGET_WAIT_UNBOUNDED_PROGRAM,
-                _BUDGET_AFTER_EXPIRY_PROGRAM,
-                _BUDGET_UNBOUNDED_RESULT_PROGRAM,
                 _BUDGET_WAIT_EXPLICIT_PROGRAM,
                 _BUDGET_EXPLICIT_RESULT_PROGRAM,
             ),
@@ -1674,11 +1657,11 @@ async def _observed_browser_step_budget(
 
 
 def _timeout_named(message: object) -> float:
-    """The seconds Playwright was given, read from its millisecond message."""
+    """The limit of a browser wait, read from the sentence of its end."""
     assert isinstance(message, str), message
-    found = _TIMEOUT_MESSAGE.search(message)
+    found = _WAIT_TIMEOUT.search(message)
     assert found is not None, message
-    return int(found.group(1)) / 1000
+    return float(found.group(1))
 
 
 @pytest.mark.xdist_group("browser-step-budget")
@@ -1693,15 +1676,15 @@ async def test_absent_locator_raises_inside_the_step_that_made_the_call(
     # and the read that follows it returned in the same Step.
     absent_error = report["absent_error"]
     assert isinstance(absent_error, str)
-    assert 'get_by_role("button", name="Absent")' in absent_error
+    assert report["absent_kind"] == "OperationOutcomeUnknown", absent_error
+    assert "browser.locator.click" in absent_error
+    # The next call on that page is refused: the page is closed.
+    assert "Browser page is closed" in str(report["absent_closed_page"])
     assert report["status_after_absent"] == "idle"
 
     # Every scripted program settled once: no Step failed, was killed or retried.
     assert report["step_errors"] == []
     assert report["step_count"] == _BUDGET_PROGRAM_COUNT
-
-    # BROWSER-TIMEOUT-001: the call was bounded by less than the Step had left.
-    assert _timeout_named(absent_error) == IN_STEP_BOUND_MS / 1000
 
 
 @pytest.mark.xdist_group("browser-step-budget")
@@ -1717,7 +1700,8 @@ async def test_auto_wait_runs_inside_the_action_window_and_no_longer(
     assert report["clicks_after_soon"] == "soon"
     late_error = report["late_error"]
     assert isinstance(late_error, str)
-    assert 'get_by_role("button", name="Late")' in late_error
+    assert report["late_kind"] == "OperationOutcomeUnknown", late_error
+    assert "browser.locator.click" in late_error
 
 
 @pytest.mark.xdist_group("browser-step-budget")
@@ -1728,10 +1712,11 @@ async def test_a_timed_out_click_does_not_happen_when_its_target_appears(
 ) -> None:
     report = await _observed_browser_step_budget(module_temp_root, monkeypatch)
 
-    # BROWSER-TIMEOUT-004: the button had existed for 300 ms when this was read
-    # and no handler had run; only the fresh click counts.
-    assert report["clicks_before_fresh_click"] == "soon"
-    assert report["clicks_after_fresh_click"] == "soon,late"
+    # BROWSER-TIMEOUT-004: the click outlived its window with its outcome
+    # unknown, so its owning page was closed and the button that appears
+    # later cannot receive it.
+    assert report["late_kind"] == "OperationOutcomeUnknown", report["late_error"]
+    assert "Browser page is closed" in str(report["late_closed_page"])
 
 
 @pytest.mark.xdist_group("browser-step-budget")
@@ -1742,22 +1727,17 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
 ) -> None:
     report = await _observed_browser_step_budget(module_temp_root, monkeypatch)
 
-    # work.wait's own one-second expiry woke the Agent while the wait it named
-    # stayed pending; a later work.wait on the same Handle woke when the button
-    # appeared, which it did not do at the wait's start.
-    unbounded_woke_after = report["unbounded_woke_after"]
-    assert isinstance(unbounded_woke_after, float)
-    assert unbounded_woke_after >= 1
-    assert report["unbounded_after_expiry"] == "HandleNotReady"
-    assert report["unbounded_result"] == {
+    # A second after it started the wait is still pending; it completes when
+    # the button appears, which it did not do at the wait's start.
+    long_woke_after = report["long_woke_after"]
+    assert isinstance(long_woke_after, float)
+    assert long_woke_after >= 1
+    assert report["long_after_expiry"] == "pending"
+    assert report["long_result"] == {
         "wait_kind": "locator_state",
         "value": None,
         "held_at_start": False,
     }
-
-    # timeout=0 is Playwright's no-limit: pending past the same expiry, then met.
-    assert report["zero_after_expiry"] == "HandleNotReady"
-    assert report["zero_result"] == report["unbounded_result"]
 
     # A named timeout is milliseconds and fails the wait as an Operation outcome.
     assert _timeout_named(report["explicit_wait_error"]) == 2
@@ -1768,7 +1748,7 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
 
 # Mailbox fold of a snapshot longer than the one Mailbox item bound, locator-handle
 # restore across Steps, page-handle restore across Steps, screenshot media in
-# the next Provider prompt, and a durable millisecond wait versus work.wait.
+# the next Provider prompt, and a durable millisecond wait.
 # Playwright equality of those surfaces lives in
 # tests/unit/plugins/builtin/test_browser_playwright_parity.py.
 
@@ -1902,8 +1882,12 @@ async def _browser_read_rows_observation(
                     f"the run returned no report; step_errors={step_errors!r} "
                     f"statuses={[step.status for step in steps]!r}"
                 )
-                report = json_object(run.output, context="browser read rows run output")
-                calls = [call for step in steps for call in step.tool_calls]
+                report = await read_written_json_object(
+                    store_root,
+                    ContextId(run.context_id),
+                    context="browser read rows run output",
+                )
+                calls = _recorded_calls(steps)
                 return {
                     "agent": report,
                     "step_count": run.step_count,
@@ -2074,7 +2058,6 @@ report = {
     + written_report_return("report"),
 )
 
-
 # The held-chain and held-page scenarios: two Runs on one Host, each held
 # across its own Step boundary.
 _RESTORE_SCENARIOS = {
@@ -2226,10 +2209,9 @@ async def _browser_pinned_screenshot_observation(
                 )
                 shown_media_types: list[JsonValue] = []
                 for step in steps:
-                    shown = await read_test_run_step_context(
+                    shown = await read_test_context_step_context(
                         store_root,
                         ContextId(run.context_id),
-                        step.run_id,
                         step.step_id,
                     )
                     step_media = [
@@ -2241,8 +2223,10 @@ async def _browser_pinned_screenshot_observation(
                     ]
                     _extend_retained(shown_media_types, step_media)
                 return {
-                    "agent": json_object(
-                        run.output, context="browser pinned screenshot output"
+                    "agent": await read_written_json_object(
+                        store_root,
+                        ContextId(run.context_id),
+                        context="browser pinned screenshot output",
                     ),
                     "shown_media_types": shown_media_types,
                     "step_count": run.step_count,
@@ -2286,21 +2270,19 @@ _PLAYWRIGHT_WAIT_PROGRAM = execute_python_turn(
 session = await browser.create()
 page = await session.new_page()
 await page.goto("http://0.0.0.0:__PORT__/playwright.html")
-short_wait = await page.wait_for_function("window.never === true", timeout=1500)
-await scenario_work.wait(short_wait, timeout=15)
-await suspend()""",
+short_wait = page.wait_for_function("window.never === true", timeout=1500)
+None""",
 )
 
 _PLAYWRIGHT_WAIT_RESULT_PROGRAM = execute_python_turn(
     "Reading how the millisecond wait ended.",
     """try:
-    short_wait_error = await short_wait.get()
+    short_wait_error = await short_wait
     short_wait_raised = None
 except BaseException as exc:
     short_wait_error = None
     short_wait_raised = str(exc)
 report = {"short_wait_raised": short_wait_raised}
-await scenario_work.withdraw()
 await scenario_work.complete()
 """
     + written_report_return("report"),
@@ -2456,31 +2438,9 @@ pages_of_closed_session = [live.page_id for live in closed_session.pages]
 del closed_session, closed_session_page""",
 )
 
-# KEEP: the session name is dropped in the Step that opened it. The page name
-# stays, so the next Step can read that its owner closed the session.
-_SESSION_END_DROPPED_PROGRAM = execute_python_turn(
-    "Opening a browser session and leaving it unbound at the end of this Step.",
-    """dropped_session = await browser.create()
-dropped_session_page = await dropped_session.new_page()
-dropped_session_id = dropped_session.browser_id
-dropped_session_page_id = dropped_session_page.page_id
-del dropped_session""",
-)
-
 _SESSION_END_REPORT_PROGRAM = execute_python_turn(
     "Reporting what the previous Step observed.",
-    """dropped_page_state = {
-    str(key): str(value)
-    for key, value in (await dropped_session_page.state()).items()
-}
-dropped_call_error = None
-try:
-    await dropped_session_page.goto(page_url)
-except Exception as error:
-    dropped_call_error = type(error).__name__
-report = {
-    "dropped_page_state": dropped_page_state,
-    "dropped_call_error": dropped_call_error,
+    """report = {
     "browser_id": browser_session.browser_id,
     "kept": kept_id,
     "looped": looped,
@@ -2494,8 +2454,6 @@ report = {
     "closed_session_page": closed_session_page_id,
     "page_of_closed_session_is_closed": page_of_closed_session_is_closed,
     "pages_of_closed_session": pages_of_closed_session,
-    "dropped_session": dropped_session_id,
-    "dropped_session_page": dropped_session_page_id,
 }
 """
     + written_report_return("report"),
@@ -2511,7 +2469,6 @@ _SESSION_END_PROGRAMS = (
     _SESSION_END_SCOPED_PROGRAM,
     _SESSION_END_SHELL_PROGRAM,
     _SESSION_END_CLOSED_BROWSER_PROGRAM,
-    _SESSION_END_DROPPED_PROGRAM,
     _SESSION_END_REPORT_PROGRAM,
 )
 _SESSION_END_PROGRAM_COUNT = len(_SESSION_END_PROGRAMS)
@@ -2563,7 +2520,7 @@ async def _session_end_observation(
             async with open_test_http_client(store_root) as client:
                 run = await execute_agent_program(
                     client,
-                    "end browser and shell sessions in the Step that opened them",
+                    "end browser and shell sessions in the CodeRun that opened them",
                 )
 
                 steps = await _run_steps(store_root, run)
@@ -2577,7 +2534,7 @@ async def _session_end_observation(
                 state = await read_test_context_state(
                     store_root, ContextId(run.context_id)
                 )
-                operations = state.operations.operations
+                operations = state.operations
                 ends: list[JsonValue] = []
                 for operation in operations:
                     if str(operation.request.name) not in _SESSION_END_OPERATIONS:
@@ -2601,17 +2558,6 @@ async def _session_end_observation(
                     for operation in operations
                     if operation.error is not None
                 ]
-                report_step = await _step_context_at_index(
-                    store_root, run, _SESSION_END_PROGRAM_COUNT - 1
-                )
-                dropped_page = next(
-                    (
-                        handle
-                        for handle in (report_step.live_handles or ())
-                        if handle.public_path == "dropped_session_page"
-                    ),
-                    None,
-                )
                 agent_report = await read_written_json_object(
                     store_root,
                     ContextId(run.context_id),
@@ -2624,12 +2570,6 @@ async def _session_end_observation(
                     "failed_operations": failed_operations,
                     "step_count": run.step_count,
                     "step_errors": step_errors,
-                    "dropped_page_listed": dropped_page is not None,
-                    "dropped_page_session": (
-                        None
-                        if dropped_page is None or dropped_page.state.session is None
-                        else dropped_page.state.session.value
-                    ),
                 }
 
 
@@ -2720,33 +2660,6 @@ async def test_a_closed_session_ends_its_pages_and_a_shell_session_is_closed_onc
     assert _ends_of(observed, session_id=agent["terminal"]) == ["succeeded"]
 
 
-@pytest.mark.xdist_group("browser-session-end")
-@pytest.mark.anyio
-async def test_a_session_left_open_under_no_name_is_closed_by_the_host(
-    module_temp_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observed = await _observed_session_ends(module_temp_root, monkeypatch)
-    agent = _mapping(observed["agent"])
-    dropped_session = agent["dropped_session"]
-
-    # The Host closed the session when its Step's namespace was published
-    # without a binding for it. The page Handle the Agent kept stays listed
-    # and reads, in the next Step, that the session was closed by its owner.
-    assert _mapping(agent["dropped_page_state"])["session"] == "closed"
-    assert agent["dropped_call_error"] == "ResourceClosed"
-    assert observed["dropped_page_listed"] is True
-    assert observed["dropped_page_session"] == "closed"
-    assert (
-        _ends_of(
-            observed,
-            browser_id=dropped_session,
-            page_id=agent["dropped_session_page"],
-        )
-        == []
-    )
-
-
 @pytest.mark.anyio
 async def test_page_input_properties_record_only_calls_and_keep_siblings_after_timeout(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
@@ -2802,7 +2715,6 @@ report = {"text": text, "same_identity": same_identity,
           "uncertain_kind": uncertain_kind,
           "sibling_text": await sibling.get_by_role("textbox").input_value(),
           "pages": len(session.pages)}
-await scenario_work.withdraw()
 await scenario_work.complete()
 """
         + written_report_return("report"),
@@ -2838,8 +2750,7 @@ await scenario_work.complete()
                 steps = await _run_steps(store_root, run)
                 input_names = [
                     call.name
-                    for step in steps
-                    for call in step.tool_calls
+                    for call in _recorded_calls(steps)
                     if call.name.startswith(
                         ("browser.keyboard.", "browser.mouse.", "browser.touchscreen.")
                     )
@@ -2861,7 +2772,7 @@ await scenario_work.complete()
                 )
                 presses = [
                     operation
-                    for operation in state.operations.operations
+                    for operation in state.operations
                     if str(operation.request.name) == "browser.keyboard.press"
                 ]
                 assert [operation.outcome.value for operation in presses] == [
@@ -2891,24 +2802,25 @@ await page.goto("http://0.0.0.0:{fixture.port}/")""",
             # reclaim it, and its page, between the two executions.
             execute_python_turn(
                 "End the initial work.",
-                'keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn {}',
+                "keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\n{}  # perdura-test: report returned",
             ),
             execute_python_turn(
-                "Reuse the same page and park on a durable condition.",
+                "Reuse the same page and start a durable condition.",
                 """page_title = await page.title()
-condition = await page.wait_for_function("window.release === true", timeout=0)
-await suspend()""",
+condition = page.wait_for_function("window.release === true", timeout=600000)
+None""",
             ),
+            # The inference ends with the condition still pending.
+            "Waiting for the release.",
             # The page meets the condition after this call returns, on its own
-            # polling schedule, so the Step parks and the condition's readiness
-            # wakes the reading Step.
+            # polling schedule; the next CodeRun reads the condition's result.
             execute_python_turn(
                 "Make the condition true on the retained page.",
-                'await page.evaluate("window.release = true")\nawait suspend()',
+                'await page.evaluate("window.release = true")\nNone',
             ),
             execute_python_turn(
                 "Read the condition's single successful result.",
-                """condition_value = await condition.get()
+                """condition_value = await condition
 report = {"title": page_title, "value": condition_value["value"]}
 """
                 + written_report_return(return_value=True),
@@ -2925,7 +2837,7 @@ report = {"title": page_title, "value": condition_value["value"]}
                 ) as client:
                     created = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="retain a browser through later conversation work",
+                            instructions="retain a browser through later conversation work",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -2939,13 +2851,12 @@ report = {"title": page_title, "value": condition_value["value"]}
                     owner = SdkContextId(context.context_id)
                     first = await wait_for_context_completion(client, owner)
                     assert isinstance(first, Success), first
-                    before = state.services.runtime.resident_state(
-                        ContextId(context.context_id)
+                    before = await view_context(
+                        state.services.runtime, ContextId(context.context_id)
                     )
-                    # A later goal keeps this same page without a stored
+                    # A later Run keeps this same page without a stored
                     # endpoint rule while the instance allows network access.
-                    assert before.record.goal_outcome is not None
-                    assert before.record.permission_goal_epoch == 1
+                    assert first.unwrap().status is RunOutcomeStatus.RETURNED
                     assert before.record.declarations.permissions.rules == ()
                     assert state.services.runtime.state.settings.network
                     for key, text in (
@@ -2965,37 +2876,43 @@ report = {"title": page_title, "value": condition_value["value"]}
                             parked = await wait_for_context_state(
                                 state,
                                 context_id=context.context_id,
-                                predicate=lambda current: len(current.steps) >= 3
-                                and current.steps[2].terminal is not None,
+                                predicate=lambda current: _settled_count(current) >= 3
+                                and _idle(current),
                                 what="the successor execution to retain its pending browser wait",
                             )
-                            terminal = parked.steps[2].terminal
-                            assert terminal is not None and terminal.error is None
-                            assert parked.steps[2].run_id != before.steps[-1].run_id
+                            third = _settlement(parked, 2)
+                            assert third.outcome is CodeRunOutcome.SUCCEEDED, third
+                            assert (
+                                parked.code_runs[2].inference_id
+                                != before.code_runs[-1].inference_id
+                            )
                             (pending,) = (
                                 item
-                                for item in parked.operations.operations
-                                if str(item.operation_id).startswith("handle:browser:")
+                                for item in parked.operations
+                                if item.returned_handle
+                                and str(item.request.name).startswith("browser.")
                             )
                             assert pending.phase is not OperationPhase.SETTLED
                     completed = await wait_for_context_state(
                         state,
                         context_id=context.context_id,
-                        predicate=lambda current: current.record.goal_outcome
-                        is not None
-                        and current.record.goal_outcome != before.record.goal_outcome,
+                        predicate=lambda current: _settled_count(current) == 5
+                        and _idle(current)
+                        and run_outcome(current).status is not RunOutcomeStatus.PENDING,
                         what="the resumed browser wait result to be read",
                     )
-                    assert len(completed.steps) == 5, completed.steps
-                    assert completed.runs[0] == before.runs[0]
+                    assert len(completed.code_runs) == 5
+                    assert completed.inferences[0] == before.inferences[0]
                     assert all(
-                        step.terminal is not None and step.terminal.error is None
-                        for step in completed.steps
-                    ), completed.steps
+                        _settlement(completed, index).outcome
+                        is CodeRunOutcome.SUCCEEDED
+                        for index in range(5)
+                    ), [(item.outcome, item.detail) for item in completed.code_run_ends]
                     (settled_wait,) = (
                         item
-                        for item in completed.operations.operations
-                        if str(item.operation_id).startswith("handle:browser:")
+                        for item in completed.operations
+                        if item.returned_handle
+                        and str(item.request.name).startswith("browser.")
                     )
                     assert settled_wait.outcome is OperationOutcome.SUCCEEDED
                     assert await read_written_json_object(
@@ -3034,7 +2951,7 @@ await page.goto("http://0.0.0.0:{fixture.port}/")""",
             # reclaim it, and its page, between the two executions.
             execute_python_turn(
                 "End the initially authorized work.",
-                'keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn {}',
+                "keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\n{}  # perdura-test: report returned",
             ),
             execute_python_turn(
                 "Attempt navigation after the operator withdrew network access.",
@@ -3066,7 +2983,7 @@ except OperationFailed as error:
                 ):
                     created = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="keep a page while its next execution loses network access",
+                            instructions="keep a page while its next execution loses network access",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -3080,8 +2997,8 @@ except OperationFailed as error:
                     owner = SdkContextId(context.context_id)
                     completed = await wait_for_context_completion(client, owner)
                     assert isinstance(completed, Success), completed
-                    before = state.services.runtime.resident_state(
-                        ContextId(context.context_id)
+                    before = await view_context(
+                        state.services.runtime, ContextId(context.context_id)
                     )
                     changed = await dashboard.patch(
                         "/ui-api/v1/settings/instance",
@@ -3104,18 +3021,18 @@ except OperationFailed as error:
                     after = await wait_for_context_state(
                         state,
                         context_id=context.context_id,
-                        predicate=lambda current: len(current.steps) >= 3
-                        and current.steps[2].terminal is not None,
+                        predicate=lambda current: _settled_count(current) >= 3
+                        and _idle(current),
                         what="the successor execution to report its network refusal",
                     )
-                    assert after.steps[2].run_id != before.steps[-1].run_id
-                    assert after.record.goal_outcome is not None
-                    assert after.record.goal_outcome != before.record.goal_outcome
-                    assert after.runs[0] == before.runs[0]
-                    assert after.steps[2].terminal is not None
-                    assert after.steps[2].terminal.error is None, after.steps[
-                        2
-                    ].terminal
+                    assert (
+                        after.code_runs[2].inference_id
+                        != before.code_runs[-1].inference_id
+                    )
+                    assert run_outcome(after).status is not RunOutcomeStatus.PENDING
+                    assert after.inferences[0] == before.inferences[0]
+                    third = _settlement(after, 2)
+                    assert third.outcome is CodeRunOutcome.SUCCEEDED, third
                     assert await read_written_json_object(
                         store_root,
                         ContextId(context.context_id),
@@ -3251,29 +3168,6 @@ async def _retained_browser_network_case(
     denied: list[NetworkEgressDenied] = []
     denied_event = anyio.Event()
     project = TaskEgressAuthority.for_host_browser
-    network_sources: list[OperationCommunicationOrigin | None] = []
-    require_network = RunNetworkAdmission.require_permissions
-
-    async def observed_admission(
-        admission: RunNetworkAdmission,
-        requirements: tuple[PermissionRequirement, ...],
-        *,
-        reason: str,
-        ownership: tuple[PermissionRequirement, ...] = (),
-    ) -> None:
-        if any(
-            isinstance(item.object, NetworkEndpointPermissionObject)
-            and item.object.namespace.value == "host"
-            and item.object.host == "0.0.0.0"
-            and item.object.port == origin.port
-            for item in requirements
-        ):
-            network_sources.append(admission.operation_origin)
-        await require_network(
-            admission, requirements, reason=reason, ownership=ownership
-        )
-
-    monkeypatch.setattr(RunNetworkAdmission, "require_permissions", observed_admission)
 
     def observed_projection(authority: TaskEgressAuthority) -> NetworkEgressPort:
         return _ObservedBrowserProjection(
@@ -3301,9 +3195,9 @@ return true;
             )
         )
         tail = (
-            'condition = await page.wait_for_function("window.probeDone", timeout=0)\nawait suspend()'
+            'condition = page.wait_for_function("window.probeDone", timeout=600000)\nNone'
             if native_child
-            else f"await step_page.evaluate({step_expression!r})\nawait suspend()"
+            else f"await step_page.evaluate({step_expression!r})\nNone"
         )
         program = execute_python_turn(
             "Keep the browser network source live after its initiating call settles.",
@@ -3318,9 +3212,9 @@ await page.goto("http://0.0.0.0:{origin.port}/")
             monkeypatch,
             (
                 program,
-                execute_python_turn(
-                    "Keep the completed wait available.", "await suspend()"
-                ),
+                # The inference ends with a reply, so the wait stays available.
+                "Keeping the completed wait available.",
+                *(("The wait is over.",) if native_child and not current_none else ()),
             ),
         ):
             app = create_test_http_app(tmp_path)
@@ -3341,7 +3235,7 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                 ):
                     created = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="Observe one retained browser connection.",
+                            instructions="Observe one retained browser connection.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -3367,67 +3261,64 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             )
 
                         def source_ready(current):
-                            for step in current.steps:
-                                if (
-                                    step.terminal is not None
-                                    and step.terminal.error is not None
-                                ):
-                                    raise AssertionError(step.terminal.error)
-                            for run in current.runs:
-                                if run.error is not None:
-                                    raise AssertionError(run.error)
+                            for settled in current.code_run_ends:
+                                if settled.outcome is not CodeRunOutcome.SUCCEEDED:
+                                    raise AssertionError(
+                                        (settled.outcome, settled.detail)
+                                    )
+                            for fact in current.inference_facts:
+                                if fact.error is not None:
+                                    raise AssertionError(fact.error)
                             parents = tuple(
                                 item
-                                for item in current.operations.operations
+                                for item in current.operations
                                 if str(item.request.name)
                                 == (
                                     "browser.page.wait_for_function"
                                     if native_child
                                     else "browser.page.evaluate"
                                 )
-                                and item.host_handle_source_operation_id is None
                                 and (native_child or expression_of(item) == scheduled)
                             )
-                            if (
-                                len(parents) != 1
-                                or parents[0].outcome is not OperationOutcome.SUCCEEDED
+                            if len(parents) != 1 or parents[0].outcome is not (
+                                None if native_child else OperationOutcome.SUCCEEDED
                             ):
                                 return False
                             parent = parents[0]
-                            source_step = current.operations.origin_step_id(parent)
-                            if source_step is None:
+                            if not isinstance(parent.origin, CodeRunOperationOrigin):
                                 return False
-                            step = current.step(source_step)
+                            claim_id = parent.origin.claim_message_id
+                            code_settled = any(
+                                item.claim.claim_id == claim_id
+                                for item in current.code_run_ends
+                            )
                             if not native_child:
-                                return (
-                                    step.terminal is None
-                                    and current.active_step(parent.run_id) == step
-                                    and any(
-                                        item.phase is OperationPhase.EXECUTING
-                                        and str(item.request.name)
-                                        == "browser.page.evaluate"
-                                        and current.operations.origin_step_id(item)
-                                        == source_step
-                                        and expression_of(item) == step_expression
-                                        and isinstance(item.request.arguments, dict)
-                                        and isinstance(parent.request.arguments, dict)
-                                        and item.request.arguments.get("browser_id")
-                                        != parent.request.arguments.get("browser_id")
-                                        for item in current.operations.operations
-                                    )
+                                return any(
+                                    claim.claim_id == claim_id
+                                    for claim in current.running_code
+                                ) and any(
+                                    item.phase is OperationPhase.EXECUTING
+                                    and str(item.request.name)
+                                    == "browser.page.evaluate"
+                                    and item.origin == parent.origin
+                                    and expression_of(item) == step_expression
+                                    and isinstance(item.request.arguments, dict)
+                                    and isinstance(parent.request.arguments, dict)
+                                    and item.request.arguments.get("browser_id")
+                                    != parent.request.arguments.get("browser_id")
+                                    for item in current.operations
                                 )
-                            return step.terminal is not None and any(
-                                item.phase is OperationPhase.EXECUTING
-                                and item.host_handle_source_operation_id
-                                == parent.operation_id
-                                for item in current.operations.operations
+                            return (
+                                code_settled
+                                and parent.returned_handle
+                                and parent.phase is OperationPhase.EXECUTING
                             )
 
                         ready = await wait_for_context_state(
                             host,
                             context_id=context.context_id,
                             predicate=source_ready,
-                            what="the real browser source to settle while its Step or native wait stays live",
+                            what="the real browser source to settle while its CodeRun or native wait stays live",
                         )
                         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                             assert await anyio.to_thread.run_sync(
@@ -3439,6 +3330,13 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                     origin.step_entered.wait, abandon_on_cancel=True
                                 )
                         assert "/probe" not in origin.paths
+                        if native_child:
+                            await wait_for_context_state(
+                                host,
+                                context_id=context.context_id,
+                                predicate=parked,
+                                what="the inference that began the wait to end",
+                            )
                         if current_none:
                             changed = await dashboard.patch(
                                 "/ui-api/v1/settings/instance",
@@ -3452,11 +3350,10 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             )
                             assert changed.status_code == 200, changed.text
                         assert source_ready(
-                            host.services.runtime.resident_state(
-                                ContextId(context.context_id)
+                            await view_context(
+                                host.services.runtime, ContextId(context.context_id)
                             )
                         )
-                        source_before_probe = len(network_sources)
                         origin.release.set()
                         if current_none:
                             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -3477,32 +3374,40 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             assert origin.values == ["value=42"]
                             assert denied == []
                             if native_child:
-                                await wait_for_context_state(
-                                    host,
-                                    context_id=context.context_id,
-                                    predicate=lambda current: any(
-                                        item.host_handle_source_operation_id is not None
+                                # The inference has ended, so the resident
+                                # state holds no history: read the stored one.
+                                await _wait_for_stored_state(
+                                    tmp_path,
+                                    ContextId(context.context_id),
+                                    lambda current: any(
+                                        item.returned_handle
                                         and item.outcome is OperationOutcome.SUCCEEDED
                                         and str(item.request.name)
                                         == "browser.page.wait_for_function"
-                                        for item in current.operations.operations
+                                        for item in current.operations
                                     ),
                                     what="the real browser wait to complete after its network response",
+                                )
+                                await wait_for_context_state(
+                                    host,
+                                    context_id=context.context_id,
+                                    predicate=lambda current: (
+                                        parked(current) and len(current.inferences) == 2
+                                    ),
+                                    what="the inference that is told the wait ended",
                                 )
                         if not native_child:
                             (pinned,) = tuple(
                                 item
-                                for item in ready.operations.operations
+                                for item in ready.operations
                                 if str(item.request.name) == "browser.page.evaluate"
                                 and expression_of(item) == scheduled
                             )
-                            # The page's own request after its call settled is the
-                            # session's, not that call's: no call's admission is
-                            # asked for it, yet the Context's permission decides it.
-                            assert network_sources[source_before_probe:] == []
-                            actual_pinned = host.services.runtime.resident_state(
-                                ContextId(context.context_id)
-                            ).operations.require(pinned.operation_id)
+                            actual_pinned = (
+                                await view_context(
+                                    host.services.runtime, ContextId(context.context_id)
+                                )
+                            ).operation(pinned.operation_id)
                             assert actual_pinned.phase is OperationPhase.SETTLED
                             assert actual_pinned.outcome is OperationOutcome.SUCCEEDED
                             assert actual_pinned.origin == pinned.origin
@@ -3510,26 +3415,40 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                             finished = await wait_for_context_state(
                                 host,
                                 context_id=context.context_id,
-                                predicate=lambda current: bool(current.steps)
-                                and current.steps[0].terminal is not None,
-                                what="the independent browser's bounded call to finish the original Step",
+                                predicate=lambda current: bool(current.code_run_ends),
+                                what="the independent browser's bounded call to finish the original CodeRun",
                             )
-                            assert finished.steps[0].terminal is not None
-                            assert finished.steps[0].terminal.error is None
-                            assert any(
+                            original = finished.code_run_ends[0]
+                            if current_none:
+                                # Withdrawing the Context's network changed the
+                                # authority the running CodeRun was admitted
+                                # under, so that CodeRun was cancelled.
+                                assert original.outcome is CodeRunOutcome.CANCELLED, (
+                                    original.outcome,
+                                    original.detail,
+                                )
+                                assert "execution authority changed" in (
+                                    original.detail
+                                ), original.detail
+                            else:
+                                assert original.outcome is CodeRunOutcome.SUCCEEDED, (
+                                    original.outcome,
+                                    original.detail,
+                                )
+                            assert current_none or any(
                                 str(item.request.name) == "browser.page.evaluate"
                                 and expression_of(item) == step_expression
                                 and item.outcome is OperationOutcome.SUCCEEDED
-                                for item in finished.operations.operations
+                                for item in finished.operations
                             )
-                        current = host.services.runtime.resident_state(
-                            ContextId(context.context_id)
+                        current = await view_context(
+                            host.services.runtime, ContextId(context.context_id)
                         )
                         assert not any(
                             isinstance(message.content, InteractionRequestContent)
                             and isinstance(message.content.request, ApprovalRequest)
                             and message.content.request.waits_for_decision
-                            for message in current.communication.messages
+                            for message in current.messages
                         )
                         assert (
                             ready.record.permission_goal_epoch
@@ -3538,8 +3457,8 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                     finally:
                         origin.release.set()
                         origin.release_step.set()
-                        current = host.services.runtime.resident_state(
-                            ContextId(context.context_id)
+                        current = await view_context(
+                            host.services.runtime, ContextId(context.context_id)
                         )
                         archived = await client.workspaces.archive(
                             owner,

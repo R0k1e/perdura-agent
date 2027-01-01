@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 import pytest
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.definition import Tool, tool_contract
 from perdura.abi.tool.handle import BaseHandle, HandleTool
@@ -93,13 +94,13 @@ class NarrowedMethodHandle(BaseHandle):
 def test_registering_a_tool_that_narrows_its_declared_call_is_refused() -> None:
     registry = PluginRegistry()
     with pytest.raises(ValueError):
-        registry.register_tool(_NarrowedPositionalTool, module="probe")
+        register_tool_classes(registry, "probe", tools=(_NarrowedPositionalTool,))
     assert registry.iter_tool_specs() == ()
 
 
 def test_registering_a_tool_that_answers_its_declared_call_is_accepted() -> None:
     registry = PluginRegistry()
-    registry.register_tool(_HonoredCallTool, module="probe")
+    register_tool_classes(registry, "probe", tools=(_HonoredCallTool,))
     assert [spec.qualified_name for spec in registry.iter_tool_specs()] == [
         "probe.honored"
     ]
@@ -110,5 +111,5 @@ def test_registering_a_handle_method_that_narrows_its_declared_call_is_refused()
 ):
     registry = PluginRegistry()
     with pytest.raises(ValueError):
-        registry.register_handle_class(NarrowedMethodHandle)
+        register_tool_classes(registry, "", handles=(NarrowedMethodHandle,))
     assert registry.list_handle_specs() == ()

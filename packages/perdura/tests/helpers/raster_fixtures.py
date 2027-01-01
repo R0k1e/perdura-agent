@@ -33,6 +33,21 @@ def solid_png(red: int, green: int, blue: int, *, side: int = 2) -> bytes:
     )
 
 
+def declared_png(width: int, height: int) -> bytes:
+    """A PNG whose header declares `width` x `height` and holds a few rows.
+
+    The decoder reads the declared size before any pixel, so this stands for
+    an image of any size without the bytes of one.
+    """
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", header)
+        + _chunk(b"IDAT", zlib.compress(b"\x00" * 64))
+        + _chunk(b"IEND", b"")
+    )
+
+
 TINY_PNG = solid_png(200, 30, 30)
 
-__all__ = ["TINY_PNG", "solid_png"]
+__all__ = ["TINY_PNG", "declared_png", "solid_png"]

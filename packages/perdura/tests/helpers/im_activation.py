@@ -41,6 +41,8 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    input_text,
+    return_expression,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -64,6 +66,7 @@ class FeishuDouble:
         self.greeting_texts: list[str] = []
         self.greeting_receipts: list[IMDirectConversation] = []
         self.ingress_consumed = asyncio.Event()
+        self.disconnected = asyncio.Event()
         self.send_entered = asyncio.Event()
         self.send_release = asyncio.Event()
         self.send_release.set()
@@ -78,7 +81,7 @@ class FeishuDouble:
         return None
 
     async def disconnect(self) -> None:
-        return None
+        self.disconnected.set()
 
     async def events(self) -> AsyncIterator[IMEvent]:
         while True:
@@ -219,15 +222,15 @@ def write_activation_report() -> str:
     return written_report_return(return_value=None).removesuffix("return\n")
 
 
+ACTIVATION_ASKED = "Activate the scanned profile."
 PARKED_MARKER = "parked-on-activation"
 SETTLED_MARKER = "settled-on-scan"
 
 TYPED_SETUP_TURN = execute_python_turn(
     "Set up the Feishu profile with typed credentials and wait for it.",
-    """setup = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_typed", app_secret="test-only")
-item = await work.create("Connect Feishu", refs=[me.context], done_when="A Feishu conversation is attached.")
-await item.start()
-await item.wait(setup)
+    """setup = comms.feishu.setup.begin(name="work", scope="context", app_id="cli_typed", app_secret="test-only")
+item = await work.create("Connect Feishu", refs=[], done_when="A Feishu conversation is attached.")
+state = await setup
 await suspend()
 """,
 )
@@ -235,7 +238,6 @@ await suspend()
 TYPED_ACTIVATE_TURN = execute_python_turn(
     "Activate the Feishu profile and wait on the activation.",
     f"""from pathlib import Path
-state = await setup.get()
 if state["status"] != "completed":
     raise RuntimeError(f"setup ended {{state}}")
 profile = next(p for p in await comms.list_configured() if p.name == "work")
@@ -249,9 +251,9 @@ for selection in ({{}}, {{"chat_id": "never-discovered"}}):
         activation_refusals.append("missing" if not selection else "unknown")
     else:
         raise AssertionError("Activation accepted a missing or undiscovered chat")
-activation = await profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
+activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
-await item.wait(activation)
+await item.update(waiting_for=activation)
 await suspend()
 """,
 )
@@ -266,7 +268,7 @@ await suspend()
 def typed_report_program() -> ExecutePythonTurn:
     return execute_python_turn(
         "Report the activation outcome.",
-        'outcome = await activation.get()\nassert await activation.get() == outcome\nawait item.complete()\nreport = {"activation_refusals": activation_refusals, "status": outcome["status"], "session": outcome["attached_session_id"], "verification_delivered": outcome["verification_delivered"], "verification_message_id": outcome["verification_message_id"]}\n'
+        'outcome = await activation\nassert await activation == outcome\nawait item.complete()\nreport = {"activation_refusals": activation_refusals, "status": outcome["status"], "session": outcome["attached_session_id"], "verification_delivered": outcome["verification_delivered"], "verification_message_id": outcome["verification_message_id"]}\n'
         + write_activation_report(),
     )
 
@@ -274,19 +276,23 @@ def typed_report_program() -> ExecutePythonTurn:
 TYPED_REPORT_TURN = typed_report_program()
 
 DELAYED_ACTIVATE_TURN = TYPED_ACTIVATE_TURN.replace(
-    'activation = await profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")',
-    """activation = await profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
+    'activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")',
+    """activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
+import asyncio
+# The provider holds the greeting until the test sees the park marker, so a
+# bounded wait expires first; stopping it leaves the activation running.
 try:
-    await activation.get()
-except Exception:
-    pending_read_refused = True
+    async with asyncio.timeout(1):
+        await activation
+except TimeoutError:
+    pending_wait_expired = True
 else:
-    raise AssertionError("An unacknowledged activation was already readable")""",
+    raise AssertionError("An unacknowledged activation already had its outcome")""",
 )
 
 DELAYED_REPORT_TURN = TYPED_REPORT_TURN.replace(
     'report = {"activation_refusals": activation_refusals,',
-    'report = {"pending_read_refused": pending_read_refused, "activation_refusals": activation_refusals,',
+    'report = {"pending_wait_expired": pending_wait_expired, "activation_refusals": activation_refusals,',
 )
 
 # The scanned flow records every refusal instead of failing its Step, so the
@@ -294,23 +300,20 @@ DELAYED_REPORT_TURN = TYPED_REPORT_TURN.replace(
 SPARE_SETUP_TURN = execute_python_turn(
     "Set up a spare Feishu profile first, then wait for it.",
     """trace = []
-spare = await comms.feishu.setup.begin(name="spare", scope="context", app_id="cli_spare", app_secret="test-only")
-item = await work.create("Connect Feishu", refs=[me.context], done_when="A Feishu conversation is attached.")
-await item.start()
-await item.wait(spare)
+spare = comms.feishu.setup.begin(name="spare", scope="context", app_id="cli_spare", app_secret="test-only")
+item = await work.create("Connect Feishu", refs=[], done_when="A Feishu conversation is attached.")
+trace.append(["spare", (await spare)["status"]])
 await suspend()
 """,
 )
 
 SCAN_TURN = execute_python_turn(
     "Start the QR setup of the work profile and wait for the scan.",
-    """trace.append(["spare", (await spare.get())["status"]])
-setup = await comms.feishu.setup.begin(name="work", scope="context")
-trace.append(["challenge", (await setup.get())["status"]])
-settled = await setup.settle()
+    """setup = comms.feishu.setup.begin(name="work", scope="context")
+trace.append(["challenge", (await setup)["status"]])
+settled = setup.settle()
 from pathlib import Path
 (Path(me.agentdir) / "settled-on-scan").write_text("settled", encoding="utf-8")
-await item.wait(settled)
 await suspend()
 """,
 )
@@ -318,7 +321,7 @@ await suspend()
 SCANNED_ACTIVATE_TURN = execute_python_turn(
     "Activate the scanned profile and wait on the activation.",
     f"""from pathlib import Path
-trace.append(["setup", (await settled.get())["status"]])
+trace.append(["setup", (await settled)["status"]])
 profile = next(p for p in await comms.list_configured() if p.name == "work")
 activation = None
 try:
@@ -332,12 +335,12 @@ try:
             activation_refusals.append("missing" if not selection else "unknown")
         else:
             raise AssertionError("Activation accepted a missing or undiscovered chat")
-    activation = await profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
+    activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
 except Exception as error:
     trace.append(["activate", type(error).__name__, str(error)[:300]])
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
 if activation is not None:
-    await item.wait(activation)
+    await item.update(waiting_for=activation)
     await suspend()
 """,
 )
@@ -346,12 +349,12 @@ if activation is not None:
 BOT_FIRST_ACTIVATE_TURN = execute_python_turn(
     "Activate the verified setup person and wait for provider acknowledgement.",
     f"""from pathlib import Path
-trace.append(["setup", (await settled.get())["status"]])
+trace.append(["setup", (await settled)["status"]])
 profile = next(p for p in await comms.list_configured() if p.name == "work")
 activation_refusals = []
-activation = await profile.activate_for_context(greeting="连接成功。")
+activation = profile.activate_for_context(greeting="连接成功。")
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
-await item.wait(activation)
+await item.update(waiting_for=activation)
 await suspend()
 """,
 )
@@ -364,7 +367,7 @@ await suspend()
 def scanned_report_program() -> ExecutePythonTurn:
     return execute_python_turn(
         "Report the activation and greet the person in the attached conversation.",
-        'report = {"trace": trace, "activation_refusals": activation_refusals}\ntry:\n    outcome = await activation.get()\n    assert await activation.get() == outcome\n    report["status"] = outcome["status"]\n    report["session"] = outcome["attached_session_id"]\n    report["verification_message_id"] = outcome["verification_message_id"]\n    report["setup_person_conversation"] = outcome["setup_person_conversation"]\n    session = next(\n        s for s in await profile.sessions() if s.session_id == outcome["attached_session_id"]\n    )\n    await session.send("Connected.")\n    report["sent"] = True\n    await item.complete()\nexcept Exception as error:\n    report["error"] = f"{type(error).__name__}: {str(error)[:300]}"\n'
+        'report = {"trace": trace, "activation_refusals": activation_refusals}\ntry:\n    outcome = await activation\n    assert await activation == outcome\n    report["status"] = outcome["status"]\n    report["session"] = outcome["attached_session_id"]\n    report["verification_message_id"] = outcome["verification_message_id"]\n    report["setup_person_conversation"] = outcome["setup_person_conversation"]\n    session = next(\n        s for s in await profile.sessions() if s.session_id == outcome["attached_session_id"]\n    )\n    await session.send("Connected.")\n    report["sent"] = True\n    await item.complete()\nexcept Exception as error:\n    report["error"] = f"{type(error).__name__}: {str(error)[:300]}"\n'
         + write_activation_report(),
     )
 
@@ -407,8 +410,10 @@ async def marked(
 
 
 class ActivationInference(QueuedInferenceServer):
-    def __init__(self, turns, activation_turn, report_turn):
+    def __init__(self, turns, activation_turn, report_turn, *, asked: str = ""):
         super().__init__(turns)
+        # What the input that the activation turn answers says.
+        self._activation_asked = asked
         self._responses = deque(turns)
         self.activation_turn = activation_turn
         self.report_turn = report_turn
@@ -433,19 +438,37 @@ class ActivationInference(QueuedInferenceServer):
                 )
         return turn
 
+    def _answer_outside_the_script(self, request):
+        response = super()._answer_outside_the_script(request)
+        if (
+            response is None
+            and self._responses
+            and self._responses[0] is self.activation_turn
+            and self._activation_asked not in input_text(request.payload)
+        ):
+            return "Nobody asked for the activation yet."
+        if response is None and self.report_requested.is_set() and not self._responses:
+            # Messages the bound conversation sends after the report wake the
+            # Agent again; it only notes them.
+            return "The conversation is attached."
+        return response
+
+
+def parked(turn: ExecutePythonTurn) -> ExecutePythonTurn:
+    """A turn whose code ends its inference where it used to wait for a wake.
+
+    The code's handles stay in the Context's namespace; their end wakes the
+    Agent again, and its next inference answers with the next turn.
+    """
+
+    return turn.replace("await suspend()", return_expression())
+
 
 @asynccontextmanager
-async def activation_host(store_root, monkeypatch, turns, report_turn):
+async def activation_host(store_root, monkeypatch, turns, report_turn, *, asked=""):
+    native_turns = tuple(parked(turn) for turn in turns)
     with ActivationInference(
-        (
-            *turns,
-            report_turn,
-            execute_python_turn(
-                "Finish the Goal after recording the activation.", "return True"
-            ),
-        ),
-        turns[-1],
-        report_turn,
+        (*native_turns, report_turn), native_turns[-1], report_turn, asked=asked
     ) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:

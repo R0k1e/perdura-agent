@@ -16,7 +16,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.queued_inference import execute_python_turn
+from helpers.queued_inference import execute_python_turn, return_expression
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -26,12 +26,9 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     prepared_constructor_problem,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.sandbox"),
-    pytest.mark.skipif(
-        sys.platform != "linux", reason="bubblewrap is the Linux boundary"
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="bubblewrap is the Linux boundary"
+)
 
 _REPORT_OWN_PROCESS = execute_python_turn(
     "Reporting what this Step's process sees.",
@@ -45,7 +42,9 @@ report = {
 }""",
 )
 
-_RETURN_REPORT = execute_python_turn("Returning the report.", "return report")
+_RETURN_REPORT = execute_python_turn(
+    "Returning the report.", return_expression("report")
+)
 
 
 @pytest.mark.anyio

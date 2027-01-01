@@ -12,15 +12,15 @@ vi.mock("@/app/useConnectionApi", async () => {
   return { useConnectionApi: () => ({ connectionId: "remote", api: createApiClient("https://remote.example") }) };
 });
 
-const application = (id: string, title: string, unavailable: string | null) => ({ context_id: "owner", run_id: null, id, title, src: `/bridge/v1/contexts/grant/owner/plugins/${id}/ui.html`, content_revision: 3, icon: null, plugin_name: id, plugin_version: "1.0.0", bridge: null, unavailable_reason: unavailable });
+const application = (id: string, title: string, unavailable: string | null) => ({ context_id: "owner", inference_id: null, id, title, src: `/bridge/v1/contexts/grant/owner/plugins/${id}/ui.html`, content_revision: 3, icon: null, plugin_name: id, plugin_version: "1.0.0", bridge: null, unavailable_reason: unavailable });
 
-async function render(items: readonly ReturnType<typeof application>[], applicationId: string | null, runId: string | null = null) {
+async function render(items: readonly ReturnType<typeof application>[], applicationId: string | null, inferenceId: string | null = null) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify({ context_id: "owner", cursor: "cursor", observed_at: 1, items }), { headers: { "content-type": "application/json" } }));
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const onNavigate = vi.fn();
-  const target = { connectionId: "remote", contextId: "owner", runId };
+  const target = { connectionId: "remote", contextId: "owner", inferenceId };
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(<QueryClientProvider client={client}><WorkApplicationsRoute target={target} applicationId={applicationId} onNavigate={onNavigate} /></QueryClientProvider>));
@@ -33,7 +33,7 @@ describe("native Context applications", () => {
   it("renders the first application in place through the shared Frame, reading the exact Run's descriptors", async () => {
     const view = await render([application("reports", "Reports", null)], null, "run-one");
     await view.shown(() => expect(view.container.querySelector(".personal-application-title")?.textContent).toBe("Reports"));
-    expect(view.fetch.mock.calls[0]?.[0]).toBe("https://remote.example/ui-api/v1/contexts/owner/applications?run_id=run-one");
+    expect(view.fetch.mock.calls[0]?.[0]).toBe("https://remote.example/ui-api/v1/contexts/owner/applications?inference_id=run-one");
     expect(view.container.querySelector("iframe")?.getAttribute("src")).toBe("https://remote.example/bridge/v1/contexts/grant/owner/plugins/reports/ui.html?_perdura_rev=3");
     expect(view.container.querySelector(".personal-application-title")?.textContent).toBe("Reports");
     expect(view.container.querySelector('[aria-haspopup="listbox"]')).toBeNull();

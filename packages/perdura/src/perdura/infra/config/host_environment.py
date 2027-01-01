@@ -51,8 +51,6 @@ from perdura.abi.execution.process_environment import (
     PERDURA_LOOP_WATCHDOG_STALL_SECONDS_ENV,
     PERDURA_PATCH_CONFIG_PATH_ENV,
     PERDURA_RUNTIME_IDENTITY_ENV,
-    PERDURA_ZMQ_CMD_ADDR_ENV,
-    PERDURA_ZMQ_EVT_ADDR_ENV,
     PROXY_ENVIRONMENT_NAMES,
     HostExecutionSnapshot,
 )
@@ -185,16 +183,6 @@ HOST_ENVIRONMENT_CONTRACT: tuple[HostEnvironmentVariable, ...] = (
         name=PERDURA_LOOP_WATCHDOG_STALL_SECONDS_ENV,
         boundary=HostEnvironmentBoundary.DIAGNOSTICS,
         purpose="Seconds of event-loop stall before the watchdog reports.",
-    ),
-    HostEnvironmentVariable(
-        name=PERDURA_ZMQ_CMD_ADDR_ENV,
-        boundary=HostEnvironmentBoundary.SANDBOX_HANDSHAKE,
-        purpose="Command socket address the Host hands its sandbox child.",
-    ),
-    HostEnvironmentVariable(
-        name=PERDURA_ZMQ_EVT_ADDR_ENV,
-        boundary=HostEnvironmentBoundary.SANDBOX_HANDSHAKE,
-        purpose="Event socket address the Host hands its sandbox child.",
     ),
     HostEnvironmentVariable(
         name=PERDURA_PATCH_CONFIG_PATH_ENV,

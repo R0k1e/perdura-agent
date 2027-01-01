@@ -1,4 +1,7 @@
-"""Perdura's own authority in the one delivery entry, for a message from outside.
+"""Perdura's own authority in the one delivery entry.
+
+It serves a message from outside, and the sends and delegations of CodeRuns,
+whose operation the conversation dispatcher has already checked.
 
 An inbound IM message reaches the Context its conversation is bound to. When
 that Context is in a workspace Perdura reclaimed, the message restores the
@@ -15,8 +18,8 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.workspace_restore import WorkspaceRestorePorts
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
@@ -24,7 +27,7 @@ from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 
 class InboundWorkspaceContexts(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
 
     async def read_command_receipt(
         self, context_id: ContextId, command_id: CommandId
@@ -45,13 +48,14 @@ class InboundWorkspaces:
 
     It is both the entry's sender and its restore ports: an inbound message has
     no caller of its own, and its conversation binding already chose the
-    Context it reaches.
+    Context it reaches. A CodeRun's send or delegation reaches only an Agent
+    directly below its own, which its caller checks before the entry restores.
     """
 
     coordinator: ContextAdmissionCoordinator
     contexts: InboundWorkspaceContexts
     commands: InboundWorkspaceCommands
-    lineage_for_held: Callable[[ContextState], Awaitable[ContextLineage]]
+    lineage_for_held: Callable[[ContextNow], Awaitable[ContextLineage]]
     directory: Callable[[], ContextDirectory]
     clock: Callable[[], OccurredAt]
     deadline: Callable[[], LocalDeadline]
@@ -82,15 +86,15 @@ class InboundWorkspaces:
     def command_time(self) -> OccurredAt:
         return self.clock()
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return await self.contexts.snapshot(context_id)
+    async def now(self, context_id: ContextId) -> ContextNow:
+        return await self.contexts.now(context_id)
 
     async def receipt(
         self, context_id: ContextId, command_id: CommandId
     ) -> CommandCommitReceipt | None:
         return await self.contexts.read_command_receipt(context_id, command_id)
 
-    async def lineage(self, state: ContextState) -> ContextLineage:
+    async def lineage(self, state: ContextNow) -> ContextLineage:
         return await self.lineage_for_held(state)
 
     async def submit(self, context_id: ContextId, command: Command) -> None:

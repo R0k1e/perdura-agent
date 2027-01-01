@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -19,15 +20,23 @@ from perdura.api.http.transport_authority import (
 from perdura.app.application_boundary import BoundarySourcePlane, MutationCallContext
 from perdura.app.application_services import ApplicationServices
 from perdura.app.health import HealthApplicationService
-from perdura.app.plugin.service import PluginApplicationService
-from perdura.app.plugin_port_use_cases import PluginPortApplicationService
-from perdura.app.setup_dashboard_service import SetupApplicationServicePort
+from perdura.app.plugin.use_cases import PluginUseCases
+from perdura.app.plugin_port_use_cases import PluginPortUseCases
+from perdura.app.setup_dashboard_service import SetupApplicationService
 from perdura.app.webhook_use_cases import WebhookIngressAuthenticator
 from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _EXPECTED_AUTH_REJECTIONS = frozenset({401, 403})
+_PAIRING_PATH_PATTERN = re.compile(
+    r"^(/ui-api/v1/(?:auth|backend)/pairing/)([^/]+)(/.*)?$"
+)
+
+
+def _access_log_path(path: str) -> str:
+    """Redact bearer-equivalent pairing handles from HTTP access log paths."""
+    return _PAIRING_PATH_PATTERN.sub(r"\1[redacted]\3", path)
 
 
 def _access_log_level(status_code: int | None, *, raised: bool) -> str:
@@ -71,7 +80,7 @@ def get_server_state(request: Request) -> HostServerState:
     return _require_server_state_from_app(request.app)
 
 
-def get_setup_service(request: Request) -> SetupApplicationServicePort:
+def get_setup_service(request: Request) -> SetupApplicationService:
     return get_server_state(request).services.setup
 
 
@@ -79,11 +88,11 @@ def get_health_service(request: Request) -> HealthApplicationService:
     return get_server_state(request).services.health
 
 
-def get_plugin_port_use_cases(request: Request) -> PluginPortApplicationService:
+def get_plugin_port_use_cases(request: Request) -> PluginPortUseCases:
     return get_server_state(request).services.plugin_ports
 
 
-def get_plugin_use_cases(request: Request) -> PluginApplicationService:
+def get_plugin_use_cases(request: Request) -> PluginUseCases:
     return get_server_state(request).services.plugins
 
 
@@ -95,14 +104,14 @@ def get_webhook_authenticator(request: Request) -> WebhookIngressAuthenticator:
     return get_server_state(request).webhook_authenticator
 
 
-SetupServiceDep = Annotated[SetupApplicationServicePort, Depends(get_setup_service)]
+SetupServiceDep = Annotated[SetupApplicationService, Depends(get_setup_service)]
 HealthServiceDep = Annotated[HealthApplicationService, Depends(get_health_service)]
 PluginPortUseCasesDep = Annotated[
-    PluginPortApplicationService,
+    PluginPortUseCases,
     Depends(get_plugin_port_use_cases),
 ]
 PluginUseCasesDep = Annotated[
-    PluginApplicationService,
+    PluginUseCases,
     Depends(get_plugin_use_cases),
 ]
 ApplicationServicesDep = Annotated[
@@ -239,7 +248,7 @@ class RequestIdMiddleware:
                     _access_log_level(status_code, raised=raised),
                     "http.access method={} path={} status={} duration_ms={} client={}",
                     request.method,
-                    request.url.path,
+                    _access_log_path(request.url.path),
                     status_code if status_code is not None else "-",
                     f"{(time.perf_counter() - started_at) * 1000.0:.1f}",
                     client,

@@ -8,7 +8,6 @@ from perdura.abi.temporal import (
     admit_duration_seconds,
     admit_instant_datetime,
     admit_instant_epoch_seconds,
-    drop_explicit_utc_offset,
     render_iso_timestamp,
 )
 from perdura.infra.temporal import (
@@ -116,45 +115,6 @@ def test_render_compact_timestamp_uses_target_timezone() -> None:
     )
 
     assert rendered == "2026-06-07 08:00 CST"
-
-
-def test_drop_explicit_utc_offset_removes_a_positive_offset() -> None:
-    localized = render_iso_timestamp(
-        datetime(2026, 6, 7, 0, 0, 0, tzinfo=UTC).timestamp(),
-        timezone_name="Asia/Kolkata",
-    )
-
-    assert localized == "2026-06-07T05:30:00+05:30"
-    assert drop_explicit_utc_offset(localized) == "2026-06-07T05:30:00"
-
-
-def test_drop_explicit_utc_offset_removes_the_utc_offset_too() -> None:
-    localized = render_iso_timestamp(
-        datetime(2026, 6, 7, 0, 0, 0, tzinfo=UTC).timestamp(),
-        timezone_name=None,
-    )
-
-    assert localized == "2026-06-07T00:00:00+00:00"
-    assert drop_explicit_utc_offset(localized) == "2026-06-07T00:00:00"
-
-
-def test_drop_explicit_utc_offset_performs_no_second_conversion() -> None:
-    """The wall-clock fields are unchanged; only the offset suffix is removed."""
-
-    localized = render_iso_timestamp(
-        datetime(2026, 6, 7, 0, 0, 0, tzinfo=UTC).timestamp(),
-        timezone_name="Asia/Shanghai",
-    )
-    stripped = drop_explicit_utc_offset(localized)
-
-    assert datetime.fromisoformat(stripped) == datetime.fromisoformat(
-        localized
-    ).replace(tzinfo=None)
-
-
-def test_drop_explicit_utc_offset_rejects_a_naive_value() -> None:
-    with pytest.raises(ValueError, match="explicit timezone"):
-        drop_explicit_utc_offset("2026-06-07T00:00:00")
 
 
 def test_start_of_local_day_timestamp_uses_target_timezone() -> None:

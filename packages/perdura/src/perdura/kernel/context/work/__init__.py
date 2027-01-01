@@ -1,1 +1,1 @@
-"""Pure WorkItem graph and wait domain owned by one Job."""
+"""Pure WorkItem graph domain owned by one Job."""

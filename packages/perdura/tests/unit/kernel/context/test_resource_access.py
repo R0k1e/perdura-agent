@@ -25,7 +25,7 @@ def test_context_control_grants_have_explicit_node_or_subtree_extent(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             resource_grants=(
                 ContextResourceGrant(
@@ -44,7 +44,7 @@ def test_context_control_grants_have_explicit_node_or_subtree_extent(
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
     )
     assert (
         context_resource_access(
@@ -86,14 +86,14 @@ def test_context_grants_do_not_infer_containment_authority_or_expand_resource_gr
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
     )
     child = ContextRecord(
         context_id=ContextId("child"),
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
     )
     assert (
         context_resource_access(
@@ -128,7 +128,7 @@ def test_memory_sharing_is_explicit_and_revocable_without_changing_ancestry():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Personal",
-        goal="",
+        instructions="",
     )
     child = ContextId("child")
     assert context_resource_access(source, child, SharedContextResource.MEMORY) is None
@@ -168,7 +168,7 @@ def test_export_grants_name_one_immutable_resource():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Research",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(resource_grants=(grant,)),
     )
     assert (

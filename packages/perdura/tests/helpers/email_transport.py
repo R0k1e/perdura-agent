@@ -22,7 +22,7 @@ from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailAdapterFactory,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import SecretBindingId
 
 from helpers.plugin_acquisition_context import context as acquisition_context

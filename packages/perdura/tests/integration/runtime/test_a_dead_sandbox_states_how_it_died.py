@@ -1,57 +1,55 @@
-"""A Step whose sandbox died, or was killed at its deadline, states how.
+"""A CodeRun whose sandbox died states how.
 
-Real Tasks run code that prints and then kills its own process, or outlasts a
-short compute deadline. The committed failure keeps the fixed signature the
-consecutive-failure ceiling and the residency recovery match, and beside it
-states the exit and the bound to the Agent; what the code printed is the
-Step's own recorded output. The next Step's prompt holds that statement.
+Real Contexts run code that prints and then kills its own process. The
+CodeRun settles interrupted with a statement of the signal, the next
+inference reads that statement, and deaths by different signals are one
+failure to the no-progress ceiling.
 """
 
 from __future__ import annotations
 
+import json
 import signal
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anyio
 import pytest
-import yaml
+from helpers.context_completion import RunOutcomeStatus
+from helpers.http_app import (
+    open_test_http_client,
+    read_test_context_step_detail,
+    read_test_context_steps,
+)
 from helpers.queued_inference import ExecutePythonTurn, execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
-from helpers.runtime_budgets import DEFAULT_MAX_SYSTEM_RECOVERY_RESTARTS
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_killing_inference import write_runtime_overlay
-from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.execution.execution_identity import derive_step_terminal_message_id
-from perdura.kernel.execution.models import (
-    ErrorCategory,
-    StepError,
-    StepTerminalKind,
+from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
+from perdura.infra.inbox.scheduler import ExecuteCodeRun, SettleCodeRunCallback
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
 )
-from perdura.kernel.execution.sandbox_errors import (
-    EXEC_DEADLINE_STEP_ERROR_LOCATION,
-    EXEC_DEADLINE_STEP_ERROR_SUMMARY,
-    SANDBOX_DEATH_STEP_ERROR_LOCATION,
-    SANDBOX_DEATH_STEP_ERROR_SUMMARY,
-    is_dead_residency_error,
-)
-from perdura.kernel.run.projections import StepProjection
-from perdura.sdk import ContextExecutionStatus
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.rows import CODE_RUN_RECORD
+from perdura.kernel.execution.sandbox_errors import SANDBOX_DEATH_STEP_ERROR_LOCATION
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
     local_launch_effect,
 )
 
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
-
 _PRINTED_BEFORE_THE_SIGNAL = "printed-before-the-signal"
-_PRINTED_BEFORE_THE_DEADLINE = "printed-before-the-deadline"
-# The compute deadline and the grace before the kill, set through the Instance
-# Step-execution settings production reads. Every Step's code makes a call at
-# its start, so the deadline stays above the reserve plus the minimum a call
-# needs to run at all inside a Step (`syscall_budget`, 6 s together).
-_COMPUTE_DEADLINE_SECONDS = 8.5
-_STOP_GRACE_SECONDS = 1.0
 
-_RETURN = execute_python_turn("Returning after the failure.", 'return "recovered"')
+_RETURN = execute_python_turn(
+    "Returning after the failure.", '"recovered"  # perdura-test: report returned'
+)
 
 
 @local_launch_effect(
@@ -71,7 +69,7 @@ os.kill(os.getpid(), signal.{signal_name})""",
     )
 
 
-# The same code every Step, so a repeated death is a repeated observation: the
+# The same code every CodeRun, so a repeated death is a repeated observation: the
 # signal is chosen by how many deaths the working directory has already seen.
 _DIES_BY_THE_NEXT_SIGNAL = execute_python_turn(
     "Printing, then ending this process.",
@@ -89,150 +87,73 @@ os.kill(os.getpid(), chosen)""",
 )
 
 
-# Ignores the timer signal that raises the deadline's stop into the code, so
-# no stop is ever raised and only the kill that follows the grace ends it.
-# Catching the raised stop cannot promise that: a tick that lands on the loop's
-# jump back, outside the handler, ends the code by the stop instead, which is
-# the other, kept-process outcome.
-_OUTLASTS_THE_DEADLINE = execute_python_turn(
-    "Printing, then computing past the deadline.",
-    f"""import signal, sys
-signal.signal(signal.SIGALRM, signal.SIG_IGN)
-print("{_PRINTED_BEFORE_THE_DEADLINE}")
-sys.stdout.flush()
-while True:
-    pass""",
-)
+def _code_runs(run: RecordedRun) -> tuple[CodeRunSettlement, ...]:
+    """The Context's CodeRun settlements in submission order."""
 
-
-def _failed(step: StepProjection) -> StepError:
-    assert step.terminal is not None
-    assert step.terminal.error is not None, step.terminal
-    return step.terminal.error
-
-
-def _printed(step: StepProjection) -> str:
-    assert step.execution is not None
-    return step.execution.text_output.display
-
-
-def _assert_exact_execution_origins(run: RecordedRun) -> None:
-    for step in run.steps():
-        invocation = run.state.run(step.run_id)
-        assert invocation.attempt is not None
-        assert step.context_id == run.context_id
-        assert step.attempt <= invocation.attempt
-        assert step.terminal_message_id == derive_step_terminal_message_id(
-            step.started_message_id
-        )
-        if step.execution is None:
-            continue
-        runtime = step.execution.runtime_context.decode()
-        assert (runtime.context_id, runtime.run_id, runtime.step_id, runtime.step) == (
-            run.context_id,
-            step.run_id,
-            step.step_id,
-            step.seq,
-        )
-
-
-async def _statement_reached_the_next_step(
-    run: RecordedRun, error: StepError, printed: str, *, next_step: int
-) -> None:
-    results = await run.call_results(run.steps()[next_step].step_id)
-    assert any(error.agent_sentence in result for result in results), (
-        next_step,
-        results,
+    return tuple(
+        settlement
+        for record in run.state.code_runs
+        if (settlement := run.state.code_run_end(record.code_run_id)) is not None
     )
-    assert any(printed in result for result in results), (next_step, results)
+
+
+def _request_after(run: RecordedRun, settlement: CodeRunSettlement) -> str:
+    """The Provider request whose input is this CodeRun's settlement."""
+
+    inputs = [
+        json.dumps(payload["messages"][-1]["content"])
+        for payload in run.inference.received_payloads
+        if isinstance(payload, dict)
+        and str(settlement.claim.code_run_id) in str(payload["messages"][-1]["content"])
+    ]
+    assert inputs, settlement
+    return inputs[0]
 
 
 @pytest.mark.anyio
-async def test_a_dead_sandbox_states_its_signal_and_a_deadline_kill_its_bound(
+async def test_a_dead_sandbox_states_its_signal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One Run: a sandbox that kills itself, then a Step killed at its deadline.
+    """A sandbox that kills itself interrupts its CodeRun and says how it died.
 
-    Each failure is stated on its own Step, what each Step printed is that
-    Step's own output, and each statement reaches the Step after it.
+    The inference that reads the settlement is given that statement.
     """
 
-    store_root = tmp_path / "instance"
-    store_root.mkdir(parents=True, exist_ok=True)
-    instance_config_path(store_root).write_text(
-        yaml.safe_dump(
-            {
-                "runtime": {
-                    "step_execution": {
-                        "runtime_operation_timeout_seconds": (
-                            _COMPUTE_DEADLINE_SECONDS
-                        ),
-                        "compute_stop_grace_seconds": _STOP_GRACE_SECONDS,
-                        "decision_phase_timeout_seconds": 60.0,
-                    }
-                }
-            },
-            sort_keys=True,
-        ),
-        encoding="utf-8",
-    )
     run = await run_and_record(
-        store_root,
+        tmp_path / "instance",
         monkeypatch,
-        (_dies_by("SIGKILL"), _OUTLASTS_THE_DEADLINE, _RETURN),
-        task="end the sandbox process once, then compute past the deadline once",
+        (_dies_by("SIGKILL"), _RETURN),
+        task="end the sandbox process once",
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    died, recovered = _code_runs(run)
+    assert died.outcome is CodeRunOutcome.INTERRUPTED, died
+    assert signal.SIGKILL.name in died.detail, died.detail
+    # The instance's paths are not the Agent's.
+    assert str(run.store_root) not in died.detail, died.detail
+    assert json.dumps(died.detail)[1:-1] in _request_after(run, died)
+    assert recovered.outcome is CodeRunOutcome.SUCCEEDED, (
+        recovered.detail,
+        recovered.exception_type,
+        recovered.stdout_tail,
     )
-    _assert_exact_execution_origins(run)
-    died, killed, _recovered = run.steps()
-
-    # The sandbox that ended itself states its signal.
-    death = _failed(died)
-    assert death.category is ErrorCategory.SANDBOX_FAILED, ("signal", death)
-    assert death.location == SANDBOX_DEATH_STEP_ERROR_LOCATION, death.developer.summary
-    assert death.developer.summary == SANDBOX_DEATH_STEP_ERROR_SUMMARY, (
-        "signal",
-        death,
-    )
-    assert is_dead_residency_error(death), ("signal", death)
-    assert death.expected is True, ("signal", death)
-    assert signal.SIGKILL.name in death.agent_sentence, ("signal", death)
-    assert _PRINTED_BEFORE_THE_SIGNAL in _printed(died), ("signal", _printed(died))
-    # The sandbox's own stderr and the instance's paths are not the Agent's.
-    assert str(run.store_root) not in death.agent_sentence, ("signal", death)
-    await _statement_reached_the_next_step(
-        run, death, _PRINTED_BEFORE_THE_SIGNAL, next_step=1
-    )
-
-    # The Step killed at its deadline states the bound that applied.
-    deadline = _failed(killed)
-    assert deadline.category is ErrorCategory.RESOURCE_EXHAUSTED, ("deadline", deadline)
-    assert deadline.location == EXEC_DEADLINE_STEP_ERROR_LOCATION, (
-        "deadline",
-        deadline,
-    )
-    assert deadline.developer.summary == EXEC_DEADLINE_STEP_ERROR_SUMMARY, (
-        "deadline",
-        deadline,
-    )
-    assert is_dead_residency_error(deadline), ("deadline", deadline)
-    assert deadline.expected is True, ("deadline", deadline)
-    assert f"{_COMPUTE_DEADLINE_SECONDS:g}" in deadline.agent_sentence, (
-        "deadline",
-        deadline,
-    )
-    assert deadline.agent_sentence != deadline.developer.summary, ("deadline", deadline)
-    assert _PRINTED_BEFORE_THE_DEADLINE in _printed(killed), (
-        "deadline",
-        _printed(killed),
-    )
-    await _statement_reached_the_next_step(
-        run, deadline, _PRINTED_BEFORE_THE_DEADLINE, next_step=2
-    )
+    # The Dashboard's error of the dead CodeRun says where; a live one has none.
+    context_id = ContextId(run.result.context_id)
+    async with open_test_http_client(run.store_root):
+        errors = [
+            (
+                await read_test_context_step_detail(
+                    run.store_root, context_id, item.step_id
+                )
+            ).error
+            for item in await read_test_context_steps(run.store_root, context_id)
+        ]
+    assert [None if error is None else error.location for error in errors] == [
+        SANDBOX_DEATH_STEP_ERROR_LOCATION,
+        None,
+    ], errors
 
 
 @pytest.mark.anyio
@@ -241,39 +162,121 @@ async def test_deaths_by_different_signals_are_one_signature(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signals = (signal.SIGKILL, signal.SIGTERM, signal.SIGABRT, signal.SIGQUIT)
-    # A Run ended by the limit may be restarted by system recovery, so the
-    # script holds the same deaths for every attempt it could make.
-    attempts = DEFAULT_MAX_SYSTEM_RECOVERY_RESTARTS + 1
     write_runtime_overlay(
-        tmp_path / "instance", {"step_execution": {"max_steps_without_progress": 3}}
+        tmp_path / "instance", {"execution": {"max_code_runs_without_progress": 3}}
     )
     run = await run_and_record(
         tmp_path / "instance",
         monkeypatch,
-        (_DIES_BY_THE_NEXT_SIGNAL,) * (len(signals) * attempts),
+        # The limit leaves the model only a reply.
+        (*(_DIES_BY_THE_NEXT_SIGNAL,) * len(signals), "The sandbox keeps dying."),
         task="end the sandbox process four ways",
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.FAILED
-    _assert_exact_execution_origins(run)
-    first_attempt = run.steps()[: len(signals)]
-    assert len({step.attempt for step in first_attempt}) == 1
-    errors = [_failed(step) for step in first_attempt]
-    assert {error.location for error in errors} == {SANDBOX_DEATH_STEP_ERROR_LOCATION}
-    assert {error.category for error in errors} == {ErrorCategory.SANDBOX_FAILED}
-    for error, each in zip(errors, signals, strict=True):
-        assert each.name in error.agent_sentence
-    assert errors[0].agent_sentence != errors[1].agent_sentence
-    assert {error.developer.summary for error in errors} == {
-        SANDBOX_DEATH_STEP_ERROR_SUMMARY
-    }
+    deaths = _code_runs(run)
+    assert [item.outcome for item in deaths] == [CodeRunOutcome.INTERRUPTED] * len(
+        signals
+    ), deaths
+    for death, each in zip(deaths, signals, strict=True):
+        assert each.name in death.detail, (
+            each,
+            [(item.detail, item.stdout_tail) for item in deaths],
+        )
     # Four statements, one observation: the first is new, and the third repeat
-    # reached the no-progress limit and ended the attempt.
-    assert [step.terminal.kind for step in first_attempt if step.terminal] == [
-        StepTerminalKind.FAILED
-    ] * len(signals)
+    # reached the no-progress limit, so the model was asked once more with no
+    # code tool.
     assert [
-        step.terminal.progress.streak
-        for step in first_attempt
-        if step.terminal and step.terminal.progress
-    ] == [0, 1, 2, 3]
+        None if item.progress is None else item.progress.streak for item in deaths
+    ] == [0, 1, 2, 3], deaths
+    assert deaths[-1].progress_limited is True, deaths[-1]
+    assert run.inference.request_count == len(signals) + 1
+    assert not run.inference.received_payloads[-1].get("tools")
+
+
+def _third_was_claimed(rows: RowReader) -> bool:
+    records = rows.all(CODE_RUN_RECORD)
+    return len(records) == 3 and all(item.claim_id is not None for item in records)
+
+
+@pytest.mark.anyio
+async def test_code_after_a_death_never_reaches_the_dead_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next program arrives while the dead CodeRun still leaves.
+
+    Its settlement is committed, so the model answers at once. The dead CodeRun
+    leaves only after the next one is claimed.
+    """
+
+    open_process = ContextCodeRuntimeFactory.__call__
+    held: list[CodeRunClaim] = []
+
+    @asynccontextmanager
+    async def open_held_process(
+        self: ContextCodeRuntimeFactory,
+        first_submission: CodeRunSubmission,
+        *,
+        file_policy: CurrentFilePolicy,
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        contexts = self.runtime.contexts
+        owner = first_submission.context_id
+        async with open_process(
+            self, first_submission, file_policy=file_policy
+        ) as execute:
+            run_code = type(execute).__call__
+
+            async def leave_after_the_next_claim(
+                runs: ExecuteCodeRun,
+                submission: CodeRunSubmission,
+                claim: CodeRunClaim,
+                settle: SettleCodeRunCallback,
+            ) -> CodeRunSettlement:
+                settlement = await run_code(runs, submission, claim, settle)
+                if settlement.outcome is CodeRunOutcome.INTERRUPTED and not held:
+                    held.append(claim)
+                    subscription = contexts.subscribe(owner)
+                    try:
+                        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                            while True:
+                                if await contexts.read(owner, _third_was_claimed):
+                                    break
+                                await subscription.receive()
+                    finally:
+                        await subscription.aclose()
+                return settlement
+
+            with monkeypatch.context() as patch:
+                patch.setattr(type(execute), "__call__", leave_after_the_next_claim)
+                yield execute
+
+    monkeypatch.setattr(ContextCodeRuntimeFactory, "__call__", open_held_process)
+    run = await run_and_record(
+        tmp_path / "instance",
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Binding a value and marking this process.",
+                "import sys\nkept = 'bound'\nsys.marked_before_the_death = True",
+            ),
+            _dies_by("SIGKILL"),
+            execute_python_turn(
+                "Reading the committed value in a fresh process.",
+                "import sys\n"
+                "[kept, hasattr(sys, 'marked_before_the_death')]"
+                "  # perdura-test: report returned",
+            ),
+        ),
+        task="continue in a fresh process",
+    )
+
+    assert held
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
+    # The value came back from the store. A mark on the interpreter is stored
+    # nowhere, so it would show here had this code reached the old process.
+    assert run.result.output == ["bound", False]
+    assert [item.outcome for item in _code_runs(run)] == [
+        CodeRunOutcome.SUCCEEDED,
+        CodeRunOutcome.INTERRUPTED,
+        CodeRunOutcome.SUCCEEDED,
+    ]

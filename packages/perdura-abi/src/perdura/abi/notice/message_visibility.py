@@ -1,17 +1,15 @@
-"""Who one canonical Message is for, declared beside its presentation.
+"""Who a package says a Message of its own is for, as v0.1.4 let it say.
 
-A `MessagePresentation` answers *how is this Message rendered*. The value
-here answers *which Tasks' mailboxes does it enter*, and the two are
-parameters of one registration. Nothing in this module reads state:
-it is the closed vocabulary a registration states, and the Runtime
-distribution owns the one function that resolves it against a Job's
-committed state.
+The Host writes every Message itself and sends none that a package defines,
+and no build ever did. What a package states here is checked and kept with its
+other declarations at installation, so a package written for v0.1.4 installs
+unchanged. It selects no reader and wakes no Agent.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from typing import Annotated, Literal, Protocol, Self, assert_never, runtime_checkable
+from typing import Annotated, Literal, Protocol, Self, runtime_checkable
 
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.json import JsonObject
@@ -42,8 +40,7 @@ class AgentVisibleWaitBinding(Protocol):
     Returns the `{meta, gist}` binding the Task's own mailbox item would
     carry, or `None` when this Task was never shown that Message -- its name
     has no registered presentation, or the presentation's projector produced
-    nothing for it. A `cel_condition` matches nothing it is not shown
-    (WAIT-VIEW-003-A-MESSAGE-THE-AGENT-WAS-NOT-SHOWN-IS-NOT-MATCHED).
+    nothing for it. A `cel_condition` matches nothing it is not shown.
     """
 
     def __call__(self, meta: MessageMeta, data: object) -> JsonObject | None: ...
@@ -52,11 +49,9 @@ class AgentVisibleWaitBinding(Protocol):
 class MessageVisibilityContext(BaseModel):
     """The one Task and committed Job state a visibility predicate may read.
 
-    Type-boundary rationale: the committed-state model
-    (`perdura.kernel.job.state.JobActorState`) lives in the Runtime
-    distribution, which this package must not import. The field is therefore
-    the frozen-model supertype here, and exactly one Runtime helper narrows
-    it to the concrete type before any predicate reads it.
+    Type-boundary rationale: the state of a Context lives in the Runtime
+    distribution, which this package must not import, so the field is the
+    frozen-model supertype.
     """
 
     model_config = ConfigDict(
@@ -68,14 +63,6 @@ class MessageVisibilityContext(BaseModel):
     context_id: ContextId
     run_id: RunId | None = None
     committed_state: SerializeAsAny[BaseModel]
-    # The one input a predicate cannot derive from committed state: what this
-    # Task was shown of a candidate Message. `handle_ready_wakes_owner` reads
-    # a Work wait's `cel_condition`, and a condition is evaluated over the
-    # Agent-visible message, which only the presentation registry can produce
-    # (WAIT-VIEW-001). It is a resolver rather than a registry because this
-    # package must not import the Runtime distribution the registry lives in.
-    # `None` for a context built for a predicate that reads no condition; a
-    # predicate that needs it and finds it unset says so by name.
     wait_message_view: AgentVisibleWaitBinding | None = None
 
 
@@ -146,8 +133,8 @@ class OperationOriginRunAudience(BaseModel):
     """The Task whose Step issued the Operation this payload names.
 
     The one audience no payload field can express: the answer is the
-    recorded `OperationRecord`'s origin, never a value the producing code
-    could have restated (`a-tool-result-belongs-to-the-task-that-called-it`).
+    recorded Operation's origin, never a value the producing code could have
+    restated.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -312,40 +299,6 @@ class MessageVisibility(BaseModel):
     # Runs only after the audience matched, so it narrows and never widens.
     admit: MessageVisibilityCondition | None = None
     lane: LanePolicy = FixedLane()
-
-
-def declared_payload_fields(visibility: MessageVisibility) -> tuple[str, ...]:
-    """Every payload attribute name this declaration reads.
-
-    Registration checks these against the target definition's payload model,
-    so a misspelled field fails where the registry closes rather than inside
-    a Job command transaction.
-    """
-
-    fields: list[str] = []
-    audience = visibility.audience
-    match audience:
-        case OwnRunAudience() | OwnerContextAudience():
-            fields.append(audience.field)
-        case OperationOriginRunAudience():
-            fields.append(audience.operation_field)
-        case DeliveryOriginRunAudience():
-            fields.append(audience.delivery_field)
-        case ChannelMemberAudience():
-            fields.append(audience.channel_field)
-        case ContextBroadcastAudience() | NoRunAudience():
-            pass
-        case _:
-            assert_never(audience)
-    lane = visibility.lane
-    match lane:
-        case FixedLane():
-            pass
-        case ProducingStepLane():
-            fields.append(lane.step_field)
-        case _:
-            assert_never(lane)
-    return tuple(fields)
 
 
 __all__ = [

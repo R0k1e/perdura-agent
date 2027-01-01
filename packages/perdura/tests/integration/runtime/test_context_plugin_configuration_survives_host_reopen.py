@@ -1,4 +1,4 @@
-"""A Context-owned Plugin credential is durable and frozen into a child Run."""
+"""A Context-owned Plugin credential is durable and frozen into a child inference."""
 
 from __future__ import annotations
 
@@ -7,21 +7,29 @@ from pathlib import Path
 
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
+from helpers.context_view import view_context
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.tool_sandbox_lane_support import (
     allow_instance_leavings,
     json_object,
 )
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.permission import PluginBindingPermissionObject
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextCreateRequest, ContextCreateSpec, ContextGoalStatus
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
@@ -30,7 +38,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.plugins")]
+pytestmark = pytest.mark.anyio
 
 _TEST_TELEGRAM_TOKEN = (
     "123456:CONTEXT-PLUGIN-INTEGRATION-SECRET"  # pragma: allowlist secret
@@ -62,11 +70,10 @@ configured = await workspace.plugins.configure(
     }},
 )
 child = await agents.create(
-    "Read the effective Telegram profile admitted with this child Context.",
-    returns=dict,
+    "Read the effective Telegram profile admitted with this child Context."
 )
 report = {{
-    "context_id": str(me.context.context_id),
+    "context_id": str(me.context_id),
     "configuration_revision": configured["revision"],
     "configuration_owner_kind": configured["config"]["owner_kind"],
     "configuration_owner_id": configured["config"]["owner_id"],
@@ -75,13 +82,14 @@ report = {{
 from pathlib import Path
 import json
 (Path(me.agentdir) / "report.json").write_text(json.dumps(report), encoding="utf-8")
-return True""",
+"""
+        + return_expression("True"),
     )
 
 
 _CHILD_READS_FROZEN_CONFIGURATION = execute_python_turn(
     "Report the child Run's Agent-visible frozen Plugin configuration.",
-    """capabilities = await me.context.capabilities()
+    """capabilities = await me.capabilities()
 plugin = next(item for item in capabilities["plugins"] if item["name"] == "telegram")
 profile = next(
     item
@@ -98,7 +106,8 @@ report = {
     "withheld": profile["withheld"],
     "withheld_members": profile["withheld_members"],
 }
-return report""",
+"""
+    + return_expression("report"),
 )
 
 
@@ -142,7 +151,7 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
             try:
                 started_result = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Configure a Context-owned Telegram credential and start its observer.",
+                        instructions="Configure a Context-owned Telegram credential and start its observer.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -152,32 +161,6 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
                 )
                 assert isinstance(started_result, Success), started_result
                 parent = started_result.unwrap()
-                permissions = await host.http.get(
-                    f"/ui-api/v1/contexts/{parent.context_id}/permissions"
-                )
-                assert permissions.status_code == 200, permissions.text
-                target = PluginBindingPermissionObject(
-                    instance_id=LOCAL_INSTANCE_ID,
-                    context_id=ContextId(parent.context_id),
-                    package_name="telegram",
-                )
-                granted = await host.http.patch(
-                    f"/ui-api/v1/contexts/{parent.context_id}/permissions",
-                    headers={"Idempotency-Key": "grant-context-telegram-binding"},
-                    json={
-                        "expected_revision": permissions.json()["revision"],
-                        "permissions": {
-                            "rules": [
-                                {
-                                    "object": target.model_dump(mode="json"),
-                                    "level": "read_write",
-                                    "lifetime": "continuing",
-                                }
-                            ]
-                        },
-                    },
-                )
-                assert granted.status_code == 200, granted.text
                 await allow_instance_leavings(
                     host.http,
                     (("plugin-change", "telegram"),),
@@ -185,7 +168,7 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
                 )
             finally:
                 inference.release_first_response()
-            parent_completed = await wait_for_context_result(
+            parent_completed = await wait_for_context_completion(
                 host.sdk, SDKContextId(parent.context_id)
             )
             assert isinstance(parent_completed, Success), parent_completed
@@ -198,37 +181,40 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
             revision = parent_report["configuration_revision"]
             assert isinstance(revision, int) and revision > 0
 
-            result = await wait_for_context_result(
+            result = await wait_for_context_completion(
                 host.sdk, SDKContextId(str(child_context_id))
             )
-            child_state = host_server_state(host.app).services.runtime.resident_state(
-                child_context_id
+            child_state = await view_context(
+                host_server_state(host.app).services.runtime, child_context_id
             )
-            goal_outcome = child_state.record.goal_outcome
-            assert goal_outcome is not None
-            child_run_id = goal_outcome.execution_id
-            admitted_lineage = child_state.run(child_run_id).configuration.lineage
+            assert run_outcome(child_state).status is not RunOutcomeStatus.PENDING
+            child_inference_id = child_state.inference_facts[-1].inference_id
+            child_admission = child_state.inference_at(child_inference_id)
+            assert child_admission is not None
+            admitted_lineage = child_state.configuration_of(child_admission).lineage
             admitted_parent = next(
                 item for item in admitted_lineage if item.context_id == context_id
             )
-            settled_parent = (
-                host_server_state(host.app)
-                .services.runtime.resident_state(context_id)
-                .record
+            settled_parent_state = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
-            assert settled_parent.goal_outcome is not None
-            assert admitted_parent.revision == settled_parent.revision
-            assert admitted_parent.revision >= revision
+            assert run_outcome(settled_parent_state).status is RunOutcomeStatus.RETURNED
+            settled_parent = settled_parent_state.record
+            # The Host may already be closing the returned parent, which moves
+            # its revision past the one the child was admitted with.
+            assert revision <= admitted_parent.revision <= settled_parent.revision
+            if settled_parent.lifecycle is ContextLifecycle.OPEN:
+                assert admitted_parent.revision == settled_parent.revision
             assert isinstance(result, Success), result
             child = result.unwrap()
-            assert child.status is ContextGoalStatus.RETURNED, child.error
+            assert child.status is RunOutcomeStatus.RETURNED, child.error
             child_report = json_object(child.output, context="child Agent report")
             assert _TEST_TELEGRAM_TOKEN not in repr(child_report)
 
         async with open_lane_host(store_root) as reopened:
             response = await reopened.http.get(
                 f"/ui-api/v1/contexts/{child_context_id}/plugins/telegram/config",
-                params={"run_id": str(child_run_id)},
+                params={"inference_id": str(child_inference_id)},
             )
             assert response.status_code == 200, response.text
             frozen_view = response.json()
@@ -249,7 +235,7 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
     assert "secret_refs" in withheld
 
     assert frozen_view["context_id"] == str(child_context_id)
-    assert frozen_view["run_id"] == str(child_run_id)
+    assert frozen_view["inference_id"] == str(child_inference_id)
     assert frozen_view["lineage"] == [
         item.model_dump(mode="json") for item in admitted_lineage
     ]

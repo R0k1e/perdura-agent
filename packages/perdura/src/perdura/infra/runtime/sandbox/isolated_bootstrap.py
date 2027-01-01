@@ -28,13 +28,18 @@ SPARE_BIND = b"perdura-spare-bind-1"
 SPARE_UNBOUND_EXIT_CODE = 79
 
 
-def export_initial_view() -> None:
-    """Return kernel descriptors over the spawn owner's one-shot stdout socket.
+def export_initial_view(endpoint: int) -> None:
+    """Send kernel descriptors over the spawn owner's private socket.
+
+    The acknowledged socket stays this process's channel to its Host. The
+    launchers in between passed it on, so it is closed here to every program
+    this process starts.
 
     A root-only observation is not a Linux namespace or a Seatbelt policy
     proof. The Host must validate its expected platform and immutable binding
     intent before constructing any File execution artifact.
     """
+    os.set_inheritable(endpoint, False)
     descriptors: list[int] = []
     try:
         if sys.platform == "linux":
@@ -48,8 +53,9 @@ def export_initial_view() -> None:
                 getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC,
             )
         )
-        with socket.socket(fileno=1) as channel:
-            if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_DGRAM:
+        channel = socket.socket(fileno=endpoint)
+        try:
+            if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_STREAM:
                 raise RuntimeError(
                     "Bootstrap view export has no private spawn endpoint"
                 )
@@ -60,16 +66,11 @@ def export_initial_view() -> None:
             )
             if sent != len(payload) or channel.recv(1) != VIEW_EXPORT_ACK:
                 raise RuntimeError("Bootstrap view export was not acknowledged")
+        finally:
+            channel.detach()
     finally:
         for descriptor in descriptors:
             os.close(descriptor)
-        # Never leave the private startup endpoint available to Task code.
-        null = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
-        try:
-            os.dup2(null, 1, inheritable=True)
-        finally:
-            if null != 1:
-                os.close(null)
 
 
 def activate_task_environment(environment: str) -> None:
@@ -95,7 +96,7 @@ def activate_task_environment(environment: str) -> None:
         sys.path[sys.path.index(cwd)] = ""
 
 
-def _await_binding() -> dict[str, object]:
+def _await_binding(endpoint: int) -> dict[str, object]:
     """Wait for the one binding the Host sends, or end with the spawning parent.
 
     The binding arrives as one descriptor over the private spawn endpoint and
@@ -116,7 +117,7 @@ def _await_binding() -> dict[str, object]:
                         flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
                         fflags=select.KQ_NOTE_EXIT,
                     ),
-                    select.kevent(1, filter=select.KQ_FILTER_READ),
+                    select.kevent(endpoint, filter=select.KQ_FILTER_READ),
                 ],
                 0,
                 0,
@@ -135,7 +136,7 @@ def _await_binding() -> dict[str, object]:
     finally:
         watch.close()
     descriptors = array.array("i")
-    with socket.socket(fileno=os.dup(1)) as channel:
+    with socket.socket(fileno=os.dup(endpoint)) as channel:
         payload, ancillary, flags, _ = channel.recvmsg(
             len(SPARE_BIND) + 1, socket.CMSG_SPACE(descriptors.itemsize)
         )
@@ -170,12 +171,12 @@ def _apply_seatbelt(profile: str) -> None:
         os._exit(SPARE_UNBOUND_EXIT_CODE)
 
 
-def bind_spare() -> None:
+def bind_spare(endpoint: int) -> None:
     """Hold the trusted runtime imported, unbound, until one Task's launch binds it.
 
     A spare is started with the Host-wide sandbox environment and no Task
     data. It imports what the bootstrap imports, then waits. The binding
-    closes every descriptor beyond the standard streams, enters the Task's
+    closes every descriptor but the standard streams and the channel, enters the Task's
     working directory and environment, and applies the Task's Seatbelt profile
     before anything else runs; only then does the spare export its view and
     run the bootstrap exactly as a launch under `sandbox-exec` does.
@@ -190,10 +191,10 @@ def bind_spare() -> None:
     package = sys.modules.get(package_name)
     if package is not None:
         package.__dict__.pop(module_name, None)
-    binding = _await_binding()
+    binding = _await_binding(endpoint)
     for name in os.listdir("/dev/fd"):
         descriptor = int(name)
-        if descriptor > 2:
+        if descriptor > 2 and descriptor != endpoint:
             try:
                 os.close(descriptor)
             except OSError:
@@ -221,12 +222,13 @@ def bind_spare() -> None:
 def main() -> None:
     if not sys.flags.isolated or not sys.flags.no_site:
         raise RuntimeError("Trusted bootstrap requires isolated no-site startup")
+    endpoint = int(sys.argv.pop())
     spare = len(sys.argv) == 3 and sys.argv[2] == SPARE_ARGUMENT
     if len(sys.argv) != (3 if spare else 2) or not os.path.isabs(sys.argv[1]):
         raise ValueError("Trusted bootstrap requires its actual sealed runtime root")
     sealed_runtime = sys.argv[1]
     if not spare:
-        export_initial_view()
+        export_initial_view(endpoint)
     # This root was selected and verified by the Host's sealed runtime owner.
     # Its pth metadata is part of that immutable runtime, not the Task venv.
     sys.path.insert(0, sealed_runtime)
@@ -238,9 +240,9 @@ def main() -> None:
     if found is None:
         raise SystemExit(RUNTIME_UNIMPORTABLE_EXIT_CODE)
     if spare:
-        bind_spare()
-        export_initial_view()
-    sys.argv = [BOOTSTRAP_MODULE]
+        bind_spare(endpoint)
+        export_initial_view(endpoint)
+    sys.argv = [BOOTSTRAP_MODULE, str(endpoint)]
     runpy.run_module(BOOTSTRAP_MODULE, run_name="__main__", alter_sys=True)
 
 

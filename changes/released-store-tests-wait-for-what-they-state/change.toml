@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "released-store-tests-wait-for-what-they-state"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact and loses nothing a released store kept. A Linux run under load showed two tests of released stores that read a Context too early or listed more than they are about, and behind one of them a reminder the upgrade caused."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Covered by the authorization recorded in the change a-call-is-one-operation, as the change released-stores-lose-no-wait is; this record adds no scope to it. The coordinating Agent, not the owner, asked on 2026-12-26 for both test repairs and that an upgraded Agent is not reminded where release 0.1.4 would not have done so."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Agent that rested before the upgrade is not reminded of its open work by the upgrade."
+acceptance = ["A lived Instance opens, and no Agent hears of open work before it took a turn of its own.", "After such a turn the reminder comes as for every Agent."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The tests of released stores hold on a slow machine."
+acceptance = ["A fired deadline counts as over when its function ended.", "The namespace test states the names a namespace holds and no list of inputs."]
+
+[change.contract.autonomy]
+allowed = ["Repair the readers and transforms of the upgrade", "Repair the tests of released stores"]
+requires_confirmation = ["Losing any user-visible feature or anything a released store kept", "Changing when an Agent of this version is reminded"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Show the reminder on the lived Instance, state on the converted Inference that it ended before the upgrade, and repair the two tests."

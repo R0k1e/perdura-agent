@@ -15,7 +15,7 @@ from perdura.contracts.public.interaction.responses import (
     InteractionReply,
     SecretInteractionReply,
 )
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 router = APIRouter(
     prefix="/ui-api/v1", tags=["interactions"], responses=APPLICATION_PROBLEM_RESPONSES
@@ -42,7 +42,14 @@ async def respond(
             call_context=call,
         ),
     )
-    return DashboardInteractionResult.model_validate(view.model_dump())
+    return DashboardInteractionResult.model_validate(
+        {
+            **view.model_dump(exclude={"run_id"}),
+            "inference_id": None
+            if view.run_id is None
+            else InferenceAddress(str(view.run_id)),
+        }
+    )
 
 
 @router.post(
@@ -85,4 +92,11 @@ async def respond_secret(
             call_context=call,
         ),
     )
-    return DashboardInteractionResult.model_validate(view.model_dump())
+    return DashboardInteractionResult.model_validate(
+        {
+            **view.model_dump(exclude={"run_id"}),
+            "inference_id": None
+            if view.run_id is None
+            else InferenceAddress(str(view.run_id)),
+        }
+    )

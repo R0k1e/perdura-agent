@@ -19,7 +19,7 @@ _SEATBELT = ResolvedProcessBoundary(
         ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
         ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
         ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-        ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+        ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
         ProcessBoundaryGuarantee.FILESYSTEM_ISOLATION,
         ProcessBoundaryGuarantee.SYSCALL_RESTRICTIONS,
         ProcessBoundaryGuarantee.NETWORK_ISOLATION,

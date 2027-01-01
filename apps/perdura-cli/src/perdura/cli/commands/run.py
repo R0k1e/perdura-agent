@@ -3,54 +3,42 @@ from __future__ import annotations
 import json
 import signal
 import traceback
+from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 from uuid import uuid4
 
 import anyio
 import typer
 from loguru import logger
-from perdura.abi.context import ContextControlAction, ContextGoalStatus
-from perdura.abi.execution.context_creation import ContextCreationIMProfile
+from perdura.abi.execution.interaction_mode import RunInteractionMode
+from perdura.abi.json import JsonObject
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.application_boundary import (
-    BoundaryCallContext,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    MutationCallContext,
-    TimeoutBoundaryError,
-)
 from perdura.cli.connection_options import API_TOKEN_FILE_OPTION, CONNECT_OPTION
-from perdura.cli.context import CliDependencies
-from perdura.cli.local_im_profile import LocalIMProfileInput, load_local_im_profile
+from perdura.cli.context import CliDependencies, cli_dependencies
+from perdura.cli.local_im_profile import LocalIMProfileInput
 from perdura.cli.mcp_eager_activation import resolve_mcp_eager_activation
 from perdura.cli.protocol_stdout import protocol_stdout, reserve_protocol_stdout
-from perdura.contracts.public.context_creation import (
-    ContextCreated,
+from perdura.cli.session_client import (
+    CompletionReading,
+    JsonView,
+    LocalSessionClient,
+    RemoteSessionClient,
+    SessionClient,
+    SessionFailure,
 )
-from perdura.contracts.public.context_creation import (
-    ContextCreateRequest as LocalContextCreateRequest,
-)
+from perdura.contracts.public.context_completion import ContextStop
+from perdura.contracts.public.context_creation import ContextCreateRequest
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import PrincipalId, RequestId
-from perdura.sdk import (
-    ContextCreateRequest,
-    RemoteProblem,
-    RemoteProblemKind,
-)
-from perdura.sdk import (
-    ContextId as RemoteContextId,
-)
-from perdura.sdk import (
-    IdempotencyKey as RemoteIdempotencyKey,
-)
-from pydantic import BaseModel, ValidationError
-from returns.result import Failure
+from perdura.primitive.identities import ChannelId, ContextId
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from returns.result import Failure, Result
 from typer.models import OptionInfo
 
-if TYPE_CHECKING:
-    from perdura.app.application_services import ApplicationServices
+_JSON_OBJECT = TypeAdapter(JsonObject)
 
 
 def _json_option(name: str, help_text: str) -> OptionInfo:
@@ -59,16 +47,12 @@ def _json_option(name: str, help_text: str) -> OptionInfo:
 
 MODEL_OPTION = typer.Option("--model", help="Required execution model id.")
 NAME_OPTION = typer.Option("--name", help="Optional Context label.")
-GOAL_OPTION = typer.Option("--goal", help="Optional durable Context goal.")
 USER_TIMEZONE_OPTION = typer.Option(
     "--user-timezone", help="Optional IANA timezone for the Context execution settings."
 )
 SPEC_OPTION = _json_option(
     "--spec",
     "Context creation options as inline JSON or @file.json; explicit flags override it.",
-)
-ARGS_OPTION = _json_option(
-    "--args", "Immutable goal arguments as inline JSON or @file.json."
 )
 SANDBOX_OPTION = typer.Option(
     "--sandbox",
@@ -111,19 +95,15 @@ MCP_EAGER_ACTIVATION_OPTION = typer.Option(
         "always wins."
     ),
 )
+WORKER_OPTION = typer.Option(
+    "--worker",
+    help="Run a child Agent in its own empty workspace. Equivalent to layer=child in --spec.",
+)
 PLUGIN_OPTION = typer.Option(
     "--plugin",
     help=(
         "Absolute host path to a package source directory or canonical ZIP "
         "this run carries; repeatable."
-    ),
-)
-WORKER_OPTION = typer.Option(
-    "--worker",
-    help=(
-        "Run the Task as a worker: the Host creates an empty workspace that "
-        "runs no Agent and the Task's worker Context under it, so the Task is "
-        "isolated in its own workspace. Same as layer=child in --spec."
     ),
 )
 
@@ -135,9 +115,8 @@ class RunTarget(StrEnum):
 IN_OPTION = typer.Option(
     "--in",
     help=(
-        "Send the Task to an existing Agent instead of creating a Context: "
-        "personal sends it to Personal as a message, the way the Dashboard "
-        "does. Same as layer=personal in --spec."
+        "Send the task to an existing Agent instead of creating a workspace: "
+        "personal sends it to Personal as a message, the way the Dashboard does."
     ),
 )
 IDEMPOTENCY_KEY_OPTION = typer.Option(
@@ -150,10 +129,10 @@ IDEMPOTENCY_KEY_OPTION = typer.Option(
 NON_INTERACTIVE_OPTION = typer.Option(
     "--non-interactive",
     help=(
-        "Run unattended: automatically answer plain confirmation and input "
-        "requests; other human input returns awaiting_interaction. Does not "
-        "answer or skip a sandbox approval. full-access does not imply this "
-        "flag."
+        "Run unattended: plain confirmations are answered automatically, and the "
+        "Agent cannot ask for input or a choice. Does not answer or skip an "
+        "approval: an open one ends the run with awaiting_answer. full-access "
+        "does not imply this flag."
     ),
 )
 
@@ -210,7 +189,6 @@ def _load_json(value: str | None, *, option: str) -> object | None:
 def _build_run_spec_data(
     *,
     spec: str | None,
-    args: str | None,
     sandbox: str | None,
     approval: str | None,
     initial_messages: str | None,
@@ -220,13 +198,10 @@ def _build_run_spec_data(
     non_interactive: bool,
     model_id: str | None,
     name: str | None,
-    goal: str | None,
     user_timezone: str | None,
-    worker: bool = False,
     target: RunTarget | None = None,
+    worker: bool = False,
 ) -> dict[str, object]:
-    if worker and target is not None:
-        raise ValueError("--worker and --in name different layers; pass one")
     raw_spec = _load_json(spec, option="--spec")
     spec_data: dict[str, object] = {}
     if raw_spec is not None:
@@ -235,13 +210,8 @@ def _build_run_spec_data(
         spec_data = {str(key): value for key, value in raw_spec.items()}
 
     loaded_mcp_servers = _load_json(mcp_servers, option="--mcp-servers")
-    json_overrides = {
-        "args": _load_json(args, option="--args"),
-        "mcp_servers": loaded_mcp_servers,
-    }
-    for field_name, value in json_overrides.items():
-        if value is not None:
-            spec_data[field_name] = value
+    if loaded_mcp_servers is not None:
+        spec_data["mcp_servers"] = loaded_mcp_servers
 
     raw_messages = _load_json(initial_messages, option="--initial-messages")
     if raw_messages is not None:
@@ -250,26 +220,19 @@ def _build_run_spec_data(
         spec_data["initial_messages"] = raw_messages
 
     scalar_overrides: dict[str, object | None] = {
+        "layer": AgentRole.CHILD.value if worker else None,
         "sandbox": sandbox,
         "approval": approval,
         "model_id": model_id,
         "name": name,
-        "goal": goal,
         "user_timezone": user_timezone,
         "interaction_mode": "non_interactive" if non_interactive else None,
-        # Personal runs the Task with its own MCP servers, so only an explicit
-        # value reaches it.
         "mcp_eager_activation": mcp_eager_activation
-        if target is RunTarget.PERSONAL
+        if target is not None
         else resolve_mcp_eager_activation(
             mcp_servers=loaded_mcp_servers,
             mcp_eager_activation=mcp_eager_activation,
         ),
-        "layer": AgentRole.CHILD.value
-        if worker
-        else AgentRole.PERSONAL.value
-        if target is RunTarget.PERSONAL
-        else None,
     }
     for field_name, value in scalar_overrides.items():
         if value is not None:
@@ -277,101 +240,151 @@ def _build_run_spec_data(
 
     if plugins:
         spec_data["plugins"] = list(plugins)
+    if target is not None:
+        _require_no_declarations(spec_data)
     return spec_data
 
 
-def _local_boundary_call_context() -> BoundaryCallContext:
-    """One fresh call identity for one local-CLI boundary call.
+def _require_no_declarations(spec_data: dict[str, object]) -> None:
+    """Personal runs a task under its own settings.
 
-    Factored out because the local branch below makes several distinct calls
-    (start, the completion wait, and a SIGTERM-triggered stop) instead of one,
-    and each mutating call needs its own request id / idempotency key rather
-    than reusing the creation identity.
+    The model and an empty server list are accepted, as scripts pass them to
+    every run; they change nothing.
     """
 
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
+    declared = sorted(
+        name
+        for name, value in spec_data.items()
+        if name != "model_id" and not (name == "mcp_servers" and value == [])
     )
-
-
-def _local_mutation_call_context(
-    idempotency_key: str | None = None,
-) -> MutationCallContext:
-    return MutationCallContext(
-        call=_local_boundary_call_context(),
-        idempotency_key=IdempotencyKey(
-            uuid4().hex if idempotency_key is None else idempotency_key
-        ),
-    )
-
-
-async def _watch_sigterm(
-    services: ApplicationServices,
-    started: ContextCreated,
-) -> None:
-    """Cancel the created Context under its current control revision."""
-
-    with anyio.open_signal_receiver(signal.SIGTERM) as signals:
-        async for _signal_number in signals:
-            state = await services.contexts.scheduling(
-                _local_boundary_call_context(), started.context_id
-            )
-            if isinstance(state, Failure):
-                logger.warning(
-                    "Context cancellation state could not be read: {}", state.failure()
-                )
-                return
-            stop_result = await services.contexts.control(
-                _local_mutation_call_context(),
-                started.context_id,
-                action=ContextControlAction.CANCEL,
-                expected_revision=state.unwrap().control_revision,
-            )
-            if isinstance(stop_result, Failure):
-                # A race with the Task already reaching a terminal phase on
-                # its own is expected and not a defect: the run is already
-                # finishing, so this is logged rather than raised.
-                logger.warning(
-                    "perdura run: SIGTERM-triggered graceful stop did not "
-                    "submit; context_id={} failure={}",
-                    started.context_id,
-                    stop_result.failure(),
-                )
-            return
+    if declared:
+        raise ValueError(
+            "A task sent to Personal runs under Personal's own settings; "
+            f"remove {', '.join(declared)}"
+        )
 
 
 RUN_SUCCEEDED = 0
 RUN_FAILED = 1
+RUN_REFUSED = 2
 RUN_PENDING = 3
 
-
-def run_exit_status(goal_status: str, *, execution_failed: bool) -> int:
-    """The exit status of a stated report, from its goal status alone.
-
-    0: the goal returned or completed. 1: it failed or closed, or it is still
-    pending because an execution finally failed. 3: it is parked -- the goal is
-    not settled and its execution waits for input or an event (a request
-    awaiting an answer, a pause, Personal after every turn).
-    Local and remote runs both state their report through this function.
-    """
-
-    if goal_status in {ContextGoalStatus.RETURNED, ContextGoalStatus.RETURNED}:
-        return RUN_SUCCEEDED
-    if (
-        goal_status in {ContextGoalStatus.FAILED, ContextGoalStatus.CLOSED}
-        or execution_failed
-    ):
-        return RUN_FAILED
-    return RUN_PENDING
+_EXIT_STATUS = {
+    ContextStop.COMPLETED: RUN_SUCCEEDED,
+    ContextStop.FAILED: RUN_FAILED,
+    ContextStop.CLOSED: RUN_FAILED,
+    ContextStop.CANCELLED: RUN_PENDING,
+    ContextStop.PAUSED: RUN_PENDING,
+    ContextStop.AWAITING_ANSWER: RUN_PENDING,
+}
 
 
-def _note_still_working(context_id: str) -> None:
-    """Say on stderr that the created Context is still working and is waited for."""
+# The outcome of a connected run that a signal ended while its work goes on.
+_INTERRUPTED = "interrupted"
 
+
+@dataclass(frozen=True)
+class _Task:
+    """What one run asks for, and of whom."""
+
+    text: str
+    spec: JsonObject
+    target: RunTarget | None
+    im_profile: LocalIMProfileInput | None
+    idempotency_key: IdempotencyKey
+
+    @property
+    def unattended(self) -> bool:
+        return (
+            self.spec.get("interaction_mode")
+            == RunInteractionMode.NON_INTERACTIVE.value
+        )
+
+
+@dataclass(frozen=True)
+class _Started:
+    context_id: ContextId
+    channel_id: ChannelId
+    # The task's own message, when it went to a Context that already existed.
+    message_id: str | None = None
+
+
+async def _start(client: SessionClient, task: _Task) -> Result[_Started, BaseModel]:
+    if task.target is None:
+        created = await client.start(
+            task.text,
+            task.spec,
+            im_profile=task.im_profile,
+            idempotency_key=task.idempotency_key,
+        )
+        return created.map(
+            lambda started: _Started(
+                context_id=ContextId(str(started.context_id)),
+                channel_id=ChannelId(str(started.channel_id)),
+            )
+        )
+    personal = await client.personal()
+    if isinstance(personal, Failure):
+        return Failure(personal.failure())
+    attached = await client.attach(personal.unwrap())
+    if isinstance(attached, Failure):
+        return Failure(attached.failure())
+    channel_id = ChannelId(str(attached.unwrap().channel_id))
+    sent = await client.send_message(
+        personal.unwrap(), channel_id, task.text, idempotency_key=task.idempotency_key
+    )
+    return sent.map(
+        lambda receipt: _Started(
+            context_id=personal.unwrap(),
+            channel_id=channel_id,
+            message_id=str(receipt.message_id),
+        )
+    )
+
+
+class _CompletionRow(BaseModel):
+    """What the result repeats of a completion read of either transport."""
+
+    remaining: tuple[JsonObject, ...]
+
+
+class _Sender(BaseModel):
+    context_id: str | None = None
+
+
+class _MessageMeta(BaseModel):
+    sender_identity: _Sender
+
+
+class _MessageText(BaseModel):
+    text: str | None = None
+    caption: str | None = None
+
+
+class _MessageRow(BaseModel):
+    """What the result reads of a Channel message of either transport."""
+
+    message_id: str
+    meta: _MessageMeta
+    data: _MessageText
+
+
+def _last_answer(messages: Sequence[JsonView], started: _Started) -> str | None:
+    """The Agent's last message in the run's conversation, newest first."""
+
+    for message in messages:
+        view = _MessageRow.model_validate(message.model_dump())
+        if view.message_id == started.message_id:
+            return None
+        if view.meta.sender_identity.context_id != started.context_id:
+            continue
+        text = view.data.text if view.data.text is not None else view.data.caption
+        if text is not None:
+            return text
+    return None
+
+
+def _note_wait(context_id: ContextId) -> None:
     typer.echo(
         json.dumps(
             {"context_id": context_id, "status": "working", "waiting": True},
@@ -381,78 +394,130 @@ def _note_still_working(context_id: str) -> None:
     )
 
 
-def _echo_created_context_failure(
-    failure: BaseModel, *, context_id: str, connect: str | None
+async def _end_on_signal(
+    client: SessionClient,
+    context_id: ContextId,
+    waiting: anyio.CancelScope,
+    *,
+    owns_host: bool,
 ) -> None:
-    """State the created Context and how to wait or read its completion."""
+    """End the wait at Ctrl-C or SIGTERM.
+
+    A run that opened its own Host takes the work down with it, so it cancels
+    the work first. Work on a connected Host goes on.
+    """
+
+    with anyio.open_signal_receiver(signal.SIGINT, signal.SIGTERM) as signals:
+        async for _signal_number in signals:
+            if owns_host:
+                cancelled = await client.cancel(
+                    context_id, idempotency_key=IdempotencyKey(uuid4().hex)
+                )
+                if isinstance(cancelled, Failure):
+                    logger.warning(
+                        "perdura run: a signal could not cancel the Context; "
+                        "context_id={} failure={}",
+                        context_id,
+                        cancelled.failure(),
+                    )
+            waiting.cancel()
+            return
+
+
+async def _observe(
+    client: SessionClient, task: _Task, started: _Started, *, owns_host: bool
+) -> Result[CompletionReading, SessionFailure]:
+    read: Result[CompletionReading, SessionFailure] | None = None
+    async with anyio.create_task_group() as watching:
+        with anyio.CancelScope() as waiting:
+            watching.start_soon(
+                partial(
+                    _end_on_signal,
+                    client,
+                    started.context_id,
+                    waiting,
+                    owns_host=owns_host,
+                )
+            )
+            read = await client.until_stopped(
+                started.context_id,
+                until_question=task.unattended,
+                message_id=started.message_id,
+                on_timeout=_note_wait,
+            )
+        watching.cancel_scope.cancel()
+    if read is not None:
+        return read
+    return await client.completion(
+        started.context_id,
+        wait=False,
+        until_question=task.unattended,
+        message_id=started.message_id,
+    )
+
+
+def _refuse(
+    failure: BaseModel, started: _Started | None = None, *, connect: str | None = None
+) -> int:
+    """State a refusal, naming the Context whose work may still go on."""
 
     payload = failure.model_dump(mode="json")
-    payload["context_id"] = context_id
-    path = f"/api/v1/contexts/{context_id}/completion"
-    wait: dict[str, object] = {
-        "context_id": context_id,
-        "path": path,
-        "wait_for_result": True,
-    }
-    read: dict[str, object] = {
-        "context_id": context_id,
-        "path": path,
-        "wait_for_result": False,
-    }
-    if connect is not None:
-        wait["connect"] = connect
-        read["connect"] = connect
-    payload["wait"] = wait
-    payload["read"] = read
+    if started is not None:
+        payload["context_id"] = started.context_id
+        address = {
+            "context_id": started.context_id,
+            "path": f"/api/v1/contexts/{started.context_id}/completion",
+        }
+        if connect is not None:
+            address["connect"] = connect
+        payload["read"] = {**address, "wait_for_result": False}
+        payload["wait"] = {**address, "wait_for_result": True}
     typer.echo(json.dumps(payload, separators=(",", ":")), err=True)
+    return RUN_REFUSED
 
 
 async def _run_to_outcome(
-    services: ApplicationServices,
-    local_request: LocalContextCreateRequest,
-    im_profile: ContextCreationIMProfile | None,
-    idempotency_key: str | None,
+    client: SessionClient, task: _Task, *, connect: str | None
 ) -> int:
-    """Create the Context, observe completion and state the report."""
+    """Hand the task over, wait until its Context stopped and state the result."""
 
-    started_result = await services.context_creation.create(
-        _local_mutation_call_context(idempotency_key),
-        local_request,
-        im_profile=im_profile,
+    handed = await _start(client, task)
+    if isinstance(handed, Failure):
+        return _refuse(handed.failure())
+    started = handed.unwrap()
+    owns_host = connect is None
+    read = await _observe(client, task, started, owns_host=owns_host)
+    if isinstance(read, Failure):
+        return _refuse(read.failure(), started, connect=connect)
+    messages = await client.recent_messages(started.context_id, started.channel_id)
+    if isinstance(messages, Failure):
+        return _refuse(messages.failure(), started, connect=connect)
+    completion = read.unwrap()
+    if completion.stop is not None:
+        outcome = ContextStop(completion.stop)
+    else:
+        # Only a signal ends the wait before the work has stopped.
+        outcome = ContextStop.CANCELLED if owns_host else _INTERRUPTED
+    report = completion.model_dump()
+    view = _CompletionRow.model_validate(report)
+    report.pop("stop")
+    typer.echo(
+        json.dumps(
+            {
+                **report,
+                "outcome": str(outcome),
+                "answer": _last_answer(messages.unwrap(), started),
+                "remaining": [
+                    {**trigger, "stops_with_run": owns_host}
+                    for trigger in view.remaining
+                ],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        file=protocol_stdout(),
     )
-    if isinstance(started_result, Failure):
-        typer.echo(started_result.failure().model_dump_json(), err=True)
-        return 2
-    started = started_result.unwrap()
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(_watch_sigterm, services, started)
-        while True:
-            # One observation waits only as long as the Host's operation
-            # deadline; the job keeps running past it, so the run waits again.
-            local_result = await services.context_completion.observe(
-                _local_boundary_call_context(),
-                started.context_id,
-                wait_for_result=True,
-            )
-            if not (
-                isinstance(local_result, Failure)
-                and isinstance(local_result.failure(), TimeoutBoundaryError)
-            ):
-                break
-            _note_still_working(str(started.context_id))
-        tg.cancel_scope.cancel()
-    if isinstance(local_result, Failure):
-        _echo_created_context_failure(
-            local_result.failure(),
-            context_id=str(started.context_id),
-            connect=None,
-        )
-        return 2
-    report = local_result.unwrap()
-    typer.echo(report.model_dump_json(), file=protocol_stdout())
-    return run_exit_status(
-        report.status, execution_failed=report.execution_error is not None
-    )
+    return _EXIT_STATUS.get(outcome, RUN_PENDING)
 
 
 async def _execute(
@@ -463,6 +528,7 @@ async def _execute(
     im_profile_data: str | None,
     api_token_file: Path | None = None,
     idempotency_key: str | None = None,
+    target: RunTarget | None = None,
 ) -> int:
     with reserve_protocol_stdout():
         return await _execute_reserved(
@@ -473,6 +539,7 @@ async def _execute(
             im_profile_data,
             api_token_file,
             idempotency_key,
+            target,
         )
 
 
@@ -484,6 +551,7 @@ async def _execute_reserved(
     im_profile_data: str | None,
     api_token_file: Path | None = None,
     idempotency_key: str | None = None,
+    target: RunTarget | None = None,
 ) -> int:
     if idempotency_key is not None and not idempotency_key.strip():
         raise typer.BadParameter("--idempotency-key must be non-blank")
@@ -502,21 +570,30 @@ async def _execute_reserved(
         if raw_im_profile is None
         else _validate_input_model(LocalIMProfileInput, raw_im_profile)
     )
-    creation_spec = dict(run_spec_data)
-    goal = creation_spec.pop("goal", task)
-    arguments = creation_spec.pop("args", {})
-    request_data = {"goal": goal, "args": arguments, "spec": creation_spec}
+    if target is not None and im_profile is not None:
+        raise typer.BadParameter("--im-profile creates a workspace; --in creates none")
+    spec = _JSON_OBJECT.validate_python(run_spec_data)
+    if target is not None and "model_id" in spec:
+        typer.echo(
+            "perdura run: Personal uses its configured model and ignores --model.",
+            err=True,
+        )
+    if target is None:
+        _validate_input_model(
+            ContextCreateRequest, {"instructions": task, "spec": run_spec_data}
+        )
+    request = _Task(
+        text=task,
+        spec=spec,
+        target=target,
+        im_profile=im_profile,
+        idempotency_key=IdempotencyKey(
+            uuid4().hex if idempotency_key is None else idempotency_key
+        ),
+    )
     if connect is None:
-        local_request = _validate_input_model(LocalContextCreateRequest, request_data)
-        resolved_im_profile = None
-        if im_profile is not None:
-            profile_result = load_local_im_profile(im_profile)
-            if isinstance(profile_result, Failure):
-                typer.echo(profile_result.failure().model_dump_json(), err=True)
-                return 2
-            resolved_im_profile = profile_result.unwrap()
-        # The outcome is stated, and its exit status decided, inside the Host's
-        # lifetime: closing the Host is a separate act after the report exists.
+        # The result is stated, and its exit status decided, inside the Host's
+        # lifetime: closing the Host is a separate act after the result exists.
         exit_status: int | None = None
         try:
             async with dependencies.application_factory.open(
@@ -525,23 +602,19 @@ async def _execute_reserved(
                 backend_server_state=dependencies.backend_server_state,
             ) as services:
                 exit_status = await _run_to_outcome(
-                    services,
-                    local_request,
-                    resolved_im_profile,
-                    idempotency_key,
+                    LocalSessionClient(services), request, connect=None
                 )
         except Exception as error:
             if exit_status is None:
                 raise
             typer.echo(
-                "perdura run: closing the Host failed after the Context report was "
-                "already stated; the outcome and exit status above stand: "
+                "perdura run: closing the Host failed after the result was already "
+                "stated; the result and exit status above stand: "
                 f"{type(error).__qualname__}: {error}\n"
                 + "".join(traceback.format_exception(error)),
                 err=True,
             )
         return exit_status
-    remote_request = _validate_input_model(ContextCreateRequest, request_data)
     try:
         connection = dependencies.remote_client_factory.connect(
             connect, token_file=api_token_file, instance_root=dependencies.store_root
@@ -551,49 +624,23 @@ async def _execute_reserved(
             "The Instance API token file is missing or invalid; provide --api-token-file."
         ) from exc
     async with connection as client:
-        created = await client.contexts.create(
-            remote_request,
-            idempotency_key=RemoteIdempotencyKey(
-                uuid4().hex if idempotency_key is None else idempotency_key
-            ),
+        return await _run_to_outcome(
+            RemoteSessionClient(client), request, connect=connect
         )
-        if isinstance(created, Failure):
-            typer.echo(created.failure().model_dump_json(), err=True)
-            return 2
-        context_id = created.unwrap().context_id
-        while True:
-            result = await client.contexts.completion(
-                RemoteContextId(context_id), wait_for_result=True
-            )
-            problem = result.failure() if isinstance(result, Failure) else None
-            if not (
-                isinstance(problem, RemoteProblem)
-                and problem.code is RemoteProblemKind.TIMEOUT
-            ):
-                break
-            _note_still_working(context_id)
-    if isinstance(result, Failure):
-        _echo_created_context_failure(
-            result.failure(), context_id=context_id, connect=connect
-        )
-        return 2
-    remote_report = result.unwrap()
-    typer.echo(remote_report.model_dump_json(), file=protocol_stdout())
-    return run_exit_status(
-        str(remote_report.status),
-        execution_failed=remote_report.execution_error is not None,
-    )
 
 
 def run_command(
     context: typer.Context,
-    task: Annotated[str, typer.Argument(help="Task prompt or instruction.")],
+    task: Annotated[
+        str,
+        typer.Argument(
+            help="The task: the instructions of a new Agent, or with --in a message."
+        ),
+    ],
     model_id: Annotated[str | None, MODEL_OPTION] = None,
     name: Annotated[str | None, NAME_OPTION] = None,
-    goal: Annotated[str | None, GOAL_OPTION] = None,
     user_timezone: Annotated[str | None, USER_TIMEZONE_OPTION] = None,
     spec: Annotated[str | None, SPEC_OPTION] = None,
-    args: Annotated[str | None, ARGS_OPTION] = None,
     sandbox: Annotated[str | None, SANDBOX_OPTION] = None,
     approval: Annotated[str | None, APPROVAL_OPTION] = None,
     initial_messages: Annotated[str | None, INITIAL_MESSAGES_OPTION] = None,
@@ -608,17 +655,28 @@ def run_command(
     connect: Annotated[str | None, CONNECT_OPTION] = None,
     api_token_file: Annotated[Path | None, API_TOKEN_FILE_OPTION] = None,
 ) -> int:
-    """Create one Context and emit exactly one Context completion JSON object."""
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError(
-            "run_command: CLI dependencies are unavailable; "
-            f"dependency_type={type(dependencies).__qualname__!r}"
-        )
+    """Run a task until its work has stopped and print one JSON result.
+
+    A new workspace runs the task. With --worker its child runs it. The run ends when nothing runs in it and
+    nothing it started, such as a timer, a background command or delegated
+    work, can still bring it back. A trigger that repeats without an end does
+    not hold the run; the result names it under remaining. The result holds
+    context_id, outcome, answer (the Agent's last message), error, question
+    and remaining, plus usage, counts, times, retries, changed files and
+    the Context's summary.
+
+    A command that never ends keeps the run waiting. Ctrl-C ends the run and
+    prints the result with the answer so far; a local run stops its work, and
+    with --connect the work goes on.
+
+    Exit status: 0 completed; 1 failed or closed; 2 not created or not
+    readable; 3 stopped before its end: awaiting_answer (--non-interactive
+    only), paused, cancelled or interrupted.
+    """
+    dependencies = cli_dependencies(context)
     try:
         resolved_spec = _build_run_spec_data(
             spec=spec,
-            args=args,
             sandbox=sandbox,
             approval=approval,
             initial_messages=initial_messages,
@@ -628,7 +686,6 @@ def run_command(
             non_interactive=non_interactive,
             model_id=model_id,
             name=name,
-            goal=goal,
             user_timezone=user_timezone,
             worker=worker,
             target=target,
@@ -644,6 +701,7 @@ def run_command(
         im_profile,
         api_token_file,
         idempotency_key,
+        target,
     )
 
 

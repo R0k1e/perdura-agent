@@ -1,27 +1,27 @@
 """Canonical approval answers authorize frozen objects for their exact lifetime."""
 
+from itertools import count
+
 import pytest
-from helpers.context_definitions import context_commands
-from helpers.declared_waker_fixtures import CONTEXT_ID, RUN_ID
-from helpers.native_approval_contracts import resolve_native_approval
+from helpers.context_store import CONTEXT
+from helpers.row_approvals import ask_approval, resolve_approval
+from helpers.row_commands import refuse
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     ApprovalPolicy,
     EscalationKind,
 )
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalResponse,
     ApprovalRuleChange,
-    InteractionIntent,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     MessagingAccountPermissionObject,
     NetworkEndpointPermissionObject,
@@ -36,19 +36,14 @@ from perdura.abi.plugin.permission import (
     PluginBindingPermissionObject,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.communication.interaction_commands import (
-    RESOLVE_INTERACTION,
-    ResolveInteraction,
-)
+from perdura.kernel.communication.interaction_commands import RESOLVE_INTERACTION
+from perdura.kernel.communication.interaction_rows import INTERACTION_COMMANDS
 from perdura.kernel.communication.models import InteractionResponseContent
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.primitive.identities import ContextId, InstanceId, MessageId, OccurredAt
+from perdura.primitive.identities import ContextId, InstanceId, MessageId
 
 _FILE = PermissionRequirement(
     object=FilesystemPermissionObject(
@@ -72,12 +67,13 @@ _NETWORK = PermissionRequirement(
 _PLUGIN = PermissionRequirement(
     object=PluginBindingPermissionObject(
         instance_id=InstanceId("local"),
-        context_id=CONTEXT_ID,
+        context_id=CONTEXT,
         package_name="supplier-mail",
     ),
     level=PermissionLevel.READ_WRITE,
 )
 _REQUIREMENTS = (_FILE, _NETWORK, _PLUGIN)
+_folders = count()
 _REQUEST = PermissionRequest(
     requirements=_REQUIREMENTS,
     reason="Read the report and contact its supplier",
@@ -89,7 +85,7 @@ def _child_of(parent: ContextRecord) -> ContextRecord:
         context_id=ContextId("approval-child"),
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
-        goal="Continue supplier work",
+        instructions="Continue supplier work",
     )
 
 
@@ -99,19 +95,19 @@ def _decide(lineage: ContextLineage, requirements=_REQUIREMENTS):
     )
 
 
-def test_task_approval_does_not_grant_file_network_or_plugin_authority():
-    result = resolve_native_approval(ApprovalDecision.APPROVE, (_REQUEST,))
-    owner = result.after.record
-    assert (
-        owner.declarations.permissions == result.before.record.declarations.permissions
+async def test_task_approval_does_not_grant_file_network_or_plugin_authority(tmp_path):
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)), ApprovalDecision.APPROVE, (_REQUEST,)
     )
-    assert owner.revision == result.before.record.revision
+    owner = result.record
+    assert owner.declarations.permissions == result.before.declarations.permissions
+    assert owner.revision == result.before.revision
     decision = _decide(ContextLineage(nodes=(owner,)))
     assert decision.allowed == (_FILE, _NETWORK)
     assert decision.missing == (_PLUGIN,)
     assert decision.asks[0].kind is EscalationKind.PLUGIN_CHANGE
     assert decision.denied == ()
-    assert result.after.run(RUN_ID) == result.before.run(RUN_ID)
+    assert result.untouched == result.untouched_before
     later = _decide(ContextLineage(nodes=(owner,)))
     assert later.allowed == (_FILE, _NETWORK)
     child = _child_of(owner)
@@ -124,16 +120,20 @@ def test_task_approval_does_not_grant_file_network_or_plugin_authority():
     assert closed.asks == ()
 
 
-def test_continuing_approval_does_not_change_a_descendant_or_another_context():
-    result = resolve_native_approval(ApprovalDecision.ALWAYS, (_REQUEST,))
-    owner = result.after.record
+async def test_continuing_approval_does_not_change_a_descendant_or_another_context(
+    tmp_path,
+):
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)), ApprovalDecision.ALWAYS, (_REQUEST,)
+    )
+    owner = result.record
     child = _child_of(owner)
     descendant = _decide(ContextLineage(nodes=(owner, child)))
     unrelated = ContextRecord(
         context_id=ContextId("another-root"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Other work",
+        instructions="Other work",
     )
     other = _decide(ContextLineage(nodes=(unrelated,)))
     assert descendant.allowed == other.allowed == (_FILE, _NETWORK)
@@ -142,9 +142,13 @@ def test_continuing_approval_does_not_change_a_descendant_or_another_context():
     assert owner.declarations.permissions.rules == ()
 
 
-def test_approval_cannot_authorize_a_different_target_or_increase_its_level():
-    result = resolve_native_approval(ApprovalDecision.APPROVE, (_REQUEST,))
-    owner = result.after.record
+async def test_approval_cannot_authorize_a_different_target_or_increase_its_level(
+    tmp_path,
+):
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)), ApprovalDecision.APPROVE, (_REQUEST,)
+    )
+    owner = result.record
     assert owner.declarations.permissions.rules == ()
     stronger_file = _FILE.model_copy(update={"level": PermissionLevel.READ_WRITE})
     other_network = _NETWORK.model_copy(
@@ -176,17 +180,18 @@ def test_approval_cannot_authorize_a_different_target_or_increase_its_level():
     assert exact.denied == (other_network,)
 
 
-def test_decline_records_its_answer_without_creating_a_rule():
-    result = resolve_native_approval(ApprovalDecision.DENY, (_REQUEST,))
-    assert result.after.record == result.before.record
-    response = interaction_response_for(
-        result.after.communication, MessageId("approval-request")
+async def test_decline_records_its_answer_without_creating_a_rule(tmp_path):
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)), ApprovalDecision.DENY, (_REQUEST,)
     )
-    assert response is not None
+    assert result.record == result.before
+    (response,) = (
+        message for message in result.messages if message.reply_to == "approval-request"
+    )
     assert isinstance(response.content, InteractionResponseContent)
     assert isinstance(response.content.response, ApprovalResponse)
     assert response.content.response.decision is ApprovalDecision.DENY
-    decision = _decide(ContextLineage(nodes=(result.after.record,)))
+    decision = _decide(ContextLineage(nodes=(result.record,)))
     assert decision.allowed == (_FILE, _NETWORK)
     assert decision.missing == (_PLUGIN,)
     assert decision.denied == ()
@@ -196,38 +201,25 @@ def test_decline_records_its_answer_without_creating_a_rule():
 @pytest.mark.parametrize(
     "decision", (ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS)
 )
-def test_positive_answers_cannot_authorize_a_later_goal(decision):
-    requested = resolve_native_approval(ApprovalDecision.DENY, (_REQUEST,)).before
-    advanced = requested.model_copy(
-        update={
-            "record": requested.record.model_copy(
-                update={
-                    "permission_goal_epoch": requested.record.permission_goal_epoch + 1
-                }
+async def test_positive_answers_cannot_authorize_a_later_goal(tmp_path, decision):
+    asked = await ask_approval(tmp_path, decision, (_REQUEST,))
+    store = asked.store
+    await store.step(
+        lambda tx: tx.put(
+            tx.context.model_copy(
+                update={"permission_goal_epoch": tx.context.permission_goal_epoch + 1}
             )
-        }
-    )
-    answer = ResolveInteraction(
-        context_id=CONTEXT_ID,
-        run_id=RUN_ID,
-        channel_id=operator_channel_id(CONTEXT_ID),
-        sender_endpoint_id=dashboard_endpoint_id(CONTEXT_ID),
-        request_message_id=MessageId("approval-request"),
-        response_message_id=MessageId("late-response"),
-        response=ApprovalResponse(intent=InteractionIntent.APPROVAL, decision=decision),
-        policy_message_ids=(MessageId("late-policy"),),
-        secret_bindings=(),
-        occurred_at=OccurredAt(10),
-    )
-    definition = next(
-        definition
-        for definition in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=5)
         )
-        if definition.name == RESOLVE_INTERACTION
     )
-    with pytest.raises(ContextCommandRefused):
-        definition.decision(answer, advanced)
+    await refuse(
+        store,
+        INTERACTION_COMMANDS,
+        RESOLVE_INTERACTION,
+        asked.answer,
+        error=ContextCommandRefused,
+        match="expired task goal",
+    )
+    await store.log.close()
 
 
 @pytest.mark.parametrize(
@@ -237,7 +229,7 @@ def test_positive_answers_cannot_authorize_a_later_goal(decision):
 @pytest.mark.parametrize(
     "extent", (FilesystemObjectExtent.EXACT, FilesystemObjectExtent.DIRECTORY)
 )
-def test_a_home_wide_approval_is_refused_for_each_lifetime(
+async def test_a_home_wide_approval_is_refused_for_each_lifetime(
     tmp_path, monkeypatch, decision, ancestor, extent
 ):
     home = tmp_path / "home"
@@ -259,12 +251,13 @@ def test_a_home_wide_approval_is_refused_for_each_lifetime(
         ),
         reason="Read a directory",
     )
-    result = resolve_native_approval(decision, (permission,))
-    assert (
-        result.after.record.declarations.permissions
-        == result.before.record.declarations.permissions
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)), decision, (permission,)
     )
-    assert result.after.record.revision == result.before.record.revision
+    assert (
+        result.record.declarations.permissions == result.before.declarations.permissions
+    )
+    assert result.record.revision == result.before.revision
     selected = permission.requirements[0]
     protected = PermissionRequirement(
         object=FilesystemPermissionObject(
@@ -276,7 +269,7 @@ def test_a_home_wide_approval_is_refused_for_each_lifetime(
         ),
         level=PermissionLevel.READ,
     )
-    record = result.after.record
+    record = result.record
     asked = resolve_context_permissions(
         ContextLineage(nodes=(record,)),
         (selected, protected),
@@ -300,7 +293,7 @@ def test_a_home_wide_approval_is_refused_for_each_lifetime(
 @pytest.mark.parametrize(
     "decision", (ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS)
 )
-def test_an_explicit_documents_directory_can_still_be_approved(
+async def test_an_explicit_documents_directory_can_still_be_approved(
     tmp_path, monkeypatch, decision
 ):
     home = tmp_path / "home"
@@ -317,24 +310,24 @@ def test_an_explicit_documents_directory_can_still_be_approved(
         ),
         level=PermissionLevel.READ,
     )
-    result = resolve_native_approval(
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)),
         decision,
         (PermissionRequest(requirements=(requirement,), reason="Read documents"),),
     )
     assert (
-        result.after.record.declarations.permissions
-        == result.before.record.declarations.permissions
+        result.record.declarations.permissions == result.before.declarations.permissions
     )
     before = resolve_context_permissions(
-        ContextLineage(nodes=(result.before.record,)),
+        ContextLineage(nodes=(result.before,)),
         (requirement,),
-        goal_epoch=result.before.record.permission_goal_epoch,
+        goal_epoch=result.before.permission_goal_epoch,
         home=home,
     )
     after = resolve_context_permissions(
-        ContextLineage(nodes=(result.after.record,)),
+        ContextLineage(nodes=(result.record,)),
         (requirement,),
-        goal_epoch=result.after.record.permission_goal_epoch,
+        goal_epoch=result.record.permission_goal_epoch,
         home=home,
     )
     assert before.permits_effect
@@ -344,7 +337,7 @@ def test_an_explicit_documents_directory_can_still_be_approved(
 @pytest.mark.parametrize(
     "decision", (ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS)
 )
-def test_a_task_path_spelled_like_host_home_is_not_a_host_home_approval(
+async def test_a_task_path_spelled_like_host_home_is_not_a_host_home_approval(
     tmp_path, monkeypatch, decision
 ):
     home = tmp_path / "home"
@@ -354,30 +347,30 @@ def test_a_task_path_spelled_like_host_home_is_not_a_host_home_approval(
         object=FilesystemPermissionObject(
             instance_id=InstanceId("local"),
             namespace=FilesystemNamespace.TASK,
-            owner_context_id=CONTEXT_ID,
+            owner_context_id=CONTEXT,
             path=str(home),
             extent=FilesystemObjectExtent.DIRECTORY,
         ),
         level=PermissionLevel.READ,
     )
-    result = resolve_native_approval(
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)),
         decision,
         (PermissionRequest(requirements=(requirement,), reason="Read private files"),),
     )
     assert (
-        result.after.record.declarations.permissions
-        == result.before.record.declarations.permissions
+        result.record.declarations.permissions == result.before.declarations.permissions
     )
     before = resolve_context_permissions(
-        ContextLineage(nodes=(result.before.record,)),
+        ContextLineage(nodes=(result.before,)),
         (requirement,),
-        goal_epoch=result.before.record.permission_goal_epoch,
+        goal_epoch=result.before.permission_goal_epoch,
         home=home,
     )
     after = resolve_context_permissions(
-        ContextLineage(nodes=(result.after.record,)),
+        ContextLineage(nodes=(result.record,)),
         (requirement,),
-        goal_epoch=result.after.record.permission_goal_epoch,
+        goal_epoch=result.record.permission_goal_epoch,
         home=home,
     )
     assert before.permits_effect
@@ -388,7 +381,7 @@ def _account(level: PermissionLevel = PermissionLevel.READ) -> PermissionRequire
     return PermissionRequirement(
         object=MessagingAccountPermissionObject(
             instance_id=InstanceId("local"),
-            owner=IMProfileOwner.context(CONTEXT_ID),
+            owner=IMProfileOwner.context(CONTEXT),
             platform="example",
             profile_name="main",
             account_identity="account-one",
@@ -413,7 +406,7 @@ def _revocation(
         object=requirement.object,
         level=PermissionLevel.NONE,
         lifetime=PermissionRuleLifetime.CONTINUING,
-        owner_context_id=CONTEXT_ID,
+        owner_context_id=CONTEXT,
         provenance=PermissionRuleProvenance.OPERATOR_EDIT,
     )
 
@@ -423,14 +416,14 @@ def _shown_block(
 ) -> AuthorizationBlock:
     return AuthorizationBlock(
         rule_id=rule.id,
-        writer_context_id=CONTEXT_ID,
+        writer_context_id=CONTEXT,
         writer_revision=revision,
         object=rule.object,
         level=rule.level,
         lifetime=rule.lifetime,
         goal_epoch=rule.goal_epoch,
         broader=broader,
-        requesting_context_id=CONTEXT_ID,
+        requesting_context_id=CONTEXT,
     )
 
 
@@ -444,7 +437,7 @@ def _rule_change(
 ) -> ApprovalRuleChange:
     return ApprovalRuleChange(
         rule_id=rule.id,
-        writer_context_id=CONTEXT_ID,
+        writer_context_id=CONTEXT,
         expected_revision=revision,
         level=level,
         lifetime=lifetime,
@@ -452,24 +445,28 @@ def _rule_change(
     )
 
 
-def test_an_account_approval_stores_a_task_rule_on_the_requesting_context():
+async def test_an_account_approval_stores_a_task_rule_on_the_requesting_context(
+    tmp_path,
+):
     account = _account()
     stronger = _account(PermissionLevel.READ_WRITE)
-    result = resolve_native_approval(
-        ApprovalDecision.APPROVE, (_account_request(account, _FILE),)
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)),
+        ApprovalDecision.TASK,
+        (_account_request(account, _FILE),),
     )
-    rules = result.after.record.declarations.permissions.rules
+    rules = result.record.declarations.permissions.rules
     assert len(rules) == 1
     rule = rules[0]
     assert rule.object == account.object
     assert rule.level is PermissionLevel.READ
     assert rule.lifetime is PermissionRuleLifetime.TASK
-    assert rule.owner_context_id == CONTEXT_ID
-    assert rule.goal_epoch == result.after.record.permission_goal_epoch
+    assert rule.owner_context_id == CONTEXT
+    assert rule.goal_epoch == result.record.permission_goal_epoch
     assert rule.provenance is PermissionRuleProvenance.APPROVED_REQUEST
     assert rule.approval_message_id == MessageId("approval-request")
-    assert result.after.record.revision == result.before.record.revision + 1
-    owner = result.after.record
+    assert result.record.revision == result.before.revision + 1
+    owner = result.record
     decision = _decide(ContextLineage(nodes=(owner,)), (account, stronger, _FILE))
     assert decision.allowed == (account, _FILE)
     assert decision.missing == (stronger,)
@@ -488,17 +485,28 @@ def test_an_account_approval_stores_a_task_rule_on_the_requesting_context():
     assert expired.allowed == ()
 
 
-def test_an_always_account_approval_is_a_continuing_rule():
-    account = _account()
-    result = resolve_native_approval(
-        ApprovalDecision.ALWAYS, (_account_request(account),)
+async def test_an_account_approved_once_leaves_no_rule(tmp_path):
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)),
+        ApprovalDecision.APPROVE,
+        (_account_request(_account()),),
     )
-    rule = result.after.record.declarations.permissions.rules[0]
+    assert result.record.declarations == result.before.declarations
+
+
+async def test_an_always_account_approval_is_a_continuing_rule(tmp_path):
+    account = _account()
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)),
+        ApprovalDecision.ALWAYS,
+        (_account_request(account),),
+    )
+    rule = result.record.declarations.permissions.rules[0]
     assert rule.lifetime is PermissionRuleLifetime.CONTINUING
     assert rule.goal_epoch is None
-    assert rule.owner_context_id == CONTEXT_ID
+    assert rule.owner_context_id == CONTEXT
     assert rule.provenance is PermissionRuleProvenance.APPROVED_REQUEST
-    owner = result.after.record
+    owner = result.record
     child = _child_of(owner)
     inherited = _decide(ContextLineage(nodes=(owner, child)), (account,))
     assert inherited.allowed == (account,)
@@ -507,42 +515,49 @@ def test_an_always_account_approval_is_a_continuing_rule():
         context_id=ContextId("another-root"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Other work",
+        instructions="Other work",
     )
     other = _decide(ContextLineage(nodes=(unrelated,)), (account,))
     assert other.missing == (account,)
     assert other.allowed == ()
 
 
-def test_denying_an_account_stores_no_rule():
+async def test_denying_an_account_stores_no_rule(tmp_path):
     account = _account()
-    result = resolve_native_approval(
-        ApprovalDecision.DENY, (_account_request(account),)
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)),
+        ApprovalDecision.DENY,
+        (_account_request(account),),
     )
-    assert result.after.record.declarations.permissions.rules == ()
-    assert result.after.record.revision == result.before.record.revision
-    decision = _decide(ContextLineage(nodes=(result.after.record,)), (account,))
+    assert result.record.declarations.permissions.rules == ()
+    assert result.record.revision == result.before.revision
+    decision = _decide(ContextLineage(nodes=(result.record,)), (account,))
     assert decision.missing == (account,)
     assert decision.denied == ()
     assert decision.blocks == ()
 
 
-def test_a_grant_cannot_override_an_explicit_revocation():
+async def test_a_grant_cannot_override_an_explicit_revocation(tmp_path):
     account = _account()
     rule = _revocation(account, "account-none")
-    seeded = resolve_native_approval(
-        ApprovalDecision.DENY, (_account_request(account),), rules=(rule,)
+    seeded = await resolve_approval(
+        tmp_path / str(next(_folders)),
+        ApprovalDecision.DENY,
+        (_account_request(account),),
+        rules=(rule,),
     )
-    revision = seeded.before.record.revision
+    revision = seeded.before.revision
     with pytest.raises(ContextCommandRefused):
-        resolve_native_approval(
+        await resolve_approval(
+            tmp_path / str(next(_folders)),
             ApprovalDecision.APPROVE,
             (_account_request(account),),
             blocks=(_shown_block(rule, revision=revision, broader=False),),
             rules=(rule,),
         )
     with pytest.raises(ContextCommandRefused):
-        resolve_native_approval(
+        await resolve_approval(
+            tmp_path / str(next(_folders)),
             ApprovalDecision.ALWAYS,
             (_account_request(account),),
             blocks=(_shown_block(rule, revision=revision, broader=False),),
@@ -558,15 +573,19 @@ def test_a_grant_cannot_override_an_explicit_revocation():
         )
 
 
-def test_an_explicit_revision_checked_change_replaces_the_revocation():
+async def test_an_explicit_revision_checked_change_replaces_the_revocation(tmp_path):
     account = _account()
     stronger = _account(PermissionLevel.READ_WRITE)
     rule = _revocation(account, "account-none")
-    seeded = resolve_native_approval(
-        ApprovalDecision.DENY, (_account_request(account),), rules=(rule,)
+    seeded = await resolve_approval(
+        tmp_path / str(next(_folders)),
+        ApprovalDecision.DENY,
+        (_account_request(account),),
+        rules=(rule,),
     )
-    revision = seeded.before.record.revision
-    result = resolve_native_approval(
+    revision = seeded.before.revision
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)),
         ApprovalDecision.ALWAYS,
         (_account_request(account),),
         blocks=(_shown_block(rule, revision=revision, broader=False),),
@@ -580,7 +599,7 @@ def test_an_explicit_revision_checked_change_replaces_the_revocation():
         ),
         rules=(rule,),
     )
-    rules = result.after.record.declarations.permissions.rules
+    rules = result.record.declarations.permissions.rules
     assert len(rules) == 1
     replaced = rules[0]
     assert replaced.id == rule.id
@@ -588,35 +607,37 @@ def test_an_explicit_revision_checked_change_replaces_the_revocation():
     assert replaced.lifetime is PermissionRuleLifetime.CONTINUING
     assert replaced.provenance is PermissionRuleProvenance.OPERATOR_EDIT
     assert replaced.approval_message_id is None
-    assert replaced.owner_context_id == CONTEXT_ID
-    decision = _decide(
-        ContextLineage(nodes=(result.after.record,)), (account, stronger)
-    )
+    assert replaced.owner_context_id == CONTEXT
+    decision = _decide(ContextLineage(nodes=(result.record,)), (account, stronger))
     assert decision.allowed == (account,)
     assert decision.missing == (stronger,)
     assert decision.denied == ()
-    child = _child_of(result.after.record)
-    inherited = _decide(ContextLineage(nodes=(result.after.record, child)), (account,))
+    child = _child_of(result.record)
+    inherited = _decide(ContextLineage(nodes=(result.record, child)), (account,))
     assert inherited.allowed == (account,)
 
 
-def test_replacing_a_blanket_denial_does_not_authorize_every_account():
+async def test_replacing_a_blanket_denial_does_not_authorize_every_account(tmp_path):
     account = _account()
     blanket = ObjectPermissionRule(
         id="everything-none",
         object=AllPermissionObjects(instance_id=InstanceId("local")),
         level=PermissionLevel.NONE,
         lifetime=PermissionRuleLifetime.CONTINUING,
-        owner_context_id=CONTEXT_ID,
+        owner_context_id=CONTEXT,
         provenance=PermissionRuleProvenance.OPERATOR_EDIT,
     )
-    seeded = resolve_native_approval(
-        ApprovalDecision.DENY, (_account_request(account),), rules=(blanket,)
+    seeded = await resolve_approval(
+        tmp_path / str(next(_folders)),
+        ApprovalDecision.DENY,
+        (_account_request(account),),
+        rules=(blanket,),
     )
-    revision = seeded.before.record.revision
+    revision = seeded.before.revision
     block = _shown_block(blanket, revision=revision, broader=True)
     with pytest.raises(ContextCommandRefused):
-        resolve_native_approval(
+        await resolve_approval(
+            tmp_path / str(next(_folders)),
             ApprovalDecision.ALWAYS,
             (_account_request(account),),
             blocks=(block,),
@@ -630,7 +651,8 @@ def test_replacing_a_blanket_denial_does_not_authorize_every_account():
             ),
             rules=(blanket,),
         )
-    result = resolve_native_approval(
+    result = await resolve_approval(
+        tmp_path / str(next(_folders)),
         ApprovalDecision.ALWAYS,
         (_account_request(account),),
         blocks=(block,),
@@ -645,16 +667,16 @@ def test_replacing_a_blanket_denial_does_not_authorize_every_account():
         ),
         rules=(blanket,),
     )
-    stored = result.after.record.declarations.permissions.rules
+    stored = result.record.declarations.permissions.rules
     exact = next(rule for rule in stored if rule.object == account.object)
     blanket_after = next(rule for rule in stored if rule.id == "everything-none")
     assert exact.lifetime is PermissionRuleLifetime.CONTINUING
     assert exact.level is PermissionLevel.READ
-    assert exact.owner_context_id == CONTEXT_ID
+    assert exact.owner_context_id == CONTEXT
     assert exact.provenance is PermissionRuleProvenance.APPROVED_REQUEST
     assert blanket_after.level is PermissionLevel.READ_WRITE
     assert blanket_after.provenance is PermissionRuleProvenance.OPERATOR_EDIT
-    owner = result.after.record
+    owner = result.record
     assert _decide(ContextLineage(nodes=(owner,)), (account,)).allowed == (account,)
     child = _child_of(owner)
     inherited = _decide(ContextLineage(nodes=(owner, child)), (account,))

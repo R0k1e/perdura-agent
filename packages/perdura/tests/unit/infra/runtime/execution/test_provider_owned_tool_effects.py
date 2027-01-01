@@ -4,11 +4,8 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from helpers.code_call_operations import CodeCallPorts, open_code_call_context
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
-from helpers.native_run_operation_boundary import (
-    NativeProviderContext,
-    NativeRunOperationBoundary,
-)
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
@@ -149,23 +146,16 @@ async def test_registered_email_provider_refuses_an_unheld_connection() -> None:
 
 @pytest.mark.anyio
 async def test_registered_email_preparation_requires_its_exact_account(tmp_path):
-    boundary = NativeRunOperationBoundary(tmp_path)
-    owner = IMProfileOwner.context(boundary.state.record.context_id)
+    code = await open_code_call_context(tmp_path)
+    owner = IMProfileOwner.context(code.context_id)
     account = email_delivery_account("owner@example.com", owner=owner)
-    execution = EmailExecutionOwner(
-        context_id=boundary.template.context_id, run_id=boundary.template.run_id
-    )
+    execution = EmailExecutionOwner(context_id=code.context_id, run_id=None)
     connection_id = email_connection_identity(
         owner, "main", execution, acquisition_id=OperationId("email-acquire")
     )
     arguments = {"name": "main", "connection_id": str(connection_id)}
-    context = NativeProviderContext(
-        boundary.executor(
-            "email.list_messages",
-            arguments,
-            operation_id=OperationId("inspect-account"),
-        )
-    )
+    call = await code.records_call("email.list_messages", arguments)
+    context = CodeCallPorts(code.executor(call))
     service = account.service_identity
     profile = {
         "email_address": account.account_identity,
@@ -184,9 +174,6 @@ async def test_registered_email_preparation_requires_its_exact_account(tmp_path)
         ),
     )
     context.resolve_runtime_config = AsyncMock(return_value=config)
-    execution = EmailExecutionOwner(
-        context_id=context.context_id, run_id=context.run_id
-    )
     connection = EmailConnection(
         execution=execution,
         connection_id=connection_id,
@@ -211,7 +198,7 @@ async def test_registered_email_preparation_requires_its_exact_account(tmp_path)
         assert prepared.requirements[0].level is PermissionLevel.READ
         assert prepared.ownership == ()
         with pytest.raises(PermissionRequiredError) as refused:
-            async with boundary.coordinator.hold():
+            async with code.coordinator.hold():
                 await context.require_permissions(
                     prepared.requirements, ownership=prepared.ownership
                 )
@@ -220,3 +207,4 @@ async def test_registered_email_preparation_requires_its_exact_account(tmp_path)
         context.email_operations.invoke.assert_not_called()
     finally:
         prepared.close()
+        await code.held.close()

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import type { WorkHistorySelection } from "@/app/contextTarget";
 
 export function historyReadingKey(connectionId: string | null, contextId: string | null, selection: WorkHistorySelection) {
@@ -10,7 +10,7 @@ type RecordPosition = { id: string; live: boolean };
 type Reading = { key: string; ids: Set<string>; anchor: { id: string; top: number } | null };
 
 /** A mounted activity page retains its visible record through refreshes, never follows live updates. */
-export function useHistoryReadingPosition(key: string, records: readonly RecordPosition[], runs: readonly DashboardRunSummaryViewOutput[] | null | undefined) {
+export function useHistoryReadingPosition(key: string, records: readonly RecordPosition[], runs: readonly DashboardInferenceSummaryViewOutput[] | null | undefined) {
   const ref = useRef<HTMLDivElement>(null);
   const reading = useRef<Reading | null>(null);
   const [unseen, setUnseen] = useState(0);

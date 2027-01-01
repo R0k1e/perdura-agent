@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_view import view_context
 from helpers.native_external_runs import native_external_runs
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.context import ExecutionSettings
@@ -42,10 +43,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.plugins"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningIntent:
@@ -56,7 +54,7 @@ def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningI
         source_context_id=parent_id,
         operation_id=OperationId(f"create:{context_id}"),
         title=str(context_id),
-        goal="Keep Context fault containment independent of Instance Catalog facts",
+        instructions="Keep Context fault containment independent of Instance Catalog facts",
         initial_declarations=ContextDeclarations(),
         initial_responsible=responsible_descriptor(context_id),
         parent_endpoint=responsible_descriptor(parent_id),
@@ -64,7 +62,7 @@ def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningI
 
 
 def _settings_command(opened, context_id: ContextId, key: str) -> Command:
-    current = opened.contexts.resident_state(context_id)
+    current = opened.contexts.now_at_once(context_id)
     if current is None:
         raise ContextRuntimeUnavailableError(context_id)
     command_id = CommandId(key)
@@ -90,7 +88,7 @@ def _reject_next_owner_commit(path: Path) -> None:
     with sqlite_transaction(path) as connection:
         connection.execute(
             """CREATE TRIGGER reject_catalog_sibling_commit
-               BEFORE UPDATE ON actor_state_root
+               BEFORE INSERT ON message_log
                BEGIN SELECT RAISE(ABORT, 'injected Context owner commit failure'); END"""
         )
 
@@ -133,10 +131,10 @@ async def test_instance_catalog_admission_succeeds_beside_quarantined_context(
                 deadline=create_local_deadline(5),
             )
         with pytest.raises(ContextRuntimeUnavailableError):
-            await opened.contexts.snapshot(broken)
+            opened.contexts.require_available(broken)
 
         resources = opened.instance.instance_resource_service()
-        package_record = resources.prepare(
+        package_record = await resources.prepare(
             idempotency_key=IdempotencyKey("catalog-isolation-package"),
             data=b"verified immutable catalog package fixture",
             media_type=MediaType("application/zip"),
@@ -164,7 +162,9 @@ async def test_instance_catalog_admission_succeeds_beside_quarantined_context(
         assert admitted is not None
         assert admitted.content_digest == content_digest
         assert admitted.package_id == package_record.resource_id
-        assert (await opened.contexts.snapshot(sibling)).record.context_id == sibling
+        assert (
+            await view_context(opened.contexts, sibling)
+        ).record.context_id == sibling
         assert opened.instance.control_plane_fault is None
 
         with sqlite_transaction(context_store_path(tmp_path, broken)) as connection:
@@ -174,4 +174,6 @@ async def test_instance_catalog_admission_succeeds_beside_quarantined_context(
         assert restarted.instance.state.plugins.package(
             plugin_name, plugin_version
         ) == (admitted)
-        assert (await restarted.contexts.snapshot(sibling)).record.context_id == sibling
+        assert (
+            await view_context(restarted.contexts, sibling)
+        ).record.context_id == sibling

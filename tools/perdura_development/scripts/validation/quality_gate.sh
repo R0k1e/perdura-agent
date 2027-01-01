@@ -48,7 +48,7 @@ cd "${REPO_ROOT}"
 
 readonly DECLARED_PATHS="tools/perdura_development/scripts/validation/declared_paths.py"
 readonly RATCHET="tools/perdura_development/scripts/validation/ratchet.py"
-readonly MEMBER_GROUPS="licenses environment files commits python-graph corpus bandit"
+readonly MEMBER_GROUPS="licenses files commits python-graph corpus bandit"
 # The Dashboard style reachability check renders the whole Dashboard suite.
 readonly DELEGABLE_CHECKS="dead-style"
 
@@ -56,7 +56,7 @@ usage() {
   cat >&2 <<'USAGE'
 usage:
   quality_gate.sh final [--without <dead-style>]
-  quality_gate.sh member [--group <licenses|environment|files|commits|python-graph|corpus|bandit>]
+  quality_gate.sh member [--group <licenses|files|commits|python-graph|corpus|bandit>]
                          --base <commit-sha> --ratchet-baseline <commit-sha> --changed-paths-file <path>
 USAGE
 }
@@ -147,8 +147,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Record one check. The command stays a literal `run_check` line so the
-# environment audit still sees it. CHECK_NEEDS is the previous line, never a
+# Record one check. The command stays a literal `run_check` line, which
+# check_validation_authority.py reads. CHECK_NEEDS is the previous line, never a
 # prefix of this one. Timing starts inside the scheduler, when the process does.
 run_check() {
   local name="$1"
@@ -278,10 +278,6 @@ if [ "${SCOPE}" = "member" ]; then
     --under release --under mise.toml \
     --under .github/ci/checks/check_dependency_licenses.mjs
   LICENSE_SCOPE=("${COLLECTED[@]}")
-  # Launch-contract tooling the local-gate-environment audit always reads.
-  changed_files --under tools/perdura_development/scripts \
-    --under .github/ci/checks/check_local_gate_environment.py
-  LAUNCH_TOOLING_SCOPE=("${COLLECTED[@]}")
 else
   PYTHON_SCOPE=()
   CHANGED_SCOPE=()
@@ -289,7 +285,6 @@ else
   TEST_SCOPE=()
   WALL_CLOCK_SCOPE=()
   LICENSE_SCOPE=()
-  LAUNCH_TOOLING_SCOPE=()
 fi
 
 # One check, run on this tree and its ratchet baseline, failing only on what
@@ -304,7 +299,6 @@ ratchet() {
 
 if [ "${SCOPE}" = "final" ]; then
   run_check licenses mise exec -- node .github/ci/checks/check_dependency_licenses.mjs
-  run_check local-gate-environment uv run --no-sync python .github/ci/checks/check_local_gate_environment.py
   # The final graph is check-only. In particular, do not invoke pre-commit's
   # whitespace or EOF fixers here: those hooks rewrite the checkout and make a
   # passing validation change the object it was supposed to judge.
@@ -329,15 +323,6 @@ else
       # MEMBER-GATE END
     else
       nothing_to_judge licenses
-    fi
-  fi
-  if group environment; then
-    if [ "${#TEST_SCOPE[@]}" -gt 0 ] || [ "${#LAUNCH_TOOLING_SCOPE[@]}" -gt 0 ]; then
-      # MEMBER-GATE BEGIN narrowed -- the changed test modules and the fixed check-only roots.
-      run_check local-gate-environment uv run --no-sync python .github/ci/checks/check_local_gate_environment.py --tests "${TEST_SCOPE[@]}"
-      # MEMBER-GATE END
-    else
-      nothing_to_judge local-gate-environment
     fi
   fi
   if group files; then
@@ -506,7 +491,7 @@ fi
 # skips regeneration leaves the OpenAPI document, the Remote SDK and the browser
 # client describing a shape the server no longer serves. Readers of those paths
 # finish first. The Dashboard client is a different tree and has no such edge.
-CHECK_NEEDS=licenses,local-gate-environment,diff-check,check-yaml,large-files,ruff-check,ruff-format,typos,actionlint,banned-suffixes,test-module-names,test-private-access,ty,vulture,unused-callables,lint-imports,architecture-boundaries,python-reachability,test-subprocess-environment,abi-reachability,validation-authority,change-traceability,doc-symbols,case-collisions,doc-links,prompt-references
+CHECK_NEEDS=licenses,diff-check,check-yaml,large-files,ruff-check,ruff-format,typos,actionlint,banned-suffixes,test-module-names,test-private-access,ty,vulture,unused-callables,lint-imports,architecture-boundaries,python-reachability,test-subprocess-environment,abi-reachability,validation-authority,change-traceability,doc-symbols,case-collisions,doc-links,prompt-references
 run_check generated-artifacts uv run --no-sync python .github/ci/checks/check_generated_artifacts.py
 run_check generated-api mise exec -- npm --prefix apps/dashboard-web run generate:api:check
 

@@ -135,4 +135,4 @@ async def test_disabled_adapter_config_is_refused_and_inventory_remains_readable
     assert inventory == {"rejected": False, "count": 0}
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("runtime.mcp")]
+pytestmark = pytestmark

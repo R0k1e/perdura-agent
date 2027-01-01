@@ -12,6 +12,7 @@ from perdura.abi.plugin.provider import (
     ProviderErrorCategory,
     ProviderErrorCode,
     UsageMetrics,
+    WireProtocol,
 )
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.infra.runtime.inference.reliability import SingleCallInferenceService
@@ -236,6 +237,70 @@ async def test_single_call_output_cap_retry_skips_prompt_too_long() -> None:
 
     assert result.failure().code is ProviderErrorCode.INVALID_RESPONSE
     assert result.failure().context["failure_kind"] == "prompt_too_long"
+
+
+@pytest.mark.asyncio
+async def test_single_call_normalizes_a_provider_stop_reason() -> None:
+    completion = ModelCompletion(
+        content="Done.", usage=UsageMetrics(), finish_reason="end_turn"
+    )
+    service = SingleCallInferenceService(
+        config=_config(),
+        model_name="m",
+        llm_service=ScriptedLLMService([Success(completion)]),
+        provider_capability_resolver=_no_provider_capability,
+    )
+
+    result = await service.complete(
+        [{"role": "user", "content": "short prompt"}],
+        deadline=create_local_deadline(60.0),
+    )
+
+    assert result.unwrap().finish_reason == "stop"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("api_base", "capability", "url"),
+    [
+        (
+            "https://api.openai.com/v1/",
+            None,
+            "https://api.openai.com/v1/chat/completions",
+        ),
+        (
+            "https://chatgpt.com/backend-api/codex/",
+            ProviderCapability(
+                provider_name="openai", wire_protocol=WireProtocol.OPENAI_RESPONSES
+            ),
+            "https://chatgpt.com/backend-api/codex/responses",
+        ),
+    ],
+)
+async def test_a_refusal_nothing_retries_names_the_request_url(
+    api_base: str, capability: ProviderCapability | None, url: str
+) -> None:
+    config = _config()
+    config = config.model_copy(
+        update={
+            "models": {
+                "m": config.models["m"].model_copy(update={"api_base": api_base})
+            }
+        }
+    )
+    service = SingleCallInferenceService(
+        config=config,
+        model_name="m",
+        llm_service=ScriptedLLMService([Failure(_response_error("refused"))]),
+        provider_capability_resolver=lambda _name: capability,
+    )
+
+    result = await service.complete(
+        [{"role": "user", "content": "short prompt"}],
+        deadline=create_local_deadline(60.0),
+    )
+
+    assert result.failure().summary.endswith(f"request={url}")
 
 
 @pytest.mark.asyncio

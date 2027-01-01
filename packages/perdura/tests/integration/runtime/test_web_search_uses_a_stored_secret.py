@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -28,19 +29,17 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.app.configured_search_service import select_configured_search_service
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.plugins.builtin.web.config_provider import WebSearchPluginConfigProvider
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import ChannelId, Client, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk._generated.models import PermissionLevel
 from returns.result import Success
-
-pytestmark = pytest.mark.contract_family("runtime.web")
 
 _SEARCH_KEY = "fixture-context-tavily-key"  # pragma: allowlist secret
 
@@ -76,9 +75,8 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
         execute_python_turn(
             "Search with the configured backend.",
             "try:\n"
-            "    search = await web.search('scoped credential', num_results=1)\n"
+            "    search = await web.search('scoped credential', num_results=1).handle()\n"
             "    report = {'submitted': True}\n"
-            "    await suspend()\n"
             "except Exception as error:\n"
             "    search = None\n"
             "    report = {'error': str(error)}",
@@ -86,7 +84,7 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
         execute_python_turn(
             "Read the selected backend's result.",
             "if search is not None:\n"
-            "    result = await search.get()\n"
+            "    result = await search\n"
             "    report['rows'] = len(result['results'])\n"
             + written_report_return(return_value=None),
         ),
@@ -143,7 +141,7 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
                 rules = PermissionRulesDraft()
                 if key_enabled:
                     runtime = state.services.runtime
-                    owner = await runtime.snapshot(context_id)
+                    owner = await view_context(runtime, context_id)
                     lineage = ContextLineage(nodes=(owner.record,))
                     instance = runtime.state
                     selected = select_configured_search_service(
@@ -200,45 +198,26 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
                 admitted = await wait_for_context_state(
                     state,
                     context_id=context_id,
-                    predicate=lambda snapshot: any(
-                        run.invocation.communication_origin is not None
-                        and str(run.invocation.communication_origin.message_id)
-                        == message_id
-                        for run in snapshot.runs
+                    predicate=lambda snapshot: bool(
+                        snapshot.inferences_reading(MessageId(message_id))
                     ),
-                    what="the configured search Run to be admitted",
+                    what="the configured search inference to be admitted",
                 )
-                (run,) = (
-                    run
-                    for run in admitted.runs
-                    if run.invocation.communication_origin is not None
-                    and str(run.invocation.communication_origin.message_id)
-                    == message_id
-                )
+                (inference,) = admitted.inferences_reading(MessageId(message_id))
+                # The search handle is awaited by the inference's next code.
                 await wait_for_run_phase(
                     state,
                     context_id=context_id,
-                    run_id=run.invocation.run_id,
-                    phase=RunPhase.WAITING if key_enabled else RunPhase.SUCCEEDED,
+                    run_id=str(inference_public_id(inference.origin)),
+                    phase=RunPhase.SUCCEEDED,
                 )
-                settled = await wait_for_context_state(
+                await wait_for_context_state(
                     state,
                     context_id=context_id,
-                    predicate=lambda snapshot: len(snapshot.steps) >= 2
-                    and context_execution_status(snapshot)
-                    is ContextExecutionStatus.IDLE
-                    and any(
-                        item.phase is RunPhase.SUCCEEDED
-                        and (
-                            not key_enabled
-                            or item.invocation.run_id != run.invocation.run_id
-                        )
-                        for item in snapshot.runs
-                    ),
+                    predicate=lambda snapshot: len(snapshot.code_run_ends) >= 2
+                    and snapshot.status is ContextExecutionStatus.IDLE,
                     what="the Context to finish reading its search outcome",
                 )
-                if key_enabled:
-                    assert settled.run(run.invocation.run_id).phase is RunPhase.WAITING
                 report = await read_written_json_object(
                     root,
                     context_id,

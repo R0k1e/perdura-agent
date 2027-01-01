@@ -6,7 +6,7 @@ A stored rule does not open or close the network.
 """
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -18,6 +18,7 @@ from helpers.task_environment import (
 )
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.package_runtime import (
     PackageAction,
     PackageListRequest,
@@ -25,7 +26,6 @@ from perdura.abi.plugin.package_runtime import (
     PreparedPackageCommand,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     NetworkEndpointPermissionObject,
     ObjectPermissionRuleDraft,
@@ -42,6 +42,7 @@ from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.execution.package_preparation import TaskPackagePreparation
+from perdura.infra.runtime.execution.task_environment import TaskEnvironmentProvision
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage
@@ -124,7 +125,7 @@ async def _fixture(tmp_path: Path, process_registry: ProcessRegistry):
             context_id=owner,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Package work",
+            instructions="Package work",
         )
     )
     context.live_permissions = ContextLivePermissions(owner, lineage)
@@ -324,6 +325,50 @@ async def test_a_command_for_another_contexts_environment_is_refused(
         )
         with pytest.raises(PermissionError):
             await producer(foreign, context)
+
+
+@pytest.mark.parametrize(
+    ("action", "exit_code", "provision"),
+    [
+        (PackageAction.LIST, -9, TaskEnvironmentProvision.REUSED),
+        (PackageAction.INSTALL, 0, TaskEnvironmentProvision.REUSED),
+        (PackageAction.INSTALL, 1, TaskEnvironmentProvision.REUSED),
+        (PackageAction.INSTALL, -9, TaskEnvironmentProvision.REPLACED),
+        (PackageAction.INSTALL, 137, TaskEnvironmentProvision.REPLACED),
+        (PackageAction.REMOVE, None, TaskEnvironmentProvision.REPLACED),
+    ],
+)
+async def test_an_environment_whose_installer_was_cut_off_is_rebuilt(
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    action: PackageAction,
+    exit_code: int | None,
+    provision: TaskEnvironmentProvision,
+) -> None:
+    async with _fixture(tmp_path, process_registry) as (
+        environment,
+        context,
+        lineage,
+        producer,
+    ):
+        prepared = await producer(_command(environment, context, action), context)
+        lineage.replace_rules(prepared.requirements)
+
+        async def launch(command: PreparedPackageCommand) -> ShellResult:
+            if exit_code is None:
+                raise TimeoutError
+            return ShellResult(stdout="", stderr="", exit_code=exit_code)
+
+        prepared.transfer()
+        with pytest.raises(TimeoutError) if exit_code is None else nullcontext():
+            await prepared.run(context, launch)
+
+        assert (
+            await environment.manager.ensure(
+                context_id=context.context_id, shared_dir=tmp_path / "shared"
+            )
+            is provision
+        )
 
 
 async def test_cancelling_an_effect_releases_the_environment_before_reclaim(

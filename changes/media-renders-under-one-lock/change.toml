@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "media-renders-under-one-lock"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of 2026-12-25: one form for the shared media presentation renderer."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized one failure form and one lock for the shared PDF presentation renderer."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A PDF presentation is rendered once and refused in one form."
+acceptance = ["Text, page images and page extracts keep their content.", "A second request for the same plan reuses the artifacts, also while the first one renders.", "A removed artifact is rendered again.", "A plan that cannot be rendered raises the media-boundary error."]
+
+[change.contract.autonomy]
+allowed = ["Choose the artifact file names"]
+requires_confirmation = ["Running PDFium calls concurrently"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Render, refuse and retain presentations in one function under the PDFium lock."

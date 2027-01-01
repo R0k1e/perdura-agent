@@ -2,9 +2,11 @@
 
 import pytest
 from helpers.context_plugin_services import _call
+from helpers.context_view import view_context
 from helpers.external_context_bootstrap import (
     bootstrap_harness,
 )
+from helpers.stored_secret import stored_secret
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_creation import ContextCreationIMProfile
 from perdura.abi.plugin.runtime_settings import MCPServerConfig, MCPSettingsView
@@ -26,7 +28,7 @@ from returns.result import Failure, Success
 
 def _request(**updates):
     return ContextCreateRequest(
-        goal="Execute",
+        instructions="Execute",
         spec=ContextCreateSpec(
             model_id=ModelId("model"),
             **{"mcp_servers": (), **updates},
@@ -117,11 +119,14 @@ async def test_im_plaintext_uses_real_normalizer_secret_backend_and_replays_orig
     _value_to_redact_1 = "bootstrap-token"
     assert _value_to_redact_1 not in configured.model_dump_json()
     _value_to_redact_2 = "bootstrap-token"
-    assert _value_to_redact_2 not in state.model_dump_json()
+    kept = await view_context(runtime.contexts, ContextId("leaf"))
+    assert "telegram" in repr(kept)
+    assert _value_to_redact_2 not in repr(kept)
     secrets = state.record.declarations.secret_bindings
     assert len(secrets) == 1
     assert (
-        backend.resolve(
+        await stored_secret(
+            backend,
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id="leaf",
@@ -129,8 +134,7 @@ async def test_im_plaintext_uses_real_normalizer_secret_backend_and_replays_orig
             ),
             secrets[0].revision,
         )
-        == "bootstrap-token"
-    )
+    ) == "bootstrap-token"
     count = len(runtime.commands)
     repeated = await bootstrap.prepare(
         call, _request(), ContextId("leaf"), im_profile=profile
@@ -183,7 +187,7 @@ async def test_unknown_eager_skill_refuses_without_starting_a_run(tmp_path):
     )
     assert isinstance(result, Failure)
     assert isinstance(result.failure(), ValidationBoundaryError)
-    assert runtime.states[ContextId("leaf")].runs == ()
+    assert not (await view_context(runtime.contexts, "leaf")).inferences
 
 
 @pytest.mark.anyio
@@ -210,7 +214,7 @@ async def test_declared_package_is_exactly_admitted_bound_and_selected_for_eager
     assert selected.origin.context_id == ContextId("leaf")
     assert len(runtime.state.plugins.packages) == 1
     assert (
-        runtime.instance_resource_service().read(
+        await runtime.instance_resource_service().read(
             runtime.state.plugins.packages[0].package_id
         )
         == selected.content
@@ -279,14 +283,7 @@ async def test_nonempty_mcp_configuration_and_im_profile_require_actual_pins(tmp
 @pytest.mark.anyio
 async def test_closed_context_refuses_bootstrap_before_package_admission(tmp_path):
     bootstrap, runtime, backend, registry = bootstrap_harness(tmp_path, selected=())
-    state = runtime.states[ContextId("leaf")]
-    runtime.states[ContextId("leaf")] = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={"lifecycle": ContextLifecycle.CLOSED}
-            )
-        }
-    )
+    runtime.rewrite(ContextId("leaf"), lifecycle=ContextLifecycle.CLOSED)
     skill = tmp_path / "not-admitted"
     skill.mkdir()
     (skill / "SKILL.md").write_text(

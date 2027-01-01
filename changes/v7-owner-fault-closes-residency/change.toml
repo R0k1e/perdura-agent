@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-owner-fault-closes-residency"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member makes an owner fault raised outside the execution loop close that Context's code residency and mark it unavailable."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "90f984548c573b157c9dc354c5afb4981e01be9c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "When a Context owner fails in a command outside its execution loop, the loop learns it, closes that Context's code residency and marks it unavailable with its cause; other Contexts keep working."
+acceptance = ["A real-Host test where a command outside the loop faults the owner: residency closes, the Context reads unavailable with its cause, another Context still answers."]
+
+[change.contract.autonomy]
+allowed = ["Change the Context execution supervisor, owner and their tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove it through a real Host first, then route the owner fault into the same quarantine path the restart fix uses."

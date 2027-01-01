@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "a-released-plugin-keeps-working"
+
+[change.source]
+kind = "human_direction"
+summary = "A Plugin written for v0.1.4 meets an interface that has moved: a hook on a Tool that was renamed lets the call through without a word, and Handle factories, execution context members and Message contributions are refused or do nothing."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized that the interface for third-party Plugins stays as v0.1.4 had it."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A hook written for v0.1.4 acts on the call that does the same work now, whatever its Tool is called today, and reads the name and the arguments it read there."
+acceptance = ["A package that refused shell.session.spawn and user_channel.send on v0.1.4 refuses the calls that run a command or write to the person now.", "A hook on every Tool is told the released name of a renamed call.", "The Tool that took over the work states the released name where it is declared.", "A hook that selects a name no Tool has is named at install and in the state of its package, and the package is accepted."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "What worked for a package on v0.1.4 works again with the same effect through the present mechanism, or its absence is said at install with what to use instead."
+acceptance = ["Each package was run on the released v0.1.4 first, and only what had an effect there returns.", "An asynchronous Handle factory is accepted.", "Nothing is accepted and then ignored."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The packages that prove this stay in the repository as v0.1.4 packages and are installed and run by every start of the suite."
+acceptance = ["They are not changed after they were written.", "They are installed the one way the other v0.1.4 packages are."]
+
+[change.contract.autonomy]
+allowed = ["Choose how a Tool states its released name", "Choose the wording of the warnings"]
+requires_confirmation = ["Restoring anything a decision constraint forbids", "Leaving out something that had an effect on v0.1.4"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-003"]
+action = "Let a Tool state the released names of its call, select hooks by them, and name a hook that selects no Tool."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002", "REQ-003"]
+action = "Accept asynchronous Handle factories, and close the remaining differences one by one with a package for each."

@@ -1,15 +1,16 @@
 """Drive actual canonical communication preparation and current permission checks."""
 
 from perdura.abi.plugin.channel import ChannelOperation
-from perdura.primitive.identities import OperationId
 
-from helpers.native_run_operation_boundary import NativeProviderContext
+from helpers.code_call_operations import CodeCallProviderContext
 
 
 async def prepared_channel(executor, operation, arguments, *, context=None):
+    """One Channel call of `executor`, prepared, permitted and run."""
+
     if context is None:
-        context = NativeProviderContext(executor)
-    prepared = await executor.prepare_channel(
+        context = CodeCallProviderContext(executor)
+    prepared = await executor.prepare_host_operation(
         ChannelOperation(operation), arguments, context
     )
     try:
@@ -21,15 +22,6 @@ async def prepared_channel(executor, operation, arguments, *, context=None):
         return await prepared.invoke(context)
     finally:
         prepared.close()
-
-
-async def prepared_native_channel(boundary, operation, arguments):
-    executor = boundary.executor(
-        str(operation),
-        arguments,
-        operation_id=OperationId(f"channel-fixture-{len(boundary.commands)}"),
-    )
-    return await prepared_channel(executor, operation, arguments)
 
 
 async def prepared_provider_call(provider, arguments, context):

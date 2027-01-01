@@ -1,8 +1,7 @@
-"""Native approval reducers preserve the refused object and its actual owner."""
+"""An answer to a card keeps the refused object and its actual owner."""
 
 import pytest
-from helpers.declared_waker_fixtures import OTHER_RUN_ID, RUN_ID
-from helpers.native_approval_contracts import resolve_native_approval
+from helpers.row_approvals import resolve_approval
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     ApprovalPolicy,
@@ -16,11 +15,10 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.security_commands import ContextPermissionsChanged
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 
 def _request(host: str = "api.example.com") -> PermissionRequest:
@@ -52,22 +50,18 @@ def _resolved(record, requirements, **lineage):
     "decision",
     [ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS],
 )
-def test_native_approval_records_the_answer_without_granting_an_endpoint(
-    decision: ApprovalDecision,
+async def test_native_approval_records_the_answer_without_granting_an_endpoint(
+    tmp_path, decision: ApprovalDecision
 ) -> None:
     refused = _request()
-    result = resolve_native_approval(decision, (refused,))
-    record = result.after.record
+    result = await resolve_approval(tmp_path, decision, (refused,))
+    record = result.record
     same = refused.requirements[0]
     elsewhere = _request("other.example.com").requirements[0]
     requirements = (same, elsewhere)
-    assert (
-        record.declarations.permissions == result.before.record.declarations.permissions
-    )
-    assert record.revision == result.before.record.revision
-    assert not any(
-        isinstance(fact.data, ContextPermissionsChanged) for fact in result.facts
-    )
+    assert record.declarations.permissions == result.before.declarations.permissions
+    assert record.revision == result.before.revision
+    assert "context.permissions_changed" not in result.fact_names
     opened = _resolved(record, requirements, network=True)
     assert opened.allowed == requirements
     assert opened.missing == opened.denied == ()
@@ -88,51 +82,40 @@ def test_native_approval_records_the_answer_without_granting_an_endpoint(
     assert granted.allowed == (same,)
     assert granted.denied == (elsewhere,)
     responses = [
-        message
-        for message in result.after.communication.messages
-        if message.reply_to == "approval-request"
+        message for message in result.messages if message.reply_to == "approval-request"
     ]
     assert len(responses) == 1
     assert isinstance(responses[0].content, InteractionResponseContent)
     assert isinstance(responses[0].content.response, ApprovalResponse)
     assert responses[0].content.response.decision is decision
-    assert result.after.run(RUN_ID) == result.before.run(RUN_ID)
-    assert result.after.run(OTHER_RUN_ID) == result.before.run(OTHER_RUN_ID)
-    assert result.after.resources == result.before.resources
+    assert result.untouched == result.untouched_before
 
 
-def test_a_denial_creates_no_authority() -> None:
-    result = resolve_native_approval(ApprovalDecision.DENY, (_request(),))
-    assert result.after.record == result.before.record
-    assert result.after.runs == result.before.runs
-    assert result.after.resources == result.before.resources
+async def test_a_denial_creates_no_authority(tmp_path) -> None:
+    result = await resolve_approval(tmp_path, ApprovalDecision.DENY, (_request(),))
+    assert result.record == result.before
+    assert result.untouched == result.untouched_before
     responses = [
-        message
-        for message in result.after.communication.messages
-        if message.reply_to == "approval-request"
+        message for message in result.messages if message.reply_to == "approval-request"
     ]
     assert len(responses) == 1
     assert isinstance(responses[0].content, InteractionResponseContent)
     assert isinstance(responses[0].content.response, ApprovalResponse)
     assert responses[0].content.response.decision is ApprovalDecision.DENY
     assert responses[0].message_id == "approval-response"
-    assert not any(
-        isinstance(fact.data, ContextPermissionsChanged) for fact in result.facts
-    )
+    assert "context.permissions_changed" not in result.fact_names
 
 
-def test_one_batch_decision_does_not_grant_every_approved_endpoint() -> None:
+async def test_one_batch_decision_does_not_grant_every_approved_endpoint(
+    tmp_path,
+) -> None:
     requests = (_request(), _request("archive.example.com"))
-    result = resolve_native_approval(ApprovalDecision.ALWAYS, requests)
-    assert not any(
-        isinstance(fact.data, ContextPermissionsChanged) for fact in result.facts
-    )
+    result = await resolve_approval(tmp_path, ApprovalDecision.ALWAYS, requests)
+    assert "context.permissions_changed" not in result.fact_names
     requirements = tuple(item.requirements[0] for item in requests)
-    record = result.after.record
-    assert (
-        record.declarations.permissions == result.before.record.declarations.permissions
-    )
-    assert record.revision == result.before.record.revision
+    record = result.record
+    assert record.declarations.permissions == result.before.declarations.permissions
+    assert record.revision == result.before.revision
     opened = _resolved(record, requirements, network=True)
     assert opened.allowed == requirements
     assert opened.denied == opened.missing == ()
@@ -152,5 +135,4 @@ def test_one_batch_decision_does_not_grant_every_approved_endpoint() -> None:
     )
     assert granted.allowed == (requirements[0],)
     assert granted.denied == (requirements[1],)
-    assert result.after.runs == result.before.runs
-    assert result.after.resources == result.before.resources
+    assert result.untouched == result.untouched_before

@@ -26,8 +26,9 @@ Design rules for public signatures:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from perdura.abi.notice.agent_context import (
     AgentCapability,
@@ -54,6 +55,7 @@ from perdura.abi.tool.specification import (
     ModuleTier,
     ToolSpec,
 )
+from perdura.abi.tool.surface_reachability import reachable_handle_specs
 
 
 def _module_tool_specs(snapshot: ToolDocsSnapshot, module: str) -> list[ToolSpec]:
@@ -61,40 +63,6 @@ def _module_tool_specs(snapshot: ToolDocsSnapshot, module: str) -> list[ToolSpec
         (spec for spec in snapshot.tool_specs if spec.module == module),
         key=lambda spec: spec.name,
     )
-
-
-def reachable_handle_specs(
-    root_handle_types: Sequence[str],
-    spec_for_type: Callable[[str], HandleSpec | None],
-) -> list[HandleSpec]:
-    """Handle specs reachable from roots via method and attribute Handle edges.
-
-    A module owns the handles its tools return, plus the handles those handles'
-    methods or pure attributes produce, so the catalog lists every
-    method an agent can reach from the module's entrypoints. ``spec_for_type``
-    answers ``None`` for a type it does not declare; that type is skipped. The
-    catalog passes its snapshot's specs; the sandbox passes its declared
-    Handle-class registry, so both walk the same edges.
-    """
-    seen: set[str] = set()
-    ordered: list[HandleSpec] = []
-    frontier = list(root_handle_types)
-    while frontier:
-        handle_type = frontier.pop(0)
-        if handle_type in seen:
-            continue
-        seen.add(handle_type)
-        spec = spec_for_type(handle_type)
-        if spec is None:
-            continue
-        ordered.append(spec)
-        frontier.extend(attribute.return_handle_type for attribute in spec.attributes)
-        frontier.extend(
-            method.return_handle_type
-            for method in spec.methods
-            if method.return_handle_type
-        )
-    return ordered
 
 
 def _reachable_handle_specs(
@@ -316,21 +284,17 @@ def handle_state_definition_lines(
     )
 
 
-# These receivers enter through me or Mailbox rather than a module Tool.
+# These receivers enter through me rather than a module Tool.
 # Their roots are declared here; their returned Handle families are walked by
 # the same registry edges as every Tool-returned family.
 _RECEIVER_MODULES = {
     "ChannelHandle": "comms",
-    "ChannelReplyHandle": "comms",
-    "UserChannelHandle": "comms",
-    "UserChannelReplyHandle": "comms",
     "CommunicationMessageHandle": "comms",
     "PackagesHandle": "packages",
 }
 _ME_BINDINGS = {
-    "dashboard": ("comms", "UserChannelHandle"),
+    "dashboard": ("comms", "ChannelHandle"),
     "parent": ("comms", "ChannelHandle"),
-    "context": ("agents", "AgentHandle"),
     "packages": ("packages", "PackagesHandle"),
 }
 
@@ -578,60 +542,6 @@ def absent_module_statement(absence: AbsentModule) -> str:
     raise AssertionError(absence.reason)
 
 
-def static_catalog_named_handle_methods(
-    snapshot: ToolDocsSnapshot,
-) -> Mapping[str, frozenset[str]]:
-    """The Handle methods the static catalog names, by Handle type.
-
-    The folded catalog names every available method of every Handle type it
-    states, ambient or under a module, and leaves each signature to
-    ``man()``. Read from projection membership, so a type the catalog does
-    not state names nothing here. The universal ``state`` method is a
-    member.
-    """
-
-    named: dict[str, frozenset[str]] = {}
-    for capability in project_callable_capabilities(snapshot):
-        for owner in _handle_owners(capability):
-            names = frozenset(
-                member.name
-                for member in owner.members
-                if member.kind is AgentCapabilityMemberKind.METHOD
-            )
-            if names:
-                named[owner.name] = names
-    return named
-
-
-def resident_callable_names(snapshot: ToolDocsSnapshot) -> frozenset[str]:
-    """Qualified names whose complete contract the resident block already states.
-
-    Read from :func:`project_callable_capabilities` -- the sole projection the
-    resident capability block renders. The catalog prints the signature of a
-    primitive and of a module Tool its tier signs; any other module Tool is
-    named there and its contract is read with ``man()``, so it is not
-    resident.
-
-    Handle methods are deliberately absent. A Handle method is written in Agent
-    code against a local variable (``invocation.wait()``), so a static walk of
-    that code never produces the ``HandleType.method`` spelling this set would
-    have to carry for a comparison to ever match. Nothing is lost by omitting
-    what cannot be compared.
-    """
-    resident: set[str] = set()
-    for capability in project_callable_capabilities(snapshot):
-        if capability.kind == "primitive" and capability.signature is not None:
-            resident.add(capability.name)
-        elif capability.kind == "module":
-            resident.update(
-                f"{capability.name}.{member.name}"
-                for member in capability.members
-                if member.kind is AgentCapabilityMemberKind.TOOL
-                and member.catalog_signed
-            )
-    return frozenset(resident)
-
-
 def _handle_name_lines(
     owner: AgentCapability | AgentCapabilityMember,
     names_by_type: Mapping[str, tuple[str, ...]],
@@ -691,9 +601,26 @@ def _shared_type(owner: AgentCapability | AgentCapabilityMember) -> str | None:
     return next(iter(targets)) if len(targets) == 1 else None
 
 
+class CatalogEntry(NamedTuple):
+    """One unindented line of the catalog and everything that stands inside it."""
+
+    name: str
+    lines: tuple[str, ...]
+
+
 def render_capability_catalog(
-    capabilities: Sequence[AgentCapability],
+    capabilities: Sequence[AgentCapability], *, names_only: bool = False
 ) -> tuple[str, ...]:
+    return tuple(
+        line
+        for entry in capability_catalog(capabilities, names_only=names_only)
+        for line in entry.lines
+    )
+
+
+def capability_catalog(
+    capabilities: Sequence[AgentCapability], *, names_only: bool = False
+) -> tuple[CatalogEntry, ...]:
     """The folded catalog: names by module and Handle type, signatures in ``man()``.
 
     The one rendering of :func:`project_callable_capabilities` that both the
@@ -731,7 +658,9 @@ def render_capability_catalog(
     written: set[tuple[str, str]] = set()
 
     def described(kind: str, name: str, description: str) -> str:
-        return f"{kind} {name}" + (f": {description}" if description else "")
+        return f"{kind} {name}" + (
+            f": {description}" if description and not names_only else ""
+        )
 
     def signed_members(
         owner: AgentCapability | AgentCapabilityMember,
@@ -739,6 +668,8 @@ def render_capability_catalog(
     ) -> list[AgentCapabilityMember]:
         """The signed members of ``owner`` this rendering writes out, once each."""
 
+        if names_only:
+            return []
         chosen: list[AgentCapabilityMember] = []
         for member in owner.members:
             if member.kind is not kind or not member.catalog_signed:
@@ -806,33 +737,36 @@ def render_capability_catalog(
     depths: dict[str, int] = {}
     bindings_started = False
     pending_types: list[tuple[int, AgentCapability]] = []
-    rows: list[str] = []
+    blocks: list[tuple[str, list[str]]] = []
+
+    def finish_types(rows: list[str]) -> None:
+        owner_depth, owner = pending_types.pop()
+        for member in owner.members:
+            if member.kind is AgentCapabilityMemberKind.HANDLE:
+                rows.extend(type_rows(member, "  " * (owner_depth + 1), labelled=True))
+
     for capability in capabilities:
+        depth = (
+            depths[capability.parent] + 1
+            if capability.parent is not None and capability.parent in depths
+            else 0
+        )
+        while pending_types and pending_types[-1][0] >= depth:
+            finish_types(blocks[-1][1])
+        rows: list[str] = []
         if capability.kind == "primitive":
             rows.append(described("primitive", capability.name, capability.description))
-            if capability.signature:
+            if capability.signature and not names_only:
                 rows.append(f"  {capability.signature}")
         elif capability.kind == "binding":
             if not bindings_started:
-                rows.append("me bindings")
+                blocks.append(("me bindings", ["me bindings"]))
                 bindings_started = True
-            rows.append(f"  {capability.name} → {capability.description}")
+            blocks[-1][1].append(f"  {capability.name} → {capability.description}")
         elif capability.kind == "handle":
             if capability.name not in nested_names:
                 rows.extend(handle_rows(capability, ""))
         elif capability.kind == "module":
-            depth = (
-                depths[capability.parent] + 1
-                if capability.parent is not None and capability.parent in depths
-                else 0
-            )
-            while pending_types and pending_types[-1][0] >= depth:
-                owner_depth, owner = pending_types.pop()
-                for member in owner.members:
-                    if member.kind is AgentCapabilityMemberKind.HANDLE:
-                        rows.extend(
-                            type_rows(member, "  " * (owner_depth + 1), labelled=True)
-                        )
             depths[capability.name] = depth
             indent = "  " * depth
             label = (
@@ -845,7 +779,7 @@ def render_capability_catalog(
                 member.name
                 for member in capability.members
                 if member.kind is AgentCapabilityMemberKind.TOOL
-                and not member.catalog_signed
+                and (names_only or not member.catalog_signed)
             ]
             if tools:
                 rows.append(f"{indent}  {', '.join(tools)}")
@@ -856,12 +790,13 @@ def render_capability_catalog(
                 )
             )
             pending_types.append((depth, capability))
+        if depth:
+            blocks[-1][1].extend(rows)
+        elif rows:
+            blocks.append((capability.name, rows))
     while pending_types:
-        owner_depth, owner = pending_types.pop()
-        for member in owner.members:
-            if member.kind is AgentCapabilityMemberKind.HANDLE:
-                rows.extend(type_rows(member, "  " * (owner_depth + 1), labelled=True))
-    return tuple(rows)
+        finish_types(blocks[-1][1])
+    return tuple(CatalogEntry(name, tuple(rows)) for name, rows in blocks)
 
 
 def _member_top_level_tool_specs(
@@ -993,16 +928,14 @@ def render_module_catalog(
 __all__ = [
     "ModuleInfoHandle",
     "ModuleInfoMember",
+    "capability_catalog",
     "first_paragraph",
     "handle_state_definition_lines",
     "included_module_names",
     "module_info_catalog",
     "project_callable_capabilities",
-    "reachable_handle_specs",
     "receiver_module_snapshot",
     "render_capability_catalog",
     "render_module_catalog",
-    "resident_callable_names",
     "signature_with_inline_shapes",
-    "static_catalog_named_handle_methods",
 ]

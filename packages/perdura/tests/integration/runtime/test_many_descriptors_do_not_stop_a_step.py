@@ -13,14 +13,19 @@ import resource
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 
 import anyio
 import psutil
 import pytest
 from helpers.context_completion import observe_context_completion
-from helpers.queued_inference import execute_python_turn, written_report_return
+from helpers.queued_inference import (
+    execute_python_turn,
+    written_report_return,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
     execute_agent_program,
@@ -28,12 +33,9 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
     scripted_agent_host,
 )
+from perdura.abi.context import ContextExecutionStatus
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextExecutionStatus
 from perdura.sdk import ContextId as SdkContextId
-from returns.result import Success
-
-pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
 # Past select()'s FD_SETSIZE, with room for the descriptors the Host opens.
 _HELD_DESCRIPTORS = 1100
@@ -46,12 +48,13 @@ _LEASE_HOLDS_PER_PROCESS = 2
 # only the backstop for a lease that never settles.
 _LEASE_SETTLE_SECONDS = RUNTIME_OBSERVATION_BUDGET_SECONDS
 _LEASE_POLL_SECONDS = 0.1
+_IDLE_RECLAIM_SECONDS = 1.0
 
 _RUN_SHELL = execute_python_turn(
     "Run one shell command.",
     """session = await shell.new_session()
-spawned = await session.spawn(["python", "-c", "print('shell ran')"])
-completed = await spawned.get()
+spawned = session.spawn(["python", "-c", "print('shell ran')"])
+completed = await spawned
 await session.close()
 report = {"stdout": completed["stdout"].strip()}
 """
@@ -65,21 +68,20 @@ report = {"stdout": completed["stdout"].strip()}
 # Scripted turns are served in request order across Contexts, so every turn is
 # this one program, and the queue holds several for each Context. The ones a
 # Context does not need stay unserved.
-_RUN_SHELL_ACROSS_STEPS = execute_python_turn(
-    "Run one shell command and read it once it has finished.",
-    """try:
+_ACROSS_STEPS_CODE = """try:
     session
 except NameError:
     session = await shell.new_session()
 try:
     spawned
 except NameError:
-    spawned = await session.spawn(["python", "-c", "print('shell ran')"])
-completed = await spawned.get()
+    spawned = session.spawn(["python", "-c", "print('shell ran')"])
+completed = await spawned
 await session.close()
 report = {"stdout": completed["stdout"].strip()}
-"""
-    + written_report_return(),
+""" + written_report_return()
+_RUN_SHELL_ACROSS_STEPS = execute_python_turn(
+    "Run one shell command and read it once it has finished.", _ACROSS_STEPS_CODE
 )
 _TURNS_PER_CONTEXT = 4
 
@@ -129,7 +131,7 @@ async def test_a_step_and_a_shell_run_past_descriptor_1024(
                 "run a shell command with many descriptors open",
                 permissions=owned_context_permissions(),
             )
-            assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+            assert run.state.status is ContextExecutionStatus.IDLE, run.error
             report = await read_written_json_object(
                 store_root, ContextId(run.context_id), context="shell report"
             )
@@ -142,13 +144,22 @@ async def test_many_contexts_run_at_once_from_a_launchd_limit(tmp_path: Path) ->
     # Earlier tests legitimately retain process-lifetime cache leases. A fresh
     # launchd process must not inherit that worker's descriptor budget.
     with _descriptors_held(_HELD_DESCRIPTORS):
-        process = context.Process(target=_run_from_launchd_limit, args=(tmp_path,))
+        advances = context.Value("i", 0)
+        process = context.Process(
+            target=_run_from_launchd_limit, args=(tmp_path, advances)
+        )
         process.start()
         try:
-            await anyio.to_thread.run_sync(
-                process.join, 1.5 * RUNTIME_OBSERVATION_BUDGET_SECONDS
-            )
-            assert process.exitcode == 0
+            # The child takes as long as its work does. It is given up only
+            # when a whole window passes without it advancing; the window is
+            # longer than the child's own, so the child reports first.
+            seen = -1
+            while process.is_alive() and advances.value != seen:
+                seen = advances.value
+                await anyio.to_thread.run_sync(
+                    process.join, 1.5 * RUNTIME_OBSERVATION_BUDGET_SECONDS
+                )
+            assert process.exitcode == 0, f"exit={process.exitcode} advances={seen}"
         finally:
             if process.is_alive():
                 process.kill()
@@ -156,10 +167,10 @@ async def test_many_contexts_run_at_once_from_a_launchd_limit(tmp_path: Path) ->
             process.close()
 
 
-def _run_from_launchd_limit(tmp_path: Path) -> None:
+def _run_from_launchd_limit(tmp_path: Path, advances: Synchronized[int]) -> None:
     with pytest.MonkeyPatch.context() as monkeypatch:
         with _soft_open_file_limit(256):
-            anyio.run(_run_many_contexts, tmp_path, monkeypatch)
+            anyio.run(_run_many_contexts, tmp_path, monkeypatch, advances)
 
 
 def _open_lock_files() -> Counter[str]:
@@ -198,10 +209,13 @@ _PROGRESS_POLL_SECONDS = 0.5
 class _Progress:
     """When any Context of the burst last advanced."""
 
-    def __init__(self) -> None:
+    def __init__(self, advances: Synchronized[int]) -> None:
         self._advanced = anyio.Event()
+        self._advances = advances
 
     def advance(self) -> None:
+        with self._advances.get_lock():
+            self._advances.value += 1
         self._advanced.set()
         self._advanced = anyio.Event()
 
@@ -217,10 +231,18 @@ class _Progress:
                 )
 
 
-async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def _run_many_contexts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, advances: Synchronized[int]
+) -> None:
     assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256
     store_root = tmp_path / "instance"
     store_root.mkdir()
+    # An idle CodeRun process stays resident until it is reclaimed; reclaim
+    # it soon after its code, so the descriptors it holds settle in the test.
+    write_runtime_overlay(
+        store_root,
+        {"residency": {"code_idle_reclaim_seconds": _IDLE_RECLAIM_SECONDS}},
+    )
     reports: dict[int, object] = {}
     async with scripted_agent_host(
         store_root=store_root,
@@ -229,7 +251,7 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     ) as (client, inference):
         assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 256
 
-        progress = _Progress()
+        progress = _Progress(advances)
 
         def _unfinished() -> list[int]:
             return sorted(set(range(_CONTEXTS)) - set(reports))
@@ -250,13 +272,11 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
                 permissions=owned_context_permissions(),
             )
             progress.advance()
-            completed = await observe_context_completion(
+            parked = await observe_context_completion(
                 client, SdkContextId(created.context_id)
             )
-            assert isinstance(completed, Success), completed
-            parked = completed.unwrap()
-            assert parked.execution_status in _PARKED, parked
-            assert parked.execution_error is None, parked
+            assert parked.state.status in _PARKED, parked
+            assert parked.error is None, parked
             progress.advance()
             # The Context reads idle or waiting after its first Step parks, so
             # the report exists once the woken Run has read the command.
@@ -285,6 +305,7 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         # of every source it was launched with, lock files included, until it
         # closes; that is not a lease, so wait for the descriptors to settle.
         leases = await _package_lease_holds()
+        progress.advance()
         assert leases
         assert max(leases.values()) <= _LEASE_HOLDS_PER_PROCESS, leases
     assert reports == dict.fromkeys(range(_CONTEXTS), "shell ran")

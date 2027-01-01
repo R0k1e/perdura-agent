@@ -105,12 +105,11 @@ describe("Dashboard locale authority", () => {
       ["plugins.detail.mcpSecretReference", "密钥引用"],
       ["plugins.detail.credentialModeApiKey", "API 密钥"],
       ["chat.interactionCards.secretRequestBadge", "密钥请求"],
-      // Technical evidence retains Step; ordinary progress uses business copy.
-      ["workbench.stepDetailInspector.stepLabel", "Step"],
-      ["workbench.stepDetailInspector.stepIdentityLabel", "技术标识"],
-      ["chat.channelThread.jumpToOriginatingStep", "跳至发送 Step"],
-      ["observability.runtime.stepsLabel", "Step"],
-      ["personal.executionSteps", "步骤"],
+      // One program the runtime executed, wherever it is named.
+      ["workbench.codeRun.heading", "代码运行"],
+      ["workbench.codeRun.inference", "推理"],
+      ["workbench.codeRun.identifiers", "技术标识"],
+      ["observability.runtime.codeRunsLabel", "代码运行"],
     ] as const satisfies ReadonlyArray<readonly [TranslationKey, string]>;
 
     for (const [key, expected] of converged) {

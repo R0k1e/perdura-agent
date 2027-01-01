@@ -3,7 +3,7 @@
 The runtime health profile reaches a synchronous Playwright launch probe that
 runs a subprocess with a 60s ceiling. Reaching it from an asynchronous request
 handler without leaving the event loop stops every other Host activity for as
-long as that probe runs: the HTTP plane, the ZMQ hub's heartbeat, and every
+long as that probe runs: the HTTP plane, every sandbox's channel, and every
 Job/Task actor.
 
 The probe's real duration depends on what Playwright is installed on the host,
@@ -90,6 +90,7 @@ def _health_app(tmp_path: Path) -> FastAPI:
         build_instance_paths(repo_root=tmp_path, instance_dir=tmp_path / ".perdura")
     )
     service = HealthService(
+        unavailable_contexts=tuple,
         storage=storage,
         dashboard_assets_dir=tmp_path / "dashboard",
         setup_service=_SetupServiceStub(),
@@ -217,4 +218,4 @@ async def test_runtime_health_check_keeps_host_event_loop_schedulable(
             await health_receiver.aclose()
 
 
-pytestmark = [pytestmark, pytest.mark.contract_family("public.api")]
+pytestmark = pytestmark

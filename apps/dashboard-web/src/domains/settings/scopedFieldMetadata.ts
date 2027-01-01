@@ -1,7 +1,6 @@
 import type {
   OwnerScopeKind,
   ConfigValueSource,
-  ProviderDescriptor,
 } from "@/generated/ui/schemas";
 import type { ScopedSettingsTarget } from "@/domains/settings/scopedSettingsTarget";
 import type { LocalizedSettingsDocument, LocalizedSettingsField } from "./settingsPresentation";
@@ -10,10 +9,6 @@ import {
   presentScopedValue,
   type ScopedValuePresentation,
 } from "@/primitives/scopedValuePresentation";
-
-export type ModelsFieldMetadataView = {
-  protocol_details: ProviderDescriptor[];
-};
 
 /** How one scoped field's value reads, whichever scope owns it. */
 export function presentScopedFieldValue(
@@ -59,7 +54,7 @@ export function fieldEditableAtTarget(
   field: LocalizedSettingsField | null,
   target: ScopedSettingsTarget,
 ): boolean {
-  if (field === null || (target.scope === "context" && target.runId !== null)) {
+  if (field === null || (target.scope === "context" && target.inferenceId !== null)) {
     return false;
   }
   if (!field.editable) {

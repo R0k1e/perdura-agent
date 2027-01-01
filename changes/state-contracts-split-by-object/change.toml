@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "state-contracts-split-by-object"
+
+[change.source]
+kind = "human_direction"
+summary = "First member of the architecture consolidation plan approved 2026-12-23/24: split the shared Context state contract, projection and structure-digest modules by object and turn the 5 to 6 upgrade into ordered transform files, without changing behaviour or the storage format, so later members each own their object's files."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized splitting the shared state contract, projection, structure-digest and revision 6 upgrade modules by object, with no behaviour or storage format change, as the first member of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "2f2504d5ceae3bf665a81e69fbd0e179c48d5023" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Context partition contracts live in one module per target object under kernel/context/partitions, the structure-digest table in one module per object, and the Context current-state projection reads each object through its own module; the partition catalog, every contract and every declared digest are unchanged."
+acceptance = ["Every partition's and core Message's structure digest, and the ordered partition catalog, compare equal item by item between the base and the member tip.", "The declarations static check passes."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The 5 to 6 upgrade is a directory of transform files registered in one fixed order whose names reserve the later transforms, with the existing transforms moved in unchanged."
+acceptance = ["Upgrading the revision 1 to 5 fixtures produces byte-identical stores before and after the change."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Partition names and decode models only the 1 to 5 upgrade steps use come from upgrade-only modules, so current partitions can later be removed without breaking those steps."
+acceptance = ["The revision 1 to 5 fixture upgrades pass unchanged."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The per-object helpers on ContextState for Inbox inputs and retained Runs live in their object modules, and callers use them there."
+acceptance = ["A real Host opened on the revision 1 fixture answers a message, runs a CodeRun, restarts and answers another message."]
+
+[change.contract.autonomy]
+allowed = ["Move and split modules, rename imports and update callers and tests that import moved names", "Choose module names and object grouping following the plan's target partitions"]
+requires_confirmation = ["Any change of a persisted shape, digest, partition name or upgrade result", "Any behaviour change"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Split the modules by object, register the revision 6 transforms in order, move the upgrade-only names, compare digests and fixture upgrades against the base, and run the revision 1 Host scenario."

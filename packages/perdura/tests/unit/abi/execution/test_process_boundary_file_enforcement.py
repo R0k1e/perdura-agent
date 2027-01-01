@@ -41,7 +41,7 @@ def test_managed_process_reads_degraded_python_only() -> None:
         ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
         ProcessBoundaryGuarantee.PYTHON_CONFINEMENT,
         ProcessBoundaryGuarantee.RESOURCE_LIMITS,
-        ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+        ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
     )
     assert (
         resolve_run_file_enforcement_strength(guarantees)

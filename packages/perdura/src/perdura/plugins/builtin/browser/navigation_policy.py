@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import anyio
 from perdura.abi.tool.results import KernelError
-from perdura.plugins.builtin.browser.operation_budget import CLOSE_BOUND_MS
 
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, Frame, Page, Route, WebSocketRoute
@@ -30,12 +32,28 @@ def require_http_navigation(url: str) -> None:
         )
 
 
-class BrowserNavigationPolicy:
-    """Own event-triggered page termination until the browser resource closes."""
+def _refusal() -> BrowserNavigationDenied:
+    return BrowserNavigationDenied(
+        "Browser refused a non-HTTP(S) document or request; "
+        "data/blob content is limited to same-page subresources"
+    )
 
-    def __init__(self) -> None:
-        self._refusals: dict[Page, BrowserNavigationDenied] = {}
+
+class BrowserNavigationPolicy:
+    """Own the refusal of a page's documents and requests for one browser session.
+
+    A refused request is told once and leaves its page in use. A refused document
+    withdraws its page: every call on it is refused from then on, whatever
+    happens to the close the policy starts. `end_page` owns that close and must
+    return only when the page is gone.
+    """
+
+    def __init__(self, end_page: Callable[[Page], Awaitable[None]]) -> None:
+        self._end_page = end_page
+        self._refusals: set[Page] = set()
+        # The withdrawn pages. An entry stays: its page never serves again.
         self._closing: dict[Page, asyncio.Task[None]] = {}
+        self._serving: dict[Page, set[anyio.CancelScope]] = {}
         self._frames: set[Frame] = set()
         self._openers: dict[Page, Page] = {}
 
@@ -65,13 +83,10 @@ class BrowserNavigationPolicy:
         self._frames.discard(frame)
 
     def _refuse(self, page: Page) -> None:
-        self._refusals[page] = BrowserNavigationDenied(
-            "Browser refused a non-HTTP(S) document or request; "
-            "data/blob content is limited to same-page subresources"
-        )
+        self._refusals.add(page)
         opener = self._openers.get(page)
         if opener is not None:
-            self._refusals[opener] = self._refusals[page]
+            self._refusals.add(opener)
             self._schedule_close(opener)
 
     def _document(self, frame: Frame) -> None:
@@ -94,14 +109,15 @@ class BrowserNavigationPolicy:
     def _schedule_close(self, page: Page) -> None:
         if page not in self._closing and not page.is_closed():
             self._closing[page] = asyncio.create_task(self._close_page(page))
+            for scope in self._serving.get(page, ()):
+                scope.cancel()
 
     async def _close_page(self, page: Page) -> None:
         opener = await page.opener()
         if opener is not None:
             self._refuse(opener)
             self._schedule_close(opener)
-        if not page.is_closed():
-            await asyncio.wait_for(page.close(), timeout=CLOSE_BOUND_MS / 1000)
+        await self._end_page(page)
 
     async def _route(self, route: Route) -> None:
         request = route.request
@@ -112,20 +128,50 @@ class BrowserNavigationPolicy:
             self._refuse(opener)
         await route.abort("blockedbyclient")
 
-    async def check(self, page: Page) -> None:
-        closing = self._closing.pop(page, None)
-        if closing is not None:
-            await closing
-        refusal = self._refusals.pop(page, None)
-        if refusal is not None:
-            raise refusal
+    def withdrawn(self, page: Page) -> bool:
+        """Whether the page showed a refused document and is being closed."""
+
+        return page in self._closing
+
+    def require_served(self, page: Page) -> None:
+        if self.withdrawn(page):
+            raise _refusal()
+
+    def check(self, page: Page) -> None:
+        """Raise the refusal the page holds; one of a request only is then told."""
+
+        self.require_served(page)
+        if page in self._refusals:
+            self._refusals.remove(page)
+            raise _refusal()
+
+    @contextmanager
+    def serving(self, page: Page) -> Iterator[None]:
+        """Serve one call on the page, and end it when the page is withdrawn."""
+
+        self.require_served(page)
+        scopes = self._serving.setdefault(page, set())
+        with anyio.CancelScope() as scope:
+            scopes.add(scope)
+            try:
+                yield
+            except Exception:
+                self.require_served(page)
+                raise
+            finally:
+                scopes.discard(scope)
+                if not scopes:
+                    self._serving.pop(page, None)
+        self.require_served(page)
 
     async def close(self) -> None:
-        pending = tuple(self._closing.values())
+        # A close that did not end closes the session from its own task.
+        current = asyncio.current_task()
+        pending = tuple(
+            closing for closing in self._closing.values() if closing is not current
+        )
         for closing in pending:
             closing.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
-        self._closing.clear()
         self._frames.clear()
         self._openers.clear()
-        self._refusals.clear()

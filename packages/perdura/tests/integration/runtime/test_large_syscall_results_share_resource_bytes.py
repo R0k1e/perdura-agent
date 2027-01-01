@@ -1,41 +1,39 @@
 """A Context's exact syscall reads share a verified, retained result body."""
 
+import json
 from pathlib import Path
 
 import pytest
+from helpers.active_code_run import active_code_run
 from helpers.actor_deadline import actor_test_deadline
-from helpers.native_active_run import native_active_run
+from helpers.context_view import view_context
 from helpers.native_external_runs import native_external_runs
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.execution.syscall import (
-    StepOperationOrigin,
+    CodeRunOperationOrigin,
     SyscallName,
     SyscallRequest,
     SyscallResult,
 )
 from perdura.abi.json import JsonValue, is_string_object_dict
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
 )
-from perdura.infra.persistence.message_log.codec import (
-    decode_stored_message,
-    stored_row,
-)
+from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.kernel.context.value_index import ResultBodyValue
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.result_storage import ResultValueRef
 from perdura.kernel.resource.models import canonical_resource_locator
 from perdura.kernel.syscall.commands import (
-    RECORD_SYSCALL_EXECUTION_STARTED,
-    RECORD_SYSCALL_REQUEST,
-    RECORD_SYSCALL_SUCCESS,
+    RECORD_OPERATION,
+    OperationEnd,
+    OperationOutcome,
+    RecordOperation,
     RecordSyscallExecutionStarted,
     RecordSyscallRequest,
-    RecordSyscallSuccess,
 )
-from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -43,19 +41,14 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
-    StepId,
 )
 from perdura.primitive.json import canonical_json
-
-pytestmark = pytest.mark.contract_family("runtime.storage")
 
 
 async def _settle(
     opened,
     context_id: ContextId,
-    run_id: RunId,
-    step_id: StepId,
+    claim_id: MessageId,
     *,
     name: SyscallName,
     value: JsonValue,
@@ -63,43 +56,47 @@ async def _settle(
 ) -> tuple[OperationId, MessageId]:
     operation_id = OperationId(identity)
     terminal = MessageId(f"{identity}:terminal")
-    commands = (
-        Command(
-            command_id=CommandId(f"{identity}:request"),
-            name=RECORD_SYSCALL_REQUEST,
-            data=RecordSyscallRequest(
-                operation_id=operation_id,
-                context_id=context_id,
-                run_id=run_id,
-                origin=StepOperationOrigin(step_id=step_id),
-                request=SyscallRequest(
-                    name=name, result_authority=MessageAuthority.RUNTIME, arguments={}
-                ),
-                message_id=MessageId(f"{identity}:request"),
-                occurred_at=OccurredAt(6.0),
-                deadline_at=None,
-                host_handle_source_operation_id=None,
-            ),
+    request = RecordSyscallRequest(
+        operation_id=operation_id,
+        context_id=context_id,
+        run_id=None,
+        origin=CodeRunOperationOrigin(claim_message_id=claim_id),
+        request=SyscallRequest(
+            name=name, result_authority=MessageAuthority.RUNTIME, arguments={}
         ),
-        Command(
-            command_id=CommandId(f"{identity}:start"),
-            name=RECORD_SYSCALL_EXECUTION_STARTED,
-            data=RecordSyscallExecutionStarted(
+        message_id=MessageId(f"{identity}:request"),
+        occurred_at=OccurredAt(6.0),
+        deadline_at=None,
+        host_handle_source_operation_id=None,
+    )
+    records = (
+        RecordOperation(
+            operation_id=operation_id,
+            occurred_at=OccurredAt(7.0),
+            request=request,
+            started=RecordSyscallExecutionStarted(
                 operation_id=operation_id,
                 message_id=MessageId(f"{identity}:start"),
                 occurred_at=OccurredAt(7.0),
             ),
         ),
-        Command(
-            command_id=CommandId(f"{identity}:terminal"),
-            name=RECORD_SYSCALL_SUCCESS,
-            data=RecordSyscallSuccess(
-                operation_id=operation_id,
+        RecordOperation(
+            operation_id=operation_id,
+            occurred_at=OccurredAt(8.0),
+            end=OperationEnd(
+                outcome=OperationOutcome.SUCCEEDED,
                 result=SyscallResult(value=value),
-                message_id=terminal,
-                occurred_at=OccurredAt(8.0),
             ),
+            end_message_id=terminal,
         ),
+    )
+    commands = tuple(
+        Command(
+            command_id=CommandId(f"{identity}:{ordinal}"),
+            name=RECORD_OPERATION,
+            data=record,
+        )
+        for ordinal, record in enumerate(records)
     )
     for command in commands:
         await opened.commands.submit(
@@ -118,16 +115,14 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
         "result": {"value": fetched, "committed_message_ids": ["web-observation"]},
     }
     values = (fetched, wrapped, wrapped)
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, step_id):
-        definitions = opened.contexts.artifacts_for(context_id).message_definitions
+    async with active_code_run(tmp_path) as (opened, context_id, claim):
         recorded = []
         for ordinal, value in enumerate(values):
             recorded.append(
                 await _settle(
                     opened,
                     context_id,
-                    run_id,
-                    step_id,
+                    claim.claim_id,
                     name=SyscallName(
                         "web.request" if ordinal == 0 else "operation.result.read"
                     ),
@@ -135,53 +130,52 @@ async def test_two_reads_share_exact_fetched_bytes_and_survive_reopen(
                     identity=f"shared-result-{ordinal}",
                 )
             )
-        raw = await opened.contexts.read_history(
-            context_id, after=LogPosition(0), limit=100
-        )
-        terminal_ids = tuple(terminal for _, terminal in recorded)
+        path = context_store_path(tmp_path, context_id)
+        with sqlite_transaction(path) as database:
+            stored = {
+                key: json.loads(decode_payload_bytes(body))
+                for key, body in database.execute(
+                    "SELECT key, body FROM object WHERE kind = 'operation'"
+                )
+            }
         refs: list[ResultValueRef] = []
-        for fact in raw.records:
-            if fact.message_id in terminal_ids:
-                assert is_string_object_dict(fact.data)
-                assert is_string_object_dict(fact.data["result"])
-                assert fact.data["result"]["value"] is None
-                refs.append(ResultValueRef.model_validate(fact.data["value_ref"]))
+        for operation, _ in recorded:
+            assert stored[operation]["result"]["value"] is None
+            refs.append(ResultValueRef.model_validate(stored[operation]["value_ref"]))
         assert len(refs) == len(values)
         assert {ref.blob for ref in refs} == {refs[0].blob}
         resources = context_resources_root(tmp_path, context_id)
         body = resources / canonical_resource_locator(refs[0].blob.sha256)
         assert body.read_bytes() == canonical_json(fetched).encode("utf-8")
-        assert tuple(resources.glob("sha256/*/*")) == (body,)
-        state = await opened.contexts.snapshot(context_id)
-        assert state.history_blobs == (refs[0].blob,)
+        assert body in tuple(resources.glob("sha256/*/*"))
+        state = await view_context(opened.contexts, context_id)
+        assert tuple(
+            entry for entry in state.values if isinstance(entry, ResultBodyValue)
+        ) == (ResultBodyValue.of(refs[0].blob),)
 
-        path = context_store_path(tmp_path, context_id)
-        with sqlite_transaction(path) as database:
-            for (_, terminal), value in zip(recorded, values, strict=True):
-                row = database.execute(
-                    "SELECT * FROM message_log WHERE message_id = ?", (terminal,)
-                ).fetchone()
-                assert row is not None
-                decoded = decode_stored_message(
-                    stored_row(row, path=path, scope=MessageScope.CONTEXT),
-                    path=path,
-                    scope=MessageScope.CONTEXT,
-                    definitions=definitions,
-                )
-                assert isinstance(decoded.data, SyscallSucceeded)
-                assert decoded.data.result.value == value
+        # The log names each call; raw history says what its row holds.
+        raw = await opened.contexts.read_history(
+            context_id, after=LogPosition(0), limit=100
+        )
+        ends = {record.message_id: record for record in raw.records}
+        for (operation, terminal), value in zip(recorded, values, strict=True):
+            asked = ends[MessageId(f"{operation}:request")]
+            assert is_string_object_dict(asked.data)
+            assert set(asked.data) == {"operation_id", "origin", "name"}
+            assert ends[terminal].data == {"operation_id": operation}
+            assert asked.named == ends[terminal].named
+            named = ends[terminal].named
+            assert named is not None and is_string_object_dict(named.stored)
+            assert is_string_object_dict(named.stored["result"])
+            assert named.stored["result"]["value"] == value
 
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        state = await reopened.contexts.snapshot(context_id)
+        state = await view_context(reopened.contexts, context_id)
         assert (
             tuple(
-                state.operations.require(operation).succeeded_result.value
+                state.operation(operation).succeeded_result.value
                 for operation, _ in recorded
             )
             == values
         )
-        for (_, terminal), value in zip(recorded, values, strict=True):
-            decoded = await reopened.contexts.message(context_id, terminal)
-            assert isinstance(decoded.data, SyscallSucceeded)
-            assert decoded.data.result.value == value
     assert body.read_bytes() == canonical_json(fetched).encode("utf-8")

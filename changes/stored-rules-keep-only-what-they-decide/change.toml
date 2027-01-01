@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "stored-rules-keep-only-what-they-decide"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: one form per fact, by replacement. Stored rules on a file, a network endpoint, a Plugin binding and an execution environment decide nothing, while a person who reads them believes that they do."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "bff457d649fddc20f1e144ed40396d36209cfd51" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Context stores no rule that decides nothing."
+acceptance = ["Before each kind is removed, a test shows on the earlier code that a rule of it changes no decision.", "The permissions API refuses a rule on a file, a network endpoint, a Plugin binding or an execution environment, and a grant of all objects, and names the setting that decides instead.", "A new personal Context starts without rules.", "Rules on accounts, counterparts, conversations and MCP servers decide as before."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A released grant that the next start would have turned into an always-allow entry becomes the same entry once, when the store is converted."
+acceptance = ["The entries equal those of the removed start-up migration for each kind of rule.", "The conversion drops ineffective rules and keeps every other rule, blocks included.", "No start of the new build turns a rule into an entry."]
+
+[change.contract.autonomy]
+allowed = ["Choose the types that a stored rule accepts", "Agree the place in the conversion with its owner"]
+requires_confirmation = ["A change of which paths are protected", "A change of what a remaining rule decides"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Show that the four kinds decide nothing, then remove them from stored rules with the seed, the start-up migration and the comparison of running code."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Write the conversion of a stored rule and its test for the owner of the released upgrade."

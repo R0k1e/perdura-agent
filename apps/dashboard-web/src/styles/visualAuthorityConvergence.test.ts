@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Grid, Stack } from "@/primitives/StyleUtilities";
+import { Grid } from "@/primitives/StyleUtilities";
 
 import { PNG } from "pngjs";
 import { createElement } from "react";
@@ -9,13 +9,12 @@ import { describe, expect, it } from "vitest";
 import { Button } from "@/primitives/Button";
 import { LeafCard, type LeafCardTone } from "@/primitives/LeafCard";
 import { ProductPage, ProductSection, ProductSectionHeading } from "@/shell/ProductPage";
-import { LedgerRow } from "@/primitives/Ledger";
 import { useStyledPage } from "./testUtils";
 
 const VIEWPORT = { height: 900, width: 1440 } as const;
 
 // Fixtures below are sourced from the real components wherever one exists and
-// is safely renderable without a live Host (LeafCard, LedgerRow,
+// is safely renderable without a live Host (LeafCard,
 // ProductSectionHeading, Button): `renderToStaticMarkup` produces the exact
 // HTML the app ships, so a fixture here cannot drift from what the component
 // actually emits — unlike a hand-typed `class="perdura-leaf-card ..."` string,
@@ -72,20 +71,17 @@ describe("Dashboard visual authority convergence", () => {
 
   // ── leaf_width_is_independent_from_leaf_composition ───────────────────────
 
-  const LEAF_AS_VALUES = ["a", "button", "article", "div"] as const;
+  const LEAF_AS_VALUES = ["button", "article", "div"] as const;
 
   function genericLeafMarkup(as: (typeof LEAF_AS_VALUES)[number]): string {
     const children = "Leaf content";
-    if (as === "a") {
-      return renderToStaticMarkup(createElement(LeafCard, { as: "a", children, href: "#" }));
-    }
     if (as === "button") {
       return renderToStaticMarkup(createElement(LeafCard, { as: "button", children }));
     }
     if (as === "article") {
       return renderToStaticMarkup(createElement(LeafCard, { as: "article", children }));
     }
-    return renderToStaticMarkup(createElement(LeafCard, { as: "div", children }));
+    return renderToStaticMarkup(createElement(LeafCard, { children }));
   }
 
   it.each(LEAF_AS_VALUES)('keeps a LeafCard as="%s" full-bleed inside its list row', async (as) => {
@@ -117,12 +113,12 @@ describe("Dashboard visual authority convergence", () => {
     ).toBeLessThanOrEqual(1);
   });
 
-  it("keeps real Access, Work Item, and Plugin catalog leaves full-bleed", async () => {
-    // Three leaf lists that ship, wired exactly as their route components wire
+  it("keeps real Access and Plugin catalog leaves full-bleed", async () => {
+    // Two leaf lists that ship, wired exactly as their route components wire
     // them: an Access row (`WorkbenchAccessView.tsx`, the default `as="div"`,
-    // banded), a Work Item row (`WorkbenchLedger.tsx`), and a Plugin catalog row
+    // banded) and a Plugin catalog row
     // (`PluginCatalogList.tsx`, `as="button"`). So the primitive-level defect
-    // above is not a hypothetical for these three; it is exactly what ships.
+    // above is not a hypothetical for these two; it is exactly what ships.
     //
     // This case used to name a Job Overview recent-activity row instead of the
     // Access row, and to state that no production leaf list renders `as="div"`.
@@ -135,16 +131,6 @@ describe("Dashboard visual authority convergence", () => {
         children: "workdir/shared",
         className: "access-row",
         contentClassName: "access-row-content",
-      }),
-    );
-    const workRow = renderToStaticMarkup(
-      createElement(LedgerRow, {
-        className: "is-workitem work-item-row",
-        marker: null,
-        metadata: "Ready",
-        onClick: () => {},
-        primary: "Work item goal",
-        selected: false,
       }),
     );
     const pluginRow = renderToStaticMarkup(
@@ -163,15 +149,12 @@ describe("Dashboard visual authority convergence", () => {
     const page = await renderPage({
       markup: `
         <div id="access-list">${accessRow}</div>
-        <div>
-          ${renderToStaticMarkup(createElement(Stack, { gap: "0", className: "workbench-ledger-list", id: "work-list", dangerouslySetInnerHTML: { __html: `${workRow}` } }))}
-        </div>
         ${renderToStaticMarkup(createElement(Grid, { columns: "implicit", className: "plugin-catalog-list", id: "plugin-list", dangerouslySetInnerHTML: { __html: `${pluginRow}` } }))}
       `,
       viewport: VIEWPORT,
     });
     const geometry = await page.evaluate(() =>
-      ["access-list", "work-list", "plugin-list"].map((id) => {
+      ["access-list", "plugin-list"].map((id) => {
         const list = document.getElementById(id);
         const leaf = list?.querySelector<HTMLElement>(".perdura-leaf-card") ?? null;
         const frame = leaf?.querySelector<HTMLElement>(".perdura-leaf-card__frame") ?? null;
@@ -202,7 +185,7 @@ describe("Dashboard visual authority convergence", () => {
 
   // ── leaf_band_is_constant_and_selection_only ──────────────────────────────
 
-  const TONES: readonly LeafCardTone[] = ["active", "danger", "done", "neutral", "wait"];
+  const TONES: readonly LeafCardTone[] = ["danger", "done", "neutral", "wait"];
   const SELECTION_STATES = [false, true] as const;
 
   function bandMatrixMarkup(): string {
@@ -210,7 +193,6 @@ describe("Dashboard visual authority convergence", () => {
       SELECTION_STATES.map((selected) => {
         const leaf = renderToStaticMarkup(
           createElement(LeafCard, {
-            as: "div",
             className: "settings-list-item settings-model-list-item",
             selected,
             tone,
@@ -355,7 +337,6 @@ describe("Dashboard visual authority convergence", () => {
     // `--line-soft` background, which is what a correctly-clipped corner shows.
     const accessRow = renderToStaticMarkup(
       createElement(LeafCard, {
-        as: "div",
         band: true,
         children: createElement("span", { className: "access-subject" }, "file: /workspace/**"),
         className: "access-row access-row--default",

@@ -1,5 +1,7 @@
 import pytest
+from helpers.instance_rows import instance_rows, run_command
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.notice.message import Message
 from perdura.abi.plugin.activation_diagnostics import (
     PluginActivationDiagnostic,
     PluginActivationLoadPhase,
@@ -8,10 +10,7 @@ from perdura.abi.plugin.ownership import PluginBinding
 from perdura.kernel.instance.plugin_commands import (
     ActivateInstancePlugin,
     FailInstancePluginActivation,
-    decide_activate_instance_plugin,
-    decide_fail_instance_plugin_activation,
 )
-from perdura.kernel.instance.plugin_messages import reduce_instance_plugin_message
 from perdura.kernel.instance.plugins import InstancePluginState
 from perdura.kernel.plugin_activation import (
     PluginActivationPhase,
@@ -24,6 +23,7 @@ from perdura.primitive.identities import (
     PluginName,
     PluginVersion,
 )
+from pydantic import BaseModel
 
 _NAME = PluginName("calculator-workbench")
 _BINDING = PluginBinding(
@@ -32,6 +32,17 @@ _BINDING = PluginBinding(
     content_digest=PluginContentDigest("a" * 64),
     binding_message_id=MessageId("binding-1"),
 )
+
+
+def _run(
+    state: InstancePluginState, data: BaseModel
+) -> tuple[InstancePluginState, tuple[Message, ...]]:
+    rows, facts = run_command(instance_rows(plugins=state), data)
+    return rows.plugins, facts
+
+
+def _after(state: InstancePluginState, data: BaseModel) -> InstancePluginState:
+    return _run(state, data)[0]
 
 
 def _state() -> InstancePluginState:
@@ -54,8 +65,7 @@ def test_instance_activation_success_is_canonical_and_idempotent() -> None:
         occurred_at=OccurredAt(2.0),
     )
 
-    messages = decide_activate_instance_plugin(command, state)
-    active = reduce_instance_plugin_message(state, messages[0])
+    active = _after(state, command)
 
     activation = active.activation(_NAME)
     if activation is None:
@@ -63,7 +73,7 @@ def test_instance_activation_success_is_canonical_and_idempotent() -> None:
     assert activation.phase is PluginActivationPhase.ACTIVE
     assert activation.target == command.target
     assert activation.outcome_message_id == MessageId("activated-1")
-    assert decide_activate_instance_plugin(command, active) == ()
+    assert _run(active, command) == (active, ())
 
 
 def test_instance_activation_rejects_a_stale_binding_target() -> None:
@@ -77,23 +87,24 @@ def test_instance_activation_rejects_a_stale_binding_target() -> None:
     )
 
     with pytest.raises(ValueError, match="stale activation target"):
-        decide_activate_instance_plugin(command, _state())
+        _after(_state(), command)
 
 
 def test_instance_activation_failure_replaces_current_outcome() -> None:
     state = _state()
     target = _target()
-    activated_message = decide_activate_instance_plugin(
+    active = _after(
+        state,
         ActivateInstancePlugin(
             name=_NAME,
             target=target,
             message_id=MessageId("activated-1"),
             occurred_at=OccurredAt(2.0),
         ),
-        state,
-    )[0]
-    active = reduce_instance_plugin_message(state, activated_message)
-    failed_message = decide_fail_instance_plugin_activation(
+    )
+
+    failed = _after(
+        active,
         FailInstancePluginActivation(
             name=_NAME,
             target=target,
@@ -106,10 +117,8 @@ def test_instance_activation_failure_replaces_current_outcome() -> None:
             message_id=MessageId("failed-1"),
             occurred_at=OccurredAt(3.0),
         ),
-        active,
-    )[0]
+    )
 
-    failed = reduce_instance_plugin_message(active, failed_message)
     activation = failed.activation(_NAME)
     if activation is None:
         raise AssertionError("expected failed Instance Plugin activation")

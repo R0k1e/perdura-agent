@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import os
 import socket
 import struct
 import sys
@@ -44,10 +43,9 @@ from perdura.abi.execution.network_proxy import (
     pump,
 )
 from perdura.abi.plugin.host_egress import NetworkEgressDenialEvent, NetworkEgressDenied
-from perdura.infra.runtime.sandbox.network_egress import (
+from perdura.infra.runtime.sandbox.loopback_egress import (
     LoopbackRouting,
-    TaskLoopbackEgress,
-    task_egress_environment,
+    TaskLoopbackStreamEgress,
 )
 from perdura.infra.runtime.sandbox.network_egress_transport import (
     UnixEgressClient,
@@ -363,11 +361,10 @@ class TaskProcessGateway:
             policy=DEFAULT_NETWORK_STREAM_POLICY,
         )
         # This process runs inside the Task's own network environment, so its
-        # own loopback is that environment. The anchors come from the process
-        # environment the Host composed for this Task; the Host's own are never
-        # read, because that environment is nobody's Task declaration.
-        self._task_local = TaskLoopbackEgress(
-            environment=task_egress_environment(os.environ),
+        # own loopback is that environment. It carries raw TCP and UDP streams
+        # only; HTTP framing and TLS stay on the Host over the Task-local TCP
+        # bridge.
+        self._task_local = TaskLoopbackStreamEgress(
             policy=DEFAULT_NETWORK_STREAM_POLICY,
             source_address=GATEWAY_DIAL_ADDRESS,
         )
@@ -621,6 +618,7 @@ class TaskProcessGateway:
                 f"CONNECT is carried; command={header[1]}"
             )
         host, port = await _read_socks5_address(reader, header[3])
+        granted = False
         try:
             requested = destination(host, port)
             egress = self._egress_for(requested)
@@ -629,14 +627,18 @@ class TaskProcessGateway:
                     bytes((_SOCKS5_VERSION, _SOCKS5_GRANTED, 0, _SOCKS5_ADDRESS_IPV4))
                     + _SOCKS5_UNSPECIFIED_BIND
                 )
+                granted = True
                 await writer.drain()
                 await pump(reader, writer, upstream)
         except NetworkEgressDenied as denied:
-            writer.write(
-                bytes((_SOCKS5_VERSION, _SOCKS5_NOT_ALLOWED, 0, _SOCKS5_ADDRESS_IPV4))
-                + _SOCKS5_UNSPECIFIED_BIND
-            )
-            await writer.drain()
+            if not granted:
+                writer.write(
+                    bytes(
+                        (_SOCKS5_VERSION, _SOCKS5_NOT_ALLOWED, 0, _SOCKS5_ADDRESS_IPV4)
+                    )
+                    + _SOCKS5_UNSPECIFIED_BIND
+                )
+                await writer.drain()
             self._report_denial(f"{host}:{port}", denied)
 
     def _report_denial(self, endpoint: str, denied: NetworkEgressDenied) -> None:
@@ -664,6 +666,28 @@ async def _read_socks5_address(
     return host, port
 
 
+async def _serve_until_host_ends(gateway: TaskProcessGateway) -> None:
+    """Serve while the inherited standard input is open.
+
+    The Host writes nothing there. It closes with the Host, also when the Host
+    and its process broker are killed and nothing is left to end this process.
+    Returning ends the loop, which cancels every connection still carried.
+    """
+
+    host = asyncio.StreamReader()
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(host), sys.stdin.buffer
+    )
+    host_ended = asyncio.create_task(host.read())
+    serving = asyncio.create_task(gateway.serve())
+    try:
+        await asyncio.wait((host_ended, serving), return_when=asyncio.FIRST_COMPLETED)
+        if serving.done():
+            await serving
+    finally:
+        transport.close()
+
+
 def main(arguments: list[str]) -> int:
     if len(arguments) != 6:
         raise ValueError(
@@ -680,7 +704,7 @@ def main(arguments: list[str]) -> int:
         udp_listener=socket.socket(fileno=int(arguments[4])),
         dns_listener=socket.socket(fileno=int(arguments[5])),
     )
-    asyncio.run(gateway.serve())
+    asyncio.run(_serve_until_host_ends(gateway))
     return 0
 
 

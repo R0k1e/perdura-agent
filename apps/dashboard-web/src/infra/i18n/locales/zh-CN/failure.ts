@@ -1,12 +1,12 @@
 export const zhCNFailure = {
-  agentNote: "Perdura 备注：{note}",
-  step: {
-    inputValidation: "这一步收到的输入无效。",
+  codeRun: {
+    inputValidation: "代码收到的输入无效。",
     policyDenied: "所需权限未获允许。",
-    executionFailed: "这一步运行的代码报错了。",
-    browserCrashed: "浏览器崩溃了，这一步无法继续。",
+    executionFailed: "运行的代码报错了。",
+    raised: "代码抛出了 {type}。",
+    browserCrashed: "浏览器崩溃了，代码无法继续。",
     sandboxFailed: "运行环境发生故障。",
-    resourceExhausted: "这一步超出了资源限制。",
+    resourceExhausted: "代码超出了资源限制。",
     unknown: "没有记录失败原因。",
   },
 
@@ -15,6 +15,11 @@ export const zhCNFailure = {
   sourceUnavailable: "一个工作来源暂不可用。",
   sourceRecovery: "其他来源可能仍可访问。重试可再次检查此来源。",
   contextUnavailable: "当前空间暂时不可用。",
+  agentClosed: "这个 Agent 已关闭，操作没有生效。",
+  agentClosing: "这个 Agent 正在关闭，操作没有生效。",
+  parentAgentClosed: "它所属的 Agent 已关闭，操作没有生效。",
+  parentAgentClosing: "它所属的 Agent 正在关闭，操作没有生效。",
+  closedAgentRecovery: "给它发一条消息即可重新打开，然后再试一次。",
   retainedSnapshot: "显示上次加载的信息，内容可能已过时。",
   contextRecovery: "你仍可切换工作区。重试检查是否恢复；若持续不可用，请重启应用或联系此连接的管理员。",
   copyRequestId: "复制请求 ID",
@@ -44,7 +49,6 @@ export const zhCNFailure = {
   },
   connectionRecovery: "请确认 Perdura 正在运行且当前连接可达，然后重试。远程连接还需检查两台设备上的 Tailscale。",
   connectionDetails: "连接详情",
-  goalDetails: "目标失败详情",
   httpStatus: "HTTP {status}",
   contentTypeLabel: "Content-Type:",
   allowedMethodsLabel: "Allow:",

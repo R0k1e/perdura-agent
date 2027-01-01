@@ -15,10 +15,7 @@ from .email_test_support import (
     wait_for_message_by_subject,
 )
 
-pytestmark = [
-    pytest.mark.email_live,
-    pytest.mark.contract_family("runtime.gateway"),
-]
+pytestmark = pytest.mark.email_live
 
 
 @pytest.fixture

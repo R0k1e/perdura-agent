@@ -98,7 +98,7 @@ it("puts a failure inside the open picker and locks it while that subscription c
 it("lists locally available subscriptions with connect only for an available probe", async () => {
   const onImport = vi.fn();
   const { container, unmount } = await mount(<LocalSubscriptionList
-    catalogPending={false} refreshing={false} refreshFailure={null} importingProvider={null}
+    refreshing={false} refreshFailure={null} importingProvider={null}
     onImport={onImport} onRecheck={vi.fn()}
     providerDetails={[provider("claude-code", "logged_in"), provider("openai-codex", "logged_in")]}
     probes={{ "openai-codex": probe("available"), "claude-code": probe("checking") }}
@@ -118,7 +118,7 @@ it("lists locally available subscriptions with connect only for an available pro
 
 it("hides connected providers and a stale failure for a model holding its own auth file", async () => {
   const { container, unmount } = await mount(<LocalSubscriptionList
-    catalogPending={false} refreshing={false} refreshFailure={null} importingProvider={null}
+    refreshing={false} refreshFailure={null} importingProvider={null}
     onImport={vi.fn()} onRecheck={vi.fn()}
     connectedProviders={new Set(["openai-codex"])}
     providersWithOwnAuthFile={new Set(["claude-code"])}
@@ -131,17 +131,6 @@ it("hides connected providers and a stale failure for a model holding its own au
   />);
   expect(container.querySelectorAll(".settings-model-local-row")).toHaveLength(0);
   expect(container.querySelector(".settings-model-local > .status-note")).not.toBeNull();
-  await unmount();
-});
-
-it("disables recheck while the catalog is pending and shows a searching state", async () => {
-  const onRecheck = vi.fn();
-  const { container, unmount } = await mount(<LocalSubscriptionList
-    catalogPending refreshing={false} refreshFailure={null} importingProvider={null}
-    onImport={vi.fn()} onRecheck={onRecheck} providerDetails={[]} probes={{}}
-  />);
-  expect(container.querySelector<HTMLButtonElement>(".settings-model-list-heading button")?.disabled).toBe(true);
-  expect(container.querySelector('[role="status"]')).not.toBeNull();
   await unmount();
 });
 

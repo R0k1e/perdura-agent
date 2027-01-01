@@ -1,8 +1,9 @@
-"""Operator search over what the Dashboard shows, read from current state."""
+"""Operator search over what the Dashboard shows, read from the rows of each Context."""
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -12,78 +13,65 @@ from perdura.app.application_boundary import (
     BoundaryError,
     boundary_result_passthrough,
 )
-from perdura.app.channel_use_cases import endpoint_identity, reader_channel_ids
+from perdura.app.channel_views import sender_identity
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.dashboard_search_text import excerpt, match_start, rendered_text
-from perdura.app.file_use_cases import ContextFileSearch
-from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.contracts.dashboard.contexts import DashboardContextWorkPhase
 from perdura.contracts.dashboard.search import (
     DashboardFileSearchHit,
     DashboardMessageSearchHit,
     DashboardSearchSender,
+    DashboardSearchUnavailableContext,
     DashboardSearchView,
     DashboardWorkItemSearchHit,
     DashboardWorkspaceSearchHit,
 )
 from perdura.contracts.public.filesystem.root import FilesystemRoot
+from perdura.kernel.communication.channel_reads import shown_channels
+from perdura.kernel.communication.channel_rows import endpoint_row
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
+    PostedCommunicationMessage,
     TextMessageContent,
 )
 from perdura.kernel.context.display_title import context_display_title
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import (
+    INFERENCE,
+    MESSAGE,
+    WORK_ITEM,
+    active_inference,
+    latest,
+)
+from perdura.kernel.context.work.publications import PublishedResult
+from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.context.work.result_rows import current_results
 from perdura.kernel.instance.context_provisioning import (
-    ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
+from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     MessageId,
     OccurredAt,
-    WorkItemId,
 )
 from returns.result import Failure, Result, Success
 
 # Directory entries one search may examine across every Context's roots.
 FILE_CANDIDATE_LIMIT = 1000
+# Messages one question to a Context reads before others may ask.
+_MESSAGE_PAGE = 500
 _LAYER_ORDER = {AgentRole.PERSONAL: 0, AgentRole.WORKSPACE: 1}
-
-
-class DashboardSearchReadPort(Protocol):
-    async def directory(self, call: BoundaryCallContext) -> ContextDirectory: ...
-    async def current(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
-    async def read_receipt_work(
-        self, call: BoundaryCallContext, state: ContextState
-    ) -> ReceiptWorkHistory | None: ...
-    async def files(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        query: str,
-        *,
-        exclude: frozenset[Path],
-        limit: int,
-        candidate_limit: int,
-    ) -> Result[ContextFileSearch, BoundaryError]: ...
 
 
 class DashboardSearchApplicationService(Protocol):
     async def search(
         self, call: BoundaryCallContext, query: str, *, limit: int = 50
     ) -> Result[DashboardSearchView, BoundaryError]: ...
-
-
-@dataclass(frozen=True)
-class _Owner:
-    state: ContextState
-    title: str
-    workspace: ContextId | None
-    updated: Mapping[WorkItemId, OccurredAt]
 
 
 @dataclass(frozen=True)
@@ -94,6 +82,29 @@ class _Delivery:
     name: str
     root: FilesystemRoot | None
     path: str
+
+
+@dataclass(frozen=True)
+class _Found:
+    """What one Context holds that a search names, but its Messages."""
+
+    record: ContextMetadata
+    title: str
+    items: tuple[WorkItemRecord, ...]
+    # When it last changed Work, ran or exchanged a Message.
+    active_at: OccurredAt | None
+    delivered: Mapping[str, _Delivery]
+    shown: frozenset[ChannelId]
+
+
+@dataclass(frozen=True)
+class _Owner:
+    found: _Found
+    workspace: ContextId | None
+
+    @property
+    def title(self) -> str:
+        return self.found.title
 
 
 class _Dated(Protocol):
@@ -147,8 +158,103 @@ def _workspace_title(
     return None if owner is None else owner.title
 
 
+def _found(rows: ContextRows) -> _Found:
+    items = rows.all(WORK_ITEM)
+    running, ended = active_inference(rows), rows.greatest(INFERENCE, "settled")
+    said = latest(rows, MESSAGE)
+    return _Found(
+        record=rows.context,
+        title=context_display_title(rows.context),
+        items=items,
+        active_at=max(
+            (
+                at
+                for at in (
+                    *(item.clock.updated_at for item in items),
+                    None if running is None else running.admitted_at,
+                    None
+                    if ended is None or ended.lifecycle is None
+                    else ended.lifecycle.settled_at,
+                    None if said is None else said.occurred_at,
+                )
+                if at is not None
+            ),
+            default=None,
+        ),
+        delivered={
+            row.version.file.path: _delivery(rows.context.context_id, row.version)
+            for row in current_results(rows)
+        },
+        shown=shown_channels(rows),
+    )
+
+
+def _delivery(owner: ContextId, version: PublishedResult) -> _Delivery:
+    location = version.file.resource.location
+    return _Delivery(
+        owner=owner,
+        result_id=version.ref.result_id,
+        at=version.occurred_at,
+        name=version.file.resource.name,
+        root=None if location is None else FilesystemRoot(location.root),
+        path=version.file.resource.name if location is None else location.path,
+    )
+
+
+def _message_hits(
+    rows: ContextRows, *, channel_id: ChannelId, after: int | None, needle: str
+) -> tuple[int | None, tuple[DashboardMessageSearchHit, ...]]:
+    """The hits in one page of a Channel, and where the next page starts."""
+
+    page = rows.page(
+        MESSAGE,
+        RowPage(lookup=("channel", str(channel_id)), after=after, limit=_MESSAGE_PAGE),
+    )
+    return page[-1][0] if len(page) == _MESSAGE_PAGE else None, tuple(
+        hit
+        for _, message in page
+        if (hit := _message_hit(rows, message, needle)) is not None
+    )
+
+
+def _message_hit(
+    rows: ContextRows, message: PostedCommunicationMessage, needle: str
+) -> DashboardMessageSearchHit | None:
+    content = message.content
+    if not isinstance(content, TextMessageContent) or not _may_contain(
+        content.text, needle
+    ):
+        return None
+    endpoint = endpoint_row(rows, message.sender_endpoint_id).endpoint
+    sender = endpoint.descriptor
+    is_agent = isinstance(sender, ContextEndpointDescriptor)
+    # Another Agent writing here is delegation, not the person's conversation
+    # with this Context's Agent.
+    if is_agent and sender.context_id != rows.context.context_id:
+        return None
+    text = rendered_text(content.text)
+    if not _contains(text, needle):
+        return None
+    identity = sender_identity(endpoint)
+    title = context_display_title(rows.context)
+    return DashboardMessageSearchHit(
+        context_id=rows.context.context_id,
+        at=message.occurred_at,
+        channel_id=message.channel_id,
+        message_id=message.message_id,
+        excerpt=excerpt(text, needle),
+        sender=DashboardSearchSender.PERSON
+        if identity.is_operator
+        else DashboardSearchSender.AGENT
+        if is_agent
+        else DashboardSearchSender.OTHER,
+        sender_name=title if is_agent else identity.display_name,
+        conversation_title=None if rows.context.layer is AgentRole.PERSONAL else title,
+    )
+
+
 class DashboardSearchUseCases:
-    def __init__(self, port: DashboardSearchReadPort) -> None:
+    def __init__(self, port: DashboardSearchSources) -> None:
         self._port = port
 
     async def search(
@@ -161,7 +267,7 @@ class DashboardSearchUseCases:
             directory = await self._port.directory(call)
             entries = {entry.intent.context_id: entry for entry in directory.entries}
             owners: dict[ContextId, _Owner] = {}
-            unavailable: list[ContextId] = []
+            unavailable: list[DashboardSearchUnavailableContext] = []
             for entry in sorted(
                 directory.entries,
                 key=lambda entry: _LAYER_ORDER.get(entry.intent.layer, 2),
@@ -170,29 +276,28 @@ class DashboardSearchUseCases:
                 if entry.phase is ContextProvisioningPhase.DELETING:
                     continue
                 if entry.phase is not ContextProvisioningPhase.READY:
-                    unavailable.append(context_id)
+                    # Still being created: nothing failed, it is not there yet.
+                    unavailable.append(
+                        DashboardSearchUnavailableContext(
+                            context_id=context_id,
+                            title=entry.intent.title,
+                            opening=True,
+                            unavailable_context_id=None,
+                            cause=None,
+                            failure=None,
+                            plugins=(),
+                        )
+                    )
                     continue
                 try:
-                    state = await self._port.current(call, context_id)
-                    receipts = await self._port.read_receipt_work(call, state)
-                except ContextRuntimeUnavailableError:
-                    unavailable.append(context_id)
+                    found = await self._port.read(call, context_id, _found)
+                except ContextRuntimeUnavailableError as error:
+                    unavailable.append(await self._unavailable(call, context_id, error))
                     continue
-                if state.record.context_id != context_id:
-                    raise ValueError("Search read returned another Context's state")
-                owners[context_id] = _Owner(
-                    state=state,
-                    title=context_display_title(state.record),
-                    workspace=_workspace_of(context_id, entries),
-                    updated={}
-                    if receipts is None
-                    else {
-                        item.item_id: item.updated_at
-                        for item in receipts.items
-                        if item.updated_at is not None
-                    },
-                )
-            messages = self._messages(owners, needle)
+                if found.record.context_id != context_id:
+                    raise ValueError("Search read returned another Context's rows")
+                owners[context_id] = _Owner(found, _workspace_of(context_id, entries))
+            messages = await self._messages(call, owners, needle)
             files = await self._files(call, owners, needle, limit)
             if isinstance(files, Failure):
                 return Failure(files.failure())
@@ -211,7 +316,7 @@ class DashboardSearchUseCases:
                     work_items=tuple(work_items[:limit]),
                     messages=tuple(found_messages[:limit]),
                     files=tuple(found_files[:limit]),
-                    unavailable_context_ids=tuple(unavailable),
+                    unavailable=tuple(unavailable),
                     truncated=any(len(group) > limit for group in groups),
                     incomplete=files_incomplete or bool(unavailable),
                 )
@@ -219,44 +324,50 @@ class DashboardSearchUseCases:
 
         return await boundary_result_passthrough(read)
 
+    async def _unavailable(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        error: ContextRuntimeUnavailableError,
+    ) -> DashboardSearchUnavailableContext:
+        """Everything known about why search could not read this Context."""
+
+        cause, failure, plugins = error.seen_from(context_id)
+        return DashboardSearchUnavailableContext(
+            context_id=context_id,
+            title=await self._port.stored_title(call, context_id),
+            opening=False,
+            unavailable_context_id=error.context_id,
+            cause=cause,
+            failure=failure,
+            plugins=plugins,
+        )
+
     @staticmethod
     def _workspaces(
         owners: Mapping[ContextId, _Owner], needle: str
     ) -> Iterable[DashboardWorkspaceSearchHit]:
-        # A workspace was last active when its subtree last changed Work, ran
-        # or exchanged a message.
-        latest: dict[ContextId, float] = {}
+        # A workspace was last active when any Context of its subtree was.
+        latest_at: dict[ContextId, OccurredAt] = {}
         for owner in owners.values():
-            if owner.workspace is None:
-                continue
-            messages = owner.state.communication.messages
-            times = (
-                latest.get(owner.workspace),
-                *owner.updated.values(),
-                *(
-                    run.transitioned_at or run.started_at or run.admitted_at
-                    for run in owner.state.runs
-                ),
-                messages[-1].occurred_at if messages else None,
-            )
-            recorded = [at for at in times if at is not None]
-            if recorded:
-                latest[owner.workspace] = max(recorded)
+            at = owner.found.active_at
+            if owner.workspace is not None and at is not None:
+                latest_at[owner.workspace] = max(at, latest_at.get(owner.workspace, at))
         for context_id, owner in owners.items():
-            if owner.state.record.layer is not AgentRole.WORKSPACE:
+            if owner.found.record.layer is not AgentRole.WORKSPACE:
                 continue
-            goal = rendered_text(owner.state.record.goal)
-            if not (_contains(owner.title, needle) or _contains(goal, needle)):
+            instructions = rendered_text(owner.found.record.instructions)
+            if not (_contains(owner.title, needle) or _contains(instructions, needle)):
                 continue
             yield DashboardWorkspaceSearchHit(
                 context_id=context_id,
-                at=None if context_id not in latest else OccurredAt(latest[context_id]),
+                at=latest_at.get(context_id),
                 title=owner.title,
-                goal=None
-                if owner.state.record.title is None and _contains(owner.title, needle)
-                else excerpt(goal, needle),
+                instructions=None
+                if owner.found.record.title is None and _contains(owner.title, needle)
+                else excerpt(instructions, needle),
                 work_item_count=sum(
-                    len(other.state.work.items)
+                    len(other.found.items)
                     for other in owners.values()
                     if other.workspace == context_id
                 ),
@@ -267,72 +378,48 @@ class DashboardSearchUseCases:
         owners: Mapping[ContextId, _Owner], needle: str
     ) -> Iterable[DashboardWorkItemSearchHit]:
         for context_id, owner in owners.items():
-            for item in owner.state.work.items:
+            for item in owner.found.items:
                 title = rendered_text(item.goal)
                 if not _contains(title, needle):
                     continue
                 yield DashboardWorkItemSearchHit(
                     context_id=context_id,
-                    at=owner.updated.get(item.work_item_id),
+                    at=item.clock.updated_at,
                     work_item_id=item.work_item_id,
                     title=excerpt(title, needle),
                     phase=DashboardContextWorkPhase(item.phase.value),
                     workspace_title=_workspace_title(owners, context_id),
                 )
 
-    @staticmethod
-    def _messages(
-        owners: Mapping[ContextId, _Owner], needle: str
-    ) -> list[DashboardMessageSearchHit]:
-        # A message is one result however many Contexts' states hold its Channel.
+    async def _messages(
+        self,
+        call: BoundaryCallContext,
+        owners: Mapping[ContextId, _Owner],
+        needle: str,
+    ) -> Iterable[DashboardMessageSearchHit]:
+        """The texts that contain the needle in the Channels a Dashboard shows."""
+
+        # A message is one result however many Contexts hold its Channel.
         hits: dict[tuple[ChannelId, MessageId], DashboardMessageSearchHit] = {}
         for context_id, owner in owners.items():
-            state = owner.state
-            shown = reader_channel_ids(state)
-            for message in state.communication.messages:
-                content = message.content
-                if (
-                    message.channel_id not in shown
-                    or (message.channel_id, message.message_id) in hits
-                    or not isinstance(content, TextMessageContent)
-                    or not _may_contain(content.text, needle)
-                ):
-                    continue
-                sender = state.communication.endpoint(
-                    message.sender_endpoint_id
-                ).endpoint.descriptor
-                # Another Agent writing here is delegation, not the person's
-                # conversation with this Context's Agent.
-                if (
-                    isinstance(sender, ContextEndpointDescriptor)
-                    and sender.context_id != context_id
-                ):
-                    continue
-                text = rendered_text(content.text)
-                if not _contains(text, needle):
-                    continue
-                identity = endpoint_identity(state, message.sender_endpoint_id)
-                hits[message.channel_id, message.message_id] = (
-                    DashboardMessageSearchHit(
-                        context_id=context_id,
-                        at=message.occurred_at,
-                        channel_id=message.channel_id,
-                        message_id=message.message_id,
-                        excerpt=excerpt(text, needle),
-                        sender=DashboardSearchSender.PERSON
-                        if identity.is_operator
-                        else DashboardSearchSender.AGENT
-                        if isinstance(sender, ContextEndpointDescriptor)
-                        else DashboardSearchSender.OTHER,
-                        sender_name=owner.title
-                        if isinstance(sender, ContextEndpointDescriptor)
-                        else identity.display_name,
-                        conversation_title=None
-                        if state.record.layer is AgentRole.PERSONAL
-                        else owner.title,
+            for channel_id in owner.found.shown:
+                after: int | None = None
+                while True:
+                    after, found = await self._port.read(
+                        call,
+                        context_id,
+                        partial(
+                            _message_hits,
+                            channel_id=channel_id,
+                            after=after,
+                            needle=needle,
+                        ),
                     )
-                )
-        return list(hits.values())
+                    for hit in found:
+                        hits.setdefault((hit.channel_id, hit.message_id), hit)
+                    if after is None:
+                        break
+        return hits.values()
 
     async def _files(
         self,
@@ -341,21 +428,11 @@ class DashboardSearchUseCases:
         needle: str,
         limit: int,
     ) -> Result[tuple[list[DashboardFileSearchHit], bool], BoundaryError]:
-        delivered: dict[str, _Delivery] = {}
-        for context_id, owner in owners.items():
-            for version in owner.state.results.current():
-                location = version.file.resource.location
-                delivered[version.file.path] = _Delivery(
-                    owner=context_id,
-                    result_id=version.ref.result_id,
-                    at=version.occurred_at,
-                    name=version.file.resource.name,
-                    root=None if location is None else FilesystemRoot(location.root),
-                    path=version.file.resource.name
-                    if location is None
-                    else location.path,
-                )
-
+        delivered = {
+            path: delivery
+            for owner in owners.values()
+            for path, delivery in owner.found.delivered.items()
+        }
         hits: dict[str, DashboardFileSearchHit] = {}
         searched: set[Path] = set()
         budget = FILE_CANDIDATE_LIMIT

@@ -54,6 +54,26 @@ def _local_backend(directory: Path) -> LocalSecretBackend:
     return LocalSecretBackend(directory / "secrets.json")
 
 
+@pytest.mark.parametrize(
+    ("kind", "stored"),
+    [
+        (SecretBackendKind.LOCAL, "secrets.json"),
+        (SecretBackendKind.KEYRING, "keyring_index.json"),
+    ],
+)
+def test_a_new_secret_is_not_written_over_ones_that_cannot_be_read(
+    tmp_path: Path,
+    memory_keyring: InMemoryKeyring,
+    kind: SecretBackendKind,
+    stored: str,
+) -> None:
+    unreadable = tmp_path / stored
+    unreadable.symlink_to(unreadable)
+    with pytest.raises(OSError):
+        build_secret_backend(kind, tmp_path).set("new", "value")
+    assert unreadable.is_symlink()
+
+
 class TestLocalSecretBackend:
     def test_set_get_roundtrip(self, tmp_path):
         backend_under_test = _local_backend(tmp_path)

@@ -8,6 +8,7 @@ it("validates the trigger-presentation documents at the generated boundary", asy
   const events = await response.json();
   expect(events.map((event: { event_id: string }) => event.event_id)).toEqual([
     "morning-export",
+    "operator-replies",
     "overnight-cron",
     "stopped-digest",
     "weekly-limit",

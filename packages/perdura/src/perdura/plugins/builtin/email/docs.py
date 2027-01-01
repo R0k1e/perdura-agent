@@ -28,16 +28,16 @@ def get_module_docs() -> ModuleDocs:
     """Return module-owned email prose."""
     prompt_summary = "Read, send and organize email through configured mailboxes."
     info_doc = (
-        "Start with await comms.email.setup.begin(name='inbox', scope='context', "
+        "Start with await comms.email.setup.begin(name='inbox', "
         "email_address='you@example.test'). Use a short profile name and the mailbox address. "
         "For common password-based providers, the address supplies the server settings. "
         "A Microsoft mailbox signs in with a browser code and may ask for a second code to confirm sending. "
         "A Microsoft mailbox sends through Microsoft's mail interface. "
         "Other mailboxes use a password or app password. "
         "For an unrecognized provider, supply its server settings and username.\n\n"
-        "Once setup reports status='completed', call await comms.email.connect(name=state['name']) "
+        "Once setup reports status='completed', call connect_handle = comms.email.connect(name=state['name']) "
         "with the profile name from the completed setup state. "
-        "Await get() on the returned connection handle. "
+        "Await the returned connection handle. "
         "Use account.attach() for incoming mail, account.list() to find messages, and account.send() to send a new message."
     )
     return ModuleDocs(prompt_summary=prompt_summary, info_doc=info_doc)
@@ -58,13 +58,13 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
     email_message_detail = shape_doc_from_model(
         EmailMessageDetail,
         name="EmailMessageDetailDict",
-        summary="Headers, bodies and attachment metadata returned by await message.get().",
+        summary="Headers, bodies and attachment metadata returned by await message.",
         descriptions={
             "imap_uid": "IMAP uid locator for this message.",
             "rfc_message_id": "RFC Message-ID when present.",
             "folder": "Mailbox folder containing the message.",
             "subject": "Message subject line.",
-            "sender": "Primary sender normalized to an address object.",
+            "sender": "Primary sender normalized to an address object; None when it cannot be read.",
             "to": "Primary recipient list.",
             "cc": "Carbon-copy recipient list.",
             "bcc": "Blind-carbon-copy recipient list.",
@@ -72,17 +72,18 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             "html": "Decoded HTML body.",
             "attachments": "Attachment metadata; save one with message.download_attachment(index).",
             "received_at": "Provider timestamp string for message receipt.",
-            "unread": "Whether the message remains unread.",
+            "unread": "Whether the message remains unread; None when the server did not say.",
             "in_reply_to": "RFC in-reply-to message id when present.",
             "references": "RFC references chain when present.",
             "raw_headers": "Rendered header map for diagnostic inspection.",
+            "unreadable": "What of this message cannot be read; empty for a message read in full.",
         },
         type_text={
             "imap_uid": "str",
             "rfc_message_id": "str",
             "folder": "str",
             "subject": "str",
-            "sender": "EmailAddressDict",
+            "sender": "EmailAddressDict | None",
             "to": "list[EmailAddressDict]",
             "cc": "list[EmailAddressDict]",
             "bcc": "list[EmailAddressDict]",
@@ -90,10 +91,11 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             "html": "str",
             "attachments": "list[EmailAttachmentMetaDict]",
             "received_at": "str",
-            "unread": "bool",
+            "unread": "bool | None",
             "in_reply_to": "str",
             "references": "list[str]",
             "raw_headers": "dict[str, str]",
+            "unreadable": "list[str]",
         },
     )
     email_outbound_queued_receipt = shape_doc_from_model(
@@ -116,7 +118,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         shape_doc_from_model(
             EmailAttachmentMeta,
             name="EmailAttachmentMetaDict",
-            summary="One attachment listed by await message.get(); its bytes stay on the server.",
+            summary="One attachment listed by await message; its bytes stay on the server.",
             descriptions={
                 "index": "Zero-based position; pass it to message.download_attachment(index).",
                 "name": "Attachment filename; empty when the part names none.",

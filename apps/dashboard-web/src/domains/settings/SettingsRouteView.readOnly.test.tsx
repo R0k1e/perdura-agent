@@ -166,7 +166,7 @@ const OWNER_SURFACES: LocalizedSettingsSurface[] = [
 const CONTEXT_DOCUMENT: DashboardScopedSettingsDocumentView = {
   scope: "context",
   context_id: "context-1",
-  run_id: null,
+  inference_id: null,
   revision: 7,
   lineage: [],
   read_only: false,
@@ -223,15 +223,15 @@ let currentDocument = CONTEXT_DOCUMENT;
 
 type Mounted = { container: HTMLElement; root: Root };
 
-async function mount(surfaceId: string, readOnly: boolean, runId: string | null = readOnly ? "run-frozen" : null): Promise<Mounted> {
+async function mount(surfaceId: string, readOnly: boolean, inferenceId: string | null = readOnly ? "run-frozen" : null): Promise<Mounted> {
   selection.settingsSection = surfaceId;
-  currentDocument = { ...CONTEXT_DOCUMENT, read_only: readOnly, run_id: runId };
+  currentDocument = { ...CONTEXT_DOCUMENT, read_only: readOnly, inference_id: inferenceId };
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
     root.render(
-      <SettingsDocumentSurface api={testApi} connectionId="backend-a" target={{ scope: "context", contextId: "context-1", runId }} />,
+      <SettingsDocumentSurface api={testApi} connectionId="backend-a" target={{ scope: "context", contextId: "context-1", inferenceId }} />,
     );
   });
   return { container, root };
@@ -422,7 +422,7 @@ describe("SettingsDocumentSurface for a frozen Run", () => {
 
   it.each(["general", "models", "secrets"])("honors backend read_only on the live %s route without a frozen Run", async (surfaceId) => {
     const mounted = await mount(surfaceId, true, null);
-    expect(currentDocument.run_id).toBeNull();
+    expect(currentDocument.inference_id).toBeNull();
     expect(panelControls(mounted.container)).toHaveLength(0);
     await clickEverything(mounted.container);
     for (const writeMock of allWriteMocks()) expect(writeMock).not.toHaveBeenCalled();

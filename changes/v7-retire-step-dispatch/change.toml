@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-retire-step-dispatch"
+
+[change.source]
+kind = "human_direction"
+summary = "Retire unreachable Step execution and planning after the native runtime switch while preserving historic recovery."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized staged retirement of unreachable Step execution with historic recovery and native behavior preserved."
+
+[change.contract]
+version = 1
+approved_base = "57abd0b1bc919cd32f5cd5d5763b2ff2798a744f" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The native Host no longer constructs or dispatches the retired Step planner and execution path."
+acceptance = ["Native inference and CodeRun execution continue through their existing boundaries without invoking retired Step planning or dispatch.", "Historical active Steps are settled once on recovery and their operations retain existing safe recovery behavior."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Shared native and historical contracts remain available while unreachable Step-only implementation is removed."
+acceptance = ["Native namespace, handles, approvals and recovery retain their existing behavior; historical Step records remain readable.", "Tests of removed implementation are migrated to retained public behavior or preserved where they protect historic recovery."]
+
+[change.contract.autonomy]
+allowed = ["Remove unreachable Step orchestration and exclusive implementation", "Move shared code to existing owners and migrate directly affected tests", "Update current architecture documentation"]
+requires_confirmation = ["Changing an accepted architecture decision or dropping historical recovery"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Remove unreachable Step dispatch and its exclusive planning closure, retain recovery and shared native dependencies, and verify functional boundaries."

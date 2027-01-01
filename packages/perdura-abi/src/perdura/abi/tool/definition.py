@@ -18,6 +18,7 @@ from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import AVAILABLE, CallableAvailability
 from perdura.abi.tool.bounds import DeclaredBound
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.specification import (
     CallableExecutionSpec,
     ToolCallKind,
@@ -50,6 +51,7 @@ def tool_contract(
     result_authority: MessageAuthority,
     secret_parameters: tuple[str, ...] = (),
     secret_inputs: tuple[SecretInput, ...] = (),
+    released_as: tuple[ReleasedCall, ...] = (),
 ) -> ToolSpec:
     """Build the class-local source contract for one concrete tool."""
 
@@ -72,6 +74,7 @@ def tool_contract(
         result_authority=result_authority,
         secret_parameters=secret_parameters,
         secret_inputs=secret_inputs,
+        released_as=released_as,
     )
 
 
@@ -113,16 +116,15 @@ class ToolCallOutcome[ReturnT]:
 
     ``return_value`` is what the Agent's code receives. ``gist`` is what the
     call's ``tool_result`` Message carries: what the tool wrote to help the
-    Agent use that result. ``receipt_payload`` is what the Step's
-    ``ToolCallRecord`` audit records. A callable that declares
-    ``ToolGist.DIGEST`` returns one; a callable that declares
-    ``ToolGist.VALUE`` and returns a plain value has declared that value to be
-    all three.
+    Agent use that result. A callable that declares ``ToolGist.DIGEST``
+    returns one; a callable that declares ``ToolGist.VALUE`` and returns a
+    plain value has declared that value to be both.
     """
 
     return_value: ReturnT
     gist: object
-    receipt_payload: object
+    # Nothing reads it. Plugins built for 0.1.4 or earlier still pass it.
+    receipt_payload: object = None
 
 
 class ToolGistContractError(RuntimeError):

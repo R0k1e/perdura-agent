@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import textwrap
 import tomllib
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -13,6 +14,12 @@ from repository_inventory import (
     repository_head_blobs,
     repository_head_regular_files,
 )
+
+# The library tests drive a real browser with.
+_BROWSER_DRIVER = "playwright"
+# Upper bound keeping the Host-assembly stop list confined to the few
+# composition roots rather than growing into a feature registry.
+MAX_HOST_ASSEMBLY_MODULES = 20
 
 
 class _PytestOptions(BaseModel):
@@ -58,12 +65,7 @@ class DependenceSelection(BaseModel):
 
     dynamic_loaders: tuple[DynamicLoader, ...] = ()
     import_roots: tuple[str, ...] = ()
-    # Roots read by discovery or generation as well as executed: a change
-    # there reaches every unit test, whatever an execution map observed.
-    impact_whole_shard_paths: tuple[str, ...] = ()
-    # Where the sandbox Task interpreter starts; what these import can run
-    # there, where no recording observes it.
-    sandbox_entries: tuple[str, ...] = ()
+    host_assembly_modules: tuple[str, ...] = ()
 
 
 class DependenceResult(BaseModel):
@@ -71,15 +73,20 @@ class DependenceResult(BaseModel):
 
     files: tuple[str, ...]
     fallbacks: tuple[str, ...] = ()
+    stopped_at_boundary: bool = False
 
 
-@dataclass(frozen=True)
-class ImportBoundary:
-    """Limit propagation for a surface and its direct application readers."""
-
-    surface: str
-    readers: str
-    stop_at: tuple[str, ...]
+def _validate_stop_at(stop_at: tuple[str, ...], sources: dict[str, bytes]) -> None:
+    if len(stop_at) > MAX_HOST_ASSEMBLY_MODULES:
+        raise ValueError(
+            f"too many host assembly modules: {len(stop_at)} > "
+            f"{MAX_HOST_ASSEMBLY_MODULES}"
+        )
+    if len(set(stop_at)) != len(stop_at):
+        raise ValueError("duplicate host assembly module")
+    for path in stop_at:
+        if not path.endswith(".py") or path not in sources:
+            raise ValueError(f"unknown host assembly module: {path}")
 
 
 def _within(path: str, root: str) -> bool:
@@ -142,6 +149,8 @@ def _dynamic_module_names(nodes: tuple[ast.AST, ...]) -> set[str]:
                     and isinstance(target.value, str)
                 ):
                     names.add(target.value)
+                    # `-m` on a package runs the package's `__main__`.
+                    names.add(f"{target.value}.__main__")
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if node.value is not None and any(
@@ -153,6 +162,24 @@ def _dynamic_module_names(nodes: tuple[ast.AST, ...]) -> set[str]:
                     for value in ast.walk(node.value)
                     if isinstance(value, ast.Constant) and isinstance(value.value, str)
                 )
+    return names
+
+
+def _child_program_names(source: str) -> set[str]:
+    """Modules imported by a program a module holds as a string to run elsewhere."""
+    if "import " not in source:
+        return set()
+    try:
+        nodes = tuple(ast.walk(ast.parse(textwrap.dedent(source))))
+    except (SyntaxError, ValueError):
+        return set()
+    names = _dynamic_module_names(nodes)
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
     return names
 
 
@@ -230,6 +257,68 @@ def select_unit_files(
     )[0]
 
 
+def select_front_end_files(
+    repository: Path,
+    test_files: tuple[str, ...],
+    source_roots: tuple[str, ...],
+    test_roots: tuple[str, ...],
+    selection: DependenceSelection,
+    front_end_root: str,
+) -> DependenceResult:
+    """Test files that exercise the front end, directly or through test support.
+
+    A test exercises it when its own side of the code imports the browser driver
+    or names a program or directory under the front-end root. Product modules
+    that do so do not count.
+    """
+    try:
+        graph = _build_graph(repository, set(), source_roots, test_roots, selection)
+    except Exception as error:
+        return DependenceResult(
+            files=tuple(sorted(test_files)),
+            fallbacks=(f"graph_failure:{type(error).__name__}",),
+        )
+    support = {
+        path
+        for path in graph.sources
+        if any(_within(path, root) for root in test_roots)
+    }
+    driving = {
+        path
+        for path in support
+        if _exercises_front_end(graph.sources[path], front_end_root)
+    }
+    queue = deque(driving)
+    while queue:
+        dependency = queue.popleft()
+        # A conftest is an edge of every test below it, not a driver of them.
+        if PurePosixPath(dependency).name == "conftest.py":
+            continue
+        for importer in support - driving:
+            if dependency in graph.edges.get(importer, ()):
+                driving.add(importer)
+                queue.append(importer)
+    return DependenceResult(files=tuple(sorted(driving.intersection(test_files))))
+
+
+def _exercises_front_end(source: bytes, front_end_root: str) -> bool:
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant):
+            value = node.value
+            if isinstance(value, str) and value.startswith(f"{front_end_root}/"):
+                return True
+            continue
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            modules = [node.module or ""]
+        else:
+            continue
+        if any(module.split(".")[0] == _BROWSER_DRIVER for module in modules):
+            return True
+    return False
+
+
 def select_test_files_for(
     repository: Path,
     path_sets: tuple[tuple[str, ...], ...],
@@ -239,7 +328,7 @@ def select_test_files_for(
     global_paths: tuple[str, ...],
     selection: DependenceSelection,
     *,
-    boundary: ImportBoundary | None = None,
+    stop_at: tuple[str, ...] = (),
 ) -> tuple[DependenceResult, ...]:
     """Select for several changed-path sets over one graph of the judged tree."""
     complete = tuple(sorted(test_files))
@@ -268,7 +357,7 @@ def select_test_files_for(
                     source_roots,
                     test_roots,
                     selection,
-                    boundary,
+                    stop_at,
                 )
             )
         except Exception as error:
@@ -365,12 +454,18 @@ def _build_graph(
                 strings.add(node.value)
                 if "." in node.value and node.value in modules:
                     names.add(node.value)
+                names.update(_child_program_names(node.value))
         literals[path] = strings
         for name in names:
             parts = name.split(".")
             for count in range(1, len(parts) + 1):
                 edges[path].update(modules.get(".".join(parts[:count]), ()))
-        if any(_within(path, root) for root in test_roots):
+        name = PurePosixPath(path).name
+        if any(_within(path, root) for root in test_roots) and (
+            name == "conftest.py"
+            or name.startswith("test_")
+            or name.endswith("_test.py")
+        ):
             for parent in PurePosixPath(path).parents:
                 conftest = (parent / "conftest.py").as_posix()
                 if conftest in sources and conftest != path:
@@ -398,39 +493,6 @@ def _build_graph(
     )
 
 
-def import_closure(
-    repository: Path,
-    entries: tuple[str, ...],
-    source_roots: tuple[str, ...],
-    test_roots: tuple[str, ...],
-    selection: DependenceSelection,
-) -> frozenset[str]:
-    """Committed Python files the entries import, at every depth.
-
-    An entry is a Python file or a directory of them. The edges are those the
-    selection follows: imports, ancestor packages, dotted module literals,
-    literal dynamic imports and the declared dynamic loaders.
-    """
-    graph = _build_graph(repository, set(), source_roots, test_roots, selection)
-    reached = {
-        path for path in graph.sources if any(_within(path, entry) for entry in entries)
-    }
-    missing = [
-        entry
-        for entry in entries
-        if not any(_within(path, entry) for path in graph.sources)
-    ]
-    if missing:
-        raise ValueError(f"unknown import closure entries: {missing}")
-    queue = deque(reached)
-    while queue:
-        for dependency in graph.edges.get(queue.popleft(), ()):
-            if dependency not in reached:
-                reached.add(dependency)
-                queue.append(dependency)
-    return frozenset(reached)
-
-
 def _select(
     repository: Path,
     path_sets: tuple[tuple[str, ...], ...],
@@ -438,7 +500,7 @@ def _select(
     source_roots: tuple[str, ...],
     test_roots: tuple[str, ...],
     selection: DependenceSelection,
-    boundary: ImportBoundary | None,
+    stop_at: tuple[str, ...],
 ) -> tuple[DependenceResult, ...]:
     changed_paths = {path for paths in path_sets for path in paths}
     graph = _build_graph(repository, changed_paths, source_roots, test_roots, selection)
@@ -448,6 +510,9 @@ def _select(
         )
         return tuple(failure for _ in path_sets)
     sources = graph.sources
+    if stop_at:
+        _validate_stop_at(stop_at, sources)
+    barriers = set(stop_at)
     edges = graph.edges
     literals = graph.literals
     roots = graph.roots
@@ -535,29 +600,20 @@ def _select(
             return DependenceResult(
                 files=tuple(sorted(test_files)), fallbacks=tuple(sorted(fallbacks))
             )
-        barriers = ()
-        if boundary is not None and all(
-            _within(path, boundary.surface)
-            or (
-                _within(path, boundary.readers)
-                and not any(_within(path, stop) for stop in boundary.stop_at)
-                and any(
-                    _within(dependency, boundary.surface)
-                    for dependency in edges.get(path, ())
-                )
-            )
-            for path in paths
-        ):
-            barriers = boundary.stop_at
+        stopped = False
         queue = deque(changed)
         while queue:
             dependency = queue.popleft()
-            if barriers and any(_within(dependency, barrier) for barrier in barriers):
+            if dependency in barriers:
+                stopped = True
                 continue
             for importer in reverse.get(dependency, ()):
                 if importer not in changed:
                     changed.add(importer)
                     queue.append(importer)
-        return DependenceResult(files=tuple(sorted(changed.intersection(test_files))))
+        return DependenceResult(
+            files=tuple(sorted(changed.intersection(test_files))),
+            stopped_at_boundary=stopped,
+        )
 
     return tuple(reach(paths) for paths in path_sets)

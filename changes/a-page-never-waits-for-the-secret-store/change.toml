@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-page-never-waits-for-the-secret-store"
+
+[change.source]
+kind = "agent_direction"
+summary = "A page that shows the text of a failure first reads every stored secret to mask it, one Context after another and without a limit. With a locked keychain and one failed Inference nobody sees a workspace until the prompt is answered. The value of an email grant that ended stays in the store until the next Host start, and a call that joins the creation of a Plugin object can stop the Host."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the stability work this repair belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked that a page never waits for the secret store and says that a failure text is withheld until it can be masked, that the value of a grant that ended is deleted after its commit, and that joining the creation of a Plugin object cannot stop the Host. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 2
+approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A page comes while the secret store waits for a person, and never shows a failure text that was not masked."
+acceptance = ["While the store holds its values, the workspace list, attention, progress and the Inference pages of a Context with a failed Inference answer and say that the text is withheld until the stored secrets can be read.", "Once the store answers, the same pages show the masked text without a restart and without a new commit.", "A page reads the stored values once, however many Contexts have a failure."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The value of a Context secret that the Host disables is deleted right after the commit."
+acceptance = ["After an email grant ended, the store no longer has the sign-in value it was bound to."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A call that needs a Plugin object another thread creates waits without holding the event loop."
+acceptance = ["While a second attempt of another thread follows a failed one, or begins while the call reads its secrets, the event loop goes on."]
+
+[change.contract.autonomy]
+allowed = ["Bound how long one page waits for a store that answers", "Change the wording that a withheld text states"]
+requires_confirmation = ["Showing a failure text that was not masked", "Keeping secret values beyond the use that read them"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Prove each defect first. Then let one owner read what must be masked away from the pages and answer what it knows now, mask all rows of a page together, hand the disabled value to the deletion every other write uses, and join a running creation without holding the event loop."

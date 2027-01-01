@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.verified_route import GrantedObject
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
@@ -22,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 if TYPE_CHECKING:
     from perdura.abi.execution.context import StepKernelCtx
     from perdura.abi.execution.event_operations import EventRequest
+    from perdura.abi.execution.handle_work import HandleWork
     from perdura.abi.execution.plugin_operations import PluginRequest
     from perdura.abi.execution.python_value import PythonValueRef
     from perdura.abi.execution.search_admission import (
@@ -29,9 +31,7 @@ if TYPE_CHECKING:
         SearchAdmission,
     )
     from perdura.abi.execution.syscall import (
-        OperationOutcome,
         OperationRecord,
-        SyscallError,
     )
     from perdura.abi.execution.web_transfer_admission import (
         WebTransferGrant,
@@ -73,18 +73,19 @@ class IMSetupLifecycleSubmission(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    operation_id: OperationId
     session_id: str = Field(min_length=1)
     platform: str = Field(min_length=1)
     name: str = Field(min_length=1)
 
 
+def im_setup_lifecycle_id(operation_id: OperationId) -> OperationId:
+    """The Operation of the setup session that this begin or refresh opened."""
+
+    return OperationId(f"im-setup-lifecycle:{operation_id}")
+
+
 class RunOperation(StrEnum):
     CANONICAL_CODE = "run.canonical_code"
-
-
-class OperationOperation(StrEnum):
-    RESULT_READ = "operation.result.read"
 
 
 class WorkOperation(StrEnum):
@@ -94,8 +95,6 @@ class WorkOperation(StrEnum):
     UPDATE = "work.update"
     COMPLETE = "work.complete"
     CANCEL = "work.cancel"
-    REGISTER_WAIT = "work.register_wait"
-    WITHDRAW_WAIT = "work.withdraw_wait"
     VIEW = "work.view"
 
 
@@ -127,7 +126,6 @@ class EventOperation(StrEnum):
     CANCEL = "event.cancel_subscription"
     RESUME = "event.resume_subscription"
     LIST = "event.list_subscriptions"
-    HISTORY = "event.subscription_history"
     WEBHOOK_REGISTER = "webhook.register"
     WEBHOOK_LIST = "webhook.list"
     WEBHOOK_REMOVE = "webhook.remove"
@@ -163,30 +161,27 @@ class SkillOperation(StrEnum):
     DEACTIVATE = "skill_deactivate"
 
 
-class RunOwnedOperationPort(Protocol):
-    async def require_subscription_spawn(self, operation_id: OperationId) -> None: ...
+# What the Host carries out itself, and the request each of these takes.
+type HostOperation = (
+    OperationOperation
+    | RunOperation
+    | WorkOperation
+    | EventOperation
+    | InteractionOperation
+    | ChannelOperation
+    | PluginOperation
+    | SkillOperation
+)
+type HostOperationRequest = JsonObject | WorkRequest | EventRequest | PluginRequest
 
-    """Run-bound implementation with one closed entrypoint per domain family."""
 
-    async def require_callable_availability(
-        self, name: str, *, provider_owner: str
-    ) -> None:
-        """Check the registered provider's structural condition for this native source."""
-        ...
+class SearchOperations(Protocol):
+    """The service a search of this call uses."""
 
-    async def python_value_fingerprint(self, reference: PythonValueRef) -> str: ...
-
-    def permission_revision(self) -> object:
-        """What the Context permission decision reads, compared for equality.
-
-        A revision that cannot be read never equals any other value.
-        """
-        ...
-
-    async def read_web_search_service(
+    async def prepare_search_service(
         self, provider: WebSearchProvider
-    ) -> PreparedWebSearchService:
-        """Read the actual configured singleton and its declaring-scope binding."""
+    ) -> ConfiguredSearchAdmission:
+        """Authorize and freeze the actual configured keyed service without values."""
         ...
 
     async def prepare_provider_search(
@@ -197,99 +192,32 @@ class RunOwnedOperationPort(Protocol):
         """Prepare the actual selected provider's private admitted search effect."""
         ...
 
-    async def prepare_search_service(
-        self, provider: WebSearchProvider
-    ) -> ConfiguredSearchAdmission:
-        """Authorize and freeze the actual configured keyed service without values."""
-        ...
-
-    async def submit_search_handle(
-        self, submission: HandleOperationSubmission, admission: SearchAdmission
-    ) -> None:
-        """Stamp the reconstructed private source on the exact native Handle."""
-        ...
-
-    async def materialize_search_handle(
-        self, operation_id: OperationId
+    async def running_search_secrets(
+        self, admission: SearchAdmission
     ) -> SecretResolverPort:
-        """Use exact native admission and current NONE, never an expired Run hint."""
+        """The key of this call's search, while the admitted service is still in use."""
         ...
 
-    async def read_messaging_secret_bindings(
-        self, account: MessagingAccountPermissionObject
-    ) -> dict[str, SecretBindingMetadata]:
-        """Read exact selected profile metadata inside Host preparation only."""
-        ...
 
-    async def materialize_secrets(
-        self, request: SecretMaterializationRequest
-    ) -> SecretResolverPort:
-        """Authorize actual bindings before reading values for one Host effect."""
-        ...
+class WebTransferOperations(Protocol):
+    """The authority of this call's own transfer."""
 
-    async def resolve_secret_inputs(
-        self, tool_name: str, arguments: JsonObject
-    ) -> ResolvedSecretArguments | None:
-        """Fill the secret references the named tool's contract declares.
-
-        A reference outside the declared positions refuses the call. Each
-        referenced binding goes through the one secret-use permission, which an
-        owned binding passes without a prompt. None when the call carries no
-        declared reference, so the caller keeps its own arguments.
-        """
-        ...
-
-    def tool_call_operations(self, invocation_key: str) -> tuple[OperationRecord, ...]:
-        """Every recorded operation of one Tool call of this Run, in order."""
-        ...
-
-    async def operation(
-        self, operation: OperationOperation, arguments: JsonObject
-    ) -> JsonValue: ...
-
-    async def prepare_operation(
+    async def prepare(
         self,
-        operation: OperationOperation | RunOperation,
-        arguments: JsonObject,
-        ctx: StepKernelCtx,
-    ) -> PreparedEffectPort: ...
-
-    async def run(
-        self, operation: RunOperation, arguments: JsonObject
-    ) -> JsonValue: ...
-
-    async def prepare_work(
-        self, operation: WorkOperation, request: WorkRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort: ...
-
-    async def prepare_event(
-        self, operation: EventOperation, request: EventRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort: ...
-
-    async def prepare_interaction(
-        self,
-        operation: InteractionOperation,
-        arguments: JsonObject,
-        ctx: StepKernelCtx,
-    ) -> PreparedEffectPort: ...
-
-    async def require_permissions(
-        self,
-        requirements: tuple[PermissionRequirement, ...],
         *,
-        reason: str,
-        ownership: tuple[PermissionRequirement, ...] = (),
-        disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
+        directory: PermissionRequirement,
+        endpoint: PermissionRequirement,
+        bindings: tuple[SecretBindingMetadata, ...],
         refusal_aliases: FilesystemRefusalAliases = (),
-        display: RequestDisplay | None = None,
-    ) -> GrantedObject: ...
+    ) -> WebTransferGrant: ...
 
-    async def prepare_channel(
-        self,
-        operation: ChannelOperation,
-        arguments: JsonObject,
-        ctx: StepKernelCtx,
-    ) -> PreparedEffectPort: ...
+    def operation(
+        self, operation_id: OperationId, grant: WebTransferGrant
+    ) -> WebTransferOperationPort: ...
+
+
+class MessagingOperations(Protocol):
+    """The Channels and IM sessions of this Context."""
 
     async def attach_im_session_for_activation(
         self,
@@ -300,6 +228,125 @@ class RunOwnedOperationPort(Protocol):
         ctx: StepKernelCtx,
     ) -> JsonValue:
         """Attach an admitted session under the recorded IM activation call."""
+        ...
+
+    def im_session_binding(
+        self, *, platform: str, name: str, chat_id: str
+    ) -> IMSessionBinding:
+        """Whether one IM session is attached to this Task, and through what."""
+        ...
+
+    def owned_message_delivery(
+        self, *, channel_id: str, identity: str
+    ) -> SentMessageDelivery | None:
+        """The provider delivery of the Message this Task posted under an identity.
+
+        ``identity`` names one Message per Task and Channel: its MessageId is
+        derived from the three, so the Message is found without reading the
+        Channel's history. ``None`` means nothing was posted under it.
+        """
+        ...
+
+    async def post_owned_message(
+        self,
+        *,
+        channel_id: str,
+        identity: str,
+        text: str,
+        account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
+    ) -> SentMessageDelivery:
+        """Post one text Message under an identity and state its delivery.
+
+        ``identity`` names one Message per Context and Channel. The same text
+        again sends nothing and answers with that Message's delivery; another
+        text raises ``ValueError``.
+
+        ``activation_id`` names the IM activation this Message greets for, so
+        that an incoming message finds it.
+        """
+        ...
+
+    async def post_setup_person_greeting(
+        self,
+        arguments: JsonObject,
+        *,
+        person: str,
+        account: MessagingAccountPermissionObject,
+        ctx: StepKernelCtx,
+        activation_id: OperationId | None = None,
+    ) -> IMActivationDelivery:
+        """Queue one canonical send to a verified setup recipient.
+
+        ``activation_id`` names the IM activation this Message greets for, so
+        that an incoming message finds it.
+        """
+        ...
+
+    def setup_conversations(
+        self, account: MessagingAccountPermissionObject
+    ) -> tuple[IMDiscoveredSession, ...]:
+        """Project authenticated setup bindings from durable Context state."""
+        ...
+
+    def setup_person_for_conversation(
+        self,
+        account: MessagingAccountPermissionObject,
+        chat_id: str,
+    ) -> str | None:
+        """Prove a conversation from canonical provider acknowledgement."""
+        ...
+
+    async def accepted_channel_send_result(
+        self, arguments: JsonObject
+    ) -> JsonObject | None:
+        """The receipt of this call's own send, None while it has posted nothing."""
+        ...
+
+
+class IMSetupOperations(Protocol):
+    """The setup session of an IM account."""
+
+    async def run(
+        self, submission: IMSetupLifecycleSubmission, work: HandleWork
+    ) -> OperationId:
+        """Admit the setup session this call opened and run its work.
+
+        It returns once the session's Operation has started. The runtime ends
+        the work and records its end; a setup that made its account is ended by
+        the configuration that holds the account.
+        """
+        ...
+
+
+class ReleasedOperations(Protocol):
+    """What v0.1.4 offered a third-party Plugin directly on the port.
+
+    Built-in providers use the parts of the port instead.
+    """
+
+    async def require_subscription_spawn(self, operation_id: OperationId) -> None:
+        """Raise unless the firing of a subscription started this Shell command."""
+        ...
+
+    async def read_web_search_service(
+        self, provider: WebSearchProvider
+    ) -> PreparedWebSearchService:
+        """Read the actual configured singleton and its declaring-scope binding."""
+        ...
+
+    async def prepare_search_service(
+        self, provider: WebSearchProvider
+    ) -> ConfiguredSearchAdmission:
+        """Authorize and freeze the actual configured keyed service without values."""
+        ...
+
+    async def prepare_provider_search(
+        self,
+        selected: SelectedProviderModelMetadata,
+        host_egress: HostConfiguredEgressFactory,
+    ) -> PreparedProviderSearchPort:
+        """Prepare the actual selected provider's private admitted search effect."""
         ...
 
     def im_session_binding(
@@ -330,19 +377,17 @@ class RunOwnedOperationPort(Protocol):
         identity: str,
         text: str,
         account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
     ) -> SentMessageDelivery:
-        """Post one text Message under an identity and state its delivery."""
-        ...
+        """Post one text Message under an identity and state its delivery.
 
-    async def post_setup_person_greeting(
-        self,
-        arguments: JsonObject,
-        *,
-        person: str,
-        account: MessagingAccountPermissionObject,
-        ctx: StepKernelCtx,
-    ) -> IMActivationDelivery:
-        """Queue one canonical send to a verified setup recipient."""
+        ``identity`` names one Message per Context and Channel. The same text
+        again sends nothing and answers with that Message's delivery; another
+        text raises ``ValueError``.
+
+        ``activation_id`` names the IM activation this Message greets for, so
+        that an incoming message finds it.
+        """
         ...
 
     def setup_conversations(
@@ -359,17 +404,96 @@ class RunOwnedOperationPort(Protocol):
         """Prove a conversation from canonical provider acknowledgement."""
         ...
 
+    def secret_replacements(self, arguments: JsonObject) -> tuple[tuple[str, str], ...]:
+        """The secrets among these arguments, each with what a text shows for it."""
+        ...
+
+
+class RunOwnedOperationPort(ReleasedOperations, Protocol):
+    """What a provider may ask for the one recorded call it carries out."""
+
+    @property
+    def search(self) -> SearchOperations: ...
+
+    @property
+    def transfers(self) -> WebTransferOperations: ...
+
+    @property
+    def messaging(self) -> MessagingOperations: ...
+
+    @property
+    def im_setup(self) -> IMSetupOperations: ...
+
+    async def require_callable_availability(
+        self, name: str, *, provider_owner: str
+    ) -> None:
+        """Check the registered provider's structural condition for this native source."""
+        ...
+
+    async def python_value_fingerprint(self, reference: PythonValueRef) -> str: ...
+
+    def code_author(self) -> str:
+        """The Agent and the CodeRun a call of code acts for, for a person to read."""
+        ...
+
+    def permission_revision(self) -> object:
+        """What the Context permission decision reads, compared for equality.
+
+        A revision that cannot be read never equals any other value.
+        """
+        ...
+
+    async def read_messaging_secret_bindings(
+        self, account: MessagingAccountPermissionObject
+    ) -> dict[str, SecretBindingMetadata]:
+        """Read exact selected profile metadata inside Host preparation only."""
+        ...
+
+    async def materialize_secrets(
+        self, request: SecretMaterializationRequest
+    ) -> SecretResolverPort:
+        """Authorize actual bindings before reading values for one Host effect."""
+        ...
+
+    async def resolve_secret_inputs(
+        self, tool_name: str, arguments: JsonObject
+    ) -> ResolvedSecretArguments | None:
+        """Fill the secret references the named tool's contract declares.
+
+        A reference outside the declared positions refuses the call. Each
+        referenced binding goes through the one secret-use permission, which an
+        owned binding passes without a prompt. None when the call carries no
+        declared reference, so the caller keeps its own arguments.
+        """
+        ...
+
+    def tool_call_operations(self, invocation_key: str) -> tuple[OperationRecord, ...]:
+        """Every recorded operation of one Tool call of this Run, in order."""
+        ...
+
+    async def prepare_host_operation(
+        self,
+        operation: HostOperation,
+        request: HostOperationRequest,
+        ctx: StepKernelCtx,
+    ) -> PreparedEffectPort:
+        """Prepare what this call recorded, for an operation the Host carries out."""
+        ...
+
+    async def require_permissions(
+        self,
+        requirements: tuple[PermissionRequirement, ...],
+        *,
+        reason: str,
+        ownership: tuple[PermissionRequirement, ...] = (),
+        disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
+        refusal_aliases: FilesystemRefusalAliases = (),
+        display: RequestDisplay | None = None,
+    ) -> GrantedObject: ...
+
     def context_secret_revisions(self) -> Mapping[str, SecretRevision]:
         """The actual revision of every secret binding this Context holds, by name."""
         ...
-
-    async def prepare_plugin(
-        self, operation: PluginOperation, request: PluginRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort: ...
-
-    async def skill(
-        self, operation: SkillOperation, arguments: JsonObject
-    ) -> JsonValue: ...
 
     async def stage_attachments(
         self, files: tuple[str, ...]
@@ -385,34 +509,9 @@ class RunOwnedOperationPort(Protocol):
 
     async def publish_observation_shown(self, fact: ObservationShownFact) -> None: ...
 
-    async def prepare_web_transfer_admission(
-        self,
-        *,
-        directory: PermissionRequirement,
-        endpoint: PermissionRequirement,
-        bindings: tuple[SecretBindingMetadata, ...],
-        refusal_aliases: FilesystemRefusalAliases = (),
-    ) -> WebTransferGrant: ...
-
-    def web_transfer_operation(
-        self, operation_id: OperationId, grant: WebTransferGrant
-    ) -> WebTransferOperationPort: ...
-
     async def submit_handle_operation(
         self, submission: HandleOperationSubmission
     ) -> None: ...
-
-    async def submit_im_setup_lifecycle(
-        self, submission: IMSetupLifecycleSubmission
-    ) -> None: ...
-
-    async def settle_im_setup_lifecycle(
-        self,
-        operation_id: OperationId,
-        *,
-        outcome: OperationOutcome,
-        error: SyscallError,
-    ) -> bool: ...
 
     async def complete_handle_operation(self, completion: HandleCompletion) -> None: ...
 
@@ -430,11 +529,6 @@ class RunOwnedOperationPort(Protocol):
         """
         ...
 
-    def secret_replacements(
-        self,
-        arguments: JsonObject,
-    ) -> tuple[tuple[str, str], ...]: ...
-
     def handle_operation_record(
         self, operation_id: OperationId
     ) -> OperationRecord | None:
@@ -442,6 +536,10 @@ class RunOwnedOperationPort(Protocol):
         ...
 
     def handle_operation_records(self) -> tuple[OperationRecord, ...]: ...
+
+    async def cancel_handle_work(self, operation_id: OperationId) -> bool:
+        """End running work of this Context; whether any was running."""
+        ...
 
 
 @runtime_checkable
@@ -461,21 +559,23 @@ def require_run_owned_operations(context: object) -> RunOwnedOperationPort:
 
 __all__ = [
     "EventOperation",
+    "HostOperation",
+    "HostOperationRequest",
     "IMSetupLifecycleSubmission",
+    "IMSetupOperations",
     "InteractionOperation",
+    "MessagingOperations",
     "OperationOperation",
     "PluginOperation",
+    "ReleasedOperations",
     "RunOperation",
     "RunOwnedOperationContext",
     "RunOwnedOperationPort",
+    "SearchOperations",
     "SkillOperation",
+    "WebTransferOperations",
     "WorkCancellationOutcome",
     "WorkOperation",
+    "im_setup_lifecycle_id",
     "require_run_owned_operations",
 ]
-
-
-class WorkWaitKind(StrEnum):
-    DEADLINE = "deadline"
-    MESSAGE = "message"
-    OPERATION = "operation"

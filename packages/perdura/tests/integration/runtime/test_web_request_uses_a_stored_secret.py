@@ -17,6 +17,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -26,9 +28,9 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
-    network_endpoint_rule,
     read_written_json_object,
 )
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -44,14 +46,14 @@ from perdura.abi.plugin.security import (
     secret_placeholder,
 )
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import inference_public_id
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.web.http_request import INLINE_BODY_BYTES
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextExecutionStatus,
     IdempotencyKey,
     MessageRequest,
 )
@@ -59,7 +61,6 @@ from perdura.sdk import (
     ContextId as SdkContextId,
 )
 from perdura.sdk._generated.models import (
-    NetworkNamespace,
     PermissionLevel,
 )
 from returns.result import Success
@@ -68,8 +69,6 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
     local_launch_effect,
 )
-
-pytestmark = pytest.mark.contract_family("runtime.web")
 
 # The value the operator stored. The origin must receive it; the Task, its
 # records and its files must not hold it in any form the Host sent.
@@ -132,8 +131,10 @@ class _EchoingOrigin:
                 payload = _PDF_BODY + b"\nechoed=" + echoed
                 self.send_response(200)
                 self.send_header("Content-Type", "application/pdf")
+                # The requests run beside each other, so each file has its own name.
+                name = Path(str(seen["raw_path"])).name
                 self.send_header(
-                    "Content-Disposition", 'attachment; filename="report.pdf"'
+                    "Content-Disposition", f'attachment; filename="{name}.pdf"'
                 )
                 self.send_header("X-Echo", str(seen["authorization"]))
                 self.send_header("Content-Length", str(len(payload)))
@@ -185,26 +186,26 @@ def _start_turn(base_url: str):
         "Starting requests that carry the stored secret by reference.",
         f"""token = {secret_placeholder(_SECRET_NAME)!r}
 base = {base_url!r}
-report_handle = await web.request(
+report_handle = web.request(
     "GET",
     f"{{base}}/v1/{{token}}/report",
     params={{"key": token}},
     headers={{"Authorization": f"Bearer {{token}}"}},
     timeout=(5, 30),
 )
-echo_handle = await web.request(
+echo_handle = web.request(
     "POST",
     f"{{base}}/echo",
     json={{"nested": [{{"token": token}}]}},
     auth=("ada", token),
 )
-redirect_handle = await web.request(
+redirect_handle = web.request(
     "GET",
     f"{{base}}/redirect",
     headers={{"Authorization": f"Bearer {{token}}", "X-Api-Key": token}},
     cookies={{"session": token}},
 )
-bounce_handle = await web.request(
+bounce_handle = web.request(
     "GET",
     f"{{base}}/bounce",
     headers={{"Authorization": f"Bearer {{token}}", "X-Api-Key": token}},
@@ -215,10 +216,10 @@ bounce_handle = await web.request(
 
 _COLLECT_TURN = execute_python_turn(
     "Reading the responses and the saved file.",
-    """response = await report_handle.get()
-echo = await echo_handle.get()
-redirected = await redirect_handle.get()
-bounced = await bounce_handle.get()
+    """response = await report_handle
+echo = await echo_handle
+redirected = await redirect_handle
+bounced = await bounce_handle
 with open(response["content_path"], "rb") as stream:
     saved = stream.read()
 report = {
@@ -238,9 +239,6 @@ report = {
 async def _configure_secret_owner(
     dashboard: httpx.AsyncClient,
     state: HostServerState,
-    *,
-    port: int,
-    redirect_port: int,
 ) -> ContextId:
     personal = await dashboard.get("/ui-api/v1/personal-context")
     assert personal.status_code == 200, personal.text
@@ -261,7 +259,7 @@ async def _configure_secret_owner(
     permissions = await dashboard.get(f"{context_path}/permissions")
     assert permissions.status_code == 200, permissions.text
     current = permissions.json()
-    owner_state = await state.services.runtime.snapshot(context_id)
+    owner_state = await view_context(state.services.runtime, context_id)
     binding = next(
         item
         for item in owner_state.record.declarations.secret_bindings
@@ -277,23 +275,6 @@ async def _configure_secret_owner(
     )
     rules = PermissionRulesDraft(
         rules=[
-            network_endpoint_rule(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.TASK,
-                host=_ORIGIN_HOST,
-                port=port,
-                level=PermissionLevel.READ_WRITE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            ),
-            network_endpoint_rule(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.TASK,
-                host=_ORIGIN_HOST,
-                port=redirect_port,
-                # A followed hop is Agent-directed HTTP; no method lowers it.
-                level=PermissionLevel.READ_WRITE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            ),
             ObjectPermissionRuleDraft(
                 object=SecretBindingPermissionObject.model_validate(
                     secret_object.model_dump(mode="json")
@@ -372,9 +353,7 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
                         token=http_app_token(app),
                     ) as client,
                 ):
-                    context_id = await _configure_secret_owner(
-                        dashboard, state, port=origin.port, redirect_port=elsewhere.port
-                    )
+                    context_id = await _configure_secret_owner(dashboard, state)
                     sent = await client.channels.send_message(
                         SdkContextId(context_id),
                         ChannelId(str(operator_channel_id(context_id))),
@@ -390,34 +369,26 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
                     admitted = await wait_for_context_state(
                         state,
                         context_id=context_id,
-                        predicate=lambda snapshot: any(
-                            run.invocation.communication_origin is not None
-                            and str(run.invocation.communication_origin.message_id)
-                            == query_message_id
-                            for run in snapshot.runs
+                        predicate=lambda snapshot: bool(
+                            snapshot.inferences_reading(MessageId(query_message_id))
                         ),
-                        what="the stored-secret Conversation Run to be admitted",
+                        what="the stored-secret inference to be admitted",
                     )
-                    (admitted_run,) = (
-                        run
-                        for run in admitted.runs
-                        if run.invocation.communication_origin is not None
-                        and str(run.invocation.communication_origin.message_id)
-                        == query_message_id
+                    (admitted_inference,) = admitted.inferences_reading(
+                        MessageId(query_message_id)
                     )
-                    run_id = admitted_run.invocation.run_id
                     await wait_for_run_phase(
                         state,
                         context_id=context_id,
-                        run_id=run_id,
+                        run_id=str(inference_public_id(admitted_inference.origin)),
                         phase=RunPhase.SUCCEEDED,
                     )
-                    result = await client.contexts.completion(SdkContextId(context_id))
+                    result = await wait_for_context_completion(
+                        client, SdkContextId(context_id)
+                    )
                     assert isinstance(result, Success), result
                     run = result.unwrap()
-                    assert run.execution_status is ContextExecutionStatus.IDLE, (
-                        run.execution_error
-                    )
+                    assert run.state.status is ContextExecutionStatus.IDLE, run.error
                     report = await read_written_json_object(
                         store_root,
                         context_id,
@@ -473,6 +444,10 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
     saved_path = Path(str(response["content_path"]))
     assert saved_path.is_absolute()
     assert saved_path.parts[-2:] == ("downloads", "report.pdf")
+    assert {path.name for path in saved_path.parent.iterdir()} == {
+        "report.pdf",
+        "final.pdf",
+    }
     assert report["saved_head"] == "%PDF-1.7"
     assert str(report["saved_tail"]).endswith(f"echoed=Bearer {CREDENTIAL_MASK}")
     assert report["saved_size"] == (

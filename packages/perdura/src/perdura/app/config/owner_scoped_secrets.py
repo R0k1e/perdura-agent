@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable
 
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.security import SecretLocalDecision
@@ -18,10 +18,10 @@ class ScopedSecretFieldState(BaseModel):
     metadata: JsonValue | None = None
 
 
-def build_instance_secret_field_state(
-    secret_values: Mapping[str, str],
-) -> ScopedSecretFieldState:
-    locators = _locator_tuple(secret_values, ConfigValueSource.INSTANCE)
+def build_instance_secret_field_state(names: Iterable[str]) -> ScopedSecretFieldState:
+    """State the bound names; a stored value is not read to say that it is there."""
+
+    locators = _locator_tuple(names, ConfigValueSource.INSTANCE)
     return ScopedSecretFieldState(
         local_locators=locators,
         effective_locators=locators,
@@ -31,18 +31,18 @@ def build_instance_secret_field_state(
 
 
 def _locator_tuple(
-    secret_values: Mapping[str, str],
+    names: Iterable[str],
     source: ConfigValueSource,
 ) -> tuple[SecretLocatorView, ...]:
     return tuple(
         SecretLocatorView(
             key=name,
-            configured=bool(value),
+            configured=True,
             source=source,
             local_decision=SecretLocalDecision.BIND,
             effective_source=source,
         )
-        for name, value in sorted(secret_values.items())
+        for name in sorted(names)
     )
 
 

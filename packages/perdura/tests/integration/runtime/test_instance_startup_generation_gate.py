@@ -35,16 +35,16 @@ from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
 )
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.context.current_state import plan_initial_context_state
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.context.first_rows import write_first_rows
+from perdura.kernel.context.models import ContextDeclarations, ContextMetadata
+from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.primitive.identities import ContextId
+from perdura.kernel.messaging.log_owner import LogOwnerId
+from perdura.kernel.messaging.rows import RowStore
+from perdura.primitive.identities import ContextId, LogPosition
 
 
 @unique
@@ -56,7 +56,7 @@ class _RootKind(StrEnum):
 def _definitions() -> EffectiveMessageDefinitionRegistry:
     bootstrap = MessageDefinitionRegistry()
     bootstrap.close()
-    definitions, _installer = compose_effective_message_definition_registry(bootstrap)
+    definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     return definitions
 
 
@@ -69,26 +69,31 @@ async def _create_current_log(
     if scope is MessageScope.CONTEXT:
         if context_id is None:
             raise ValueError("A Context log requires its exact Context owner")
-        initial_state = ContextState(
-            record=ContextRecord(
-                context_id=context_id,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title=str(context_id),
-                goal="Generation gate fixture",
-            ),
+        metadata = ContextMetadata(
+            context_id=context_id,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title=str(context_id),
+            instructions="Generation gate fixture",
         )
-        owner_id = ActorStateOwnerId(str(context_id))
-        initial_plan = plan_initial_context_state(initial_state)
+        owner_id = LogOwnerId(str(context_id))
+
+        def first_rows(rows: RowStore) -> None:
+            write_first_rows(
+                ContextTransaction(rows, LogPosition(0)),
+                metadata,
+                ContextDeclarations(),
+            )
+
     else:
-        owner_id = ActorStateOwnerId("local")
-        initial_plan = None
+        owner_id = LogOwnerId("local")
+        first_rows = None
     log = await SQLiteMessageLog.create_exclusive(
         path,
         definitions=_definitions(),
         scope=scope,
         owner_id=owner_id,
-        initial_plan=initial_plan,
+        first_rows=first_rows,
     )
     await log.close()
 
@@ -298,6 +303,25 @@ async def test_nonregular_domain_path_and_sqlite_sidecar_are_rejected(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("left", ["domain.db-shm", "domain.db-wal"])
+async def test_what_is_left_of_a_lost_instance_store_refuses_the_start(
+    tmp_path: Path, left: str
+) -> None:
+    """A start would make a new Instance store, which names no Context."""
+
+    instance_root = tmp_path / "instance"
+    side_file = instance_root / "_instance" / "db" / left
+    side_file.parent.mkdir(parents=True)
+    side_file.write_bytes(b"what was left")
+
+    with pytest.raises(InstanceStoreGenerationRejected) as captured:
+        await inspect_instance_store_generation(instance_root)
+
+    assert captured.value.relative_paths == (Path("_instance/db") / left,)
+    assert side_file.read_bytes() == b"what was left"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "root_kind",
     [_RootKind.SYMLINK, _RootKind.REGULAR_FILE],
@@ -493,6 +517,3 @@ async def test_the_plugin_runtime_cache_is_neither_listed_nor_judged(
     entries_listed_large = listed_entries[0]
 
     assert entries_listed_large == entries_listed_small
-
-
-pytestmark = pytest.mark.contract_family("runtime.storage")

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-pending-event-firings"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 Runtime convergence and legacy execution retirement plan. Native callback dispatch currently scans committed event.fired history; project outstanding callback firings into current Context state instead."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 Runtime refactor through coordinated parallel members, including current-state callback admission and recovery."
+
+[change.contract]
+version = 1
+approved_base = "2cd0c322dd1d25b91ae12f7b93a8faadaa5eaa4c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Committed eligible callback firings remain in current Context state until a single CodeRun submission consumes them or a durable authority change invalidates them."
+acceptance = ["Callback firing identity, source and action snapshot survive pause, hold, resume and restart; submissions consume precisely one firing using the existing deterministic CodeRun identity.", "A cancellation, superseded goal or replaced action invalidates its outstanding callbacks. Actionless firings still wake their original consumer.", "Adjacent storage admission reconstructs only outstanding eligible historical firings, including modern and legacy submission identities, without modifying raw history or scanning it at runtime."]
+
+[change.contract.autonomy]
+allowed = ["Project pending callback firings in the existing Context fact reduction and keyed current-state persistence", "Register the adjacent revision 5 to 6 storage materialization and exercise current and retained event behavior"]
+requires_confirmation = ["Changing event admission or hold authority", "Changing a decision listed in the v7 plan section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Project and atomically consume outstanding callback firings, replace runtime history scans with current-state dispatch, migrate previous stores, and verify mixed hold and restart behavior."

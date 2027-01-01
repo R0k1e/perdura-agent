@@ -112,9 +112,9 @@ function TraceRow({
         variant="row"
       >
         <span>
-          {trace.run_id === null ? trace.root_name : t("observability.tracesPanel.rowLabel", {
+          {trace.inference_id === null ? trace.root_name : t("observability.tracesPanel.rowLabel", {
             name: trace.root_name,
-            run: shortId(trace.run_id),
+            run: shortId(trace.inference_id),
           })}
         </span>
         <code>
@@ -146,7 +146,7 @@ function TraceRow({
 
 // A trace explorer is a debugger, not a health signal: it opens when the reader
 // has already decided to look at one.
-export function TracesPanel({ scope }: { scope: { contextId: string | null; runId: string | null } }) {
+export function TracesPanel({ scope }: { scope: { contextId: string | null; inferenceId: string | null } }) {
   const query = useTracesQuery(scope);
   const [expanded, setExpanded] = useState<string | null>(null);
 

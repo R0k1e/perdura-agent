@@ -12,7 +12,8 @@
   ],
   "overrides": {
     "orval": {
-      "@scalar/openapi-parser": "0.29.15"
+      "@scalar/openapi-parser": "0.29.15",
+      "js-yaml": "4.3.3"
     }
   },
   "repository": {

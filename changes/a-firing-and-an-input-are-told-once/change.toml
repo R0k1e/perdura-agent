@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "a-firing-and-an-input-are-told-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure: the core is finished with no feature lost, and a failure is never silent. This member carries finished repairs onto the line that loses no message silently: a firing says what release 0.1.4 said, an edit of the state survives a change of the time zone, an input says the same in every place, and the damage of a function is told once."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "The coordinating Agent ordered this carry under the direction recorded in the changes one-subscription-is-stored-once and old-context-state-is-gone. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "11808eb1b57f7ac4089a69daf1c9367cfc563333" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A firing says to the Agent what release 0.1.4 said of it."
+acceptance = ["A firing names its Handle, states its times in the time zone of the user and says when its subscription ended."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An edit the Agent makes of its state holds whatever the time zone."
+acceptance = ["A hidden or rewritten entry that states a time stays so in the next prompt and after a change of the zone.", "An entry that changed after the read is refused.", "One firing shows one time in the prompt, in the state code reads and in history."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An input says the same first and beside another."
+acceptance = ["Each kind of input reads the same in both places.", "A call refused while the Agent is busy says that its code had ended."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The damage of a function is told once and loses no firing."
+acceptance = ["Whichever reader meets the damage first pauses the subscription and tells it.", "The firing it met waits like the others and runs once after the repair."]
+
+[change.contract.autonomy]
+allowed = ["Resolve conflicts with the line so that both sides stay", "Delete a route that nothing reaches together with its test", "Adapt tests to the rows the line stores"]
+requires_confirmation = ["A user-visible feature is lost or changes", "A decision constraint has to be reopened", "The third-party plugin interface changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Carry the commits in their order and prove them beside the line."

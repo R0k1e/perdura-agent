@@ -22,6 +22,7 @@ from perdura.contracts.dashboard.backend import (
 from perdura.infra.config.host_environment import (
     PERDURA_DASHBOARD_PORT_ENV,
 )
+from perdura.infra.transport.remote_access.command import run_limited_command
 from perdura.infra.transport.remote_access.contracts import (
     LOCALHOST_IPV4,
     BindAccessScope,
@@ -39,6 +40,10 @@ _EXTERNAL_DAEMON_PROCESSES: set[subprocess.Popen[bytes]] = set()
 _MACOS_TAILSCALE_APP = Path("/Applications/Tailscale.app")
 _HOMEBREW_TAILSCALE_AGENT = "homebrew.mxcl.tailscale"
 HOMEBREW_PRIVILEGED_START = "sudo brew services restart tailscale"
+# A service manager answers within seconds. With sudo, a person first types a
+# password.
+_SETUP_COMMAND_TIMEOUT_SECONDS = 60.0
+_PASSWORD_COMMAND_TIMEOUT_SECONDS = 300.0
 _DAEMON_READY_TIMEOUT_SECONDS = 5.0
 _DAEMON_READY_INTERVAL_SECONDS = 0.5
 
@@ -69,16 +74,19 @@ REMOTE_ACCESS_REASON_SENTENCES: Mapping[RemoteAccessReasonKind, str] = {
         "The HTTPS port is served by another target."
     ),
     RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE: (
-        "Access-from-anywhere status could not be read."
+        "Access-from-anywhere status could not be read. This computer may still be reachable."
     ),
     RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: (
-        "Tailscale returned an invalid access status."
+        "Tailscale returned an invalid access status. This computer may still be reachable."
     ),
     RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED: (
         "Enabling access from anywhere failed."
     ),
     RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY: (
         "The public address is not answering yet. This can take a few minutes."
+    ),
+    RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED: (
+        "Turning off access from anywhere is not confirmed; this computer may still be public."
     ),
     RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT: (
         "The public address did not become ready. Check the connection and retry enabling access."
@@ -233,21 +241,15 @@ def _tailscale_missing_error() -> ValueError:
     return ValueError(format_remote_access_diagnostic(diagnostic))
 
 
-def _decode_output(value: bytes | str | None) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
-
-
 async def _run_command(argv: tuple[str, ...], use_sudo: bool) -> tuple[int, str, str]:
-    command = ("sudo", *argv) if use_sudo else argv
-    result = await anyio.run_process(list(command), check=False)
-    return (
-        int(result.returncode),
-        _decode_output(result.stdout),
-        _decode_output(result.stderr),
+    return await run_limited_command(
+        ("sudo", *argv) if use_sudo else argv,
+        timeout_seconds=(
+            _PASSWORD_COMMAND_TIMEOUT_SECONDS
+            if use_sudo
+            else _SETUP_COMMAND_TIMEOUT_SECONDS
+        ),
+        name=" ".join(argv),
     )
 
 

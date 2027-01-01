@@ -156,6 +156,3 @@ async def test_local_file_opening_classifies_real_files_and_refuses_remote_reque
             )
             assert remote.status_code == 403
             assert opened == successful
-
-
-pytestmark = pytest.mark.contract_family("public.api")

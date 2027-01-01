@@ -7,38 +7,19 @@ import signal
 import sys
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
-from uuid import uuid4
+from typing import TYPE_CHECKING
 
 import anyio
 import anyio.to_thread
 from anyio.abc import TaskGroup
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from loguru import logger
-from perdura.abi.context import ContextControlAction
 from perdura.abi.json import JsonObject
-from perdura.app.application_boundary import (
-    BoundaryCallContext,
-    BoundaryError,
-    BoundaryProblem,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-    ConflictBoundaryError,
-    ForbiddenBoundaryError,
-    IdempotencyConflictBoundaryError,
-    InternalBoundaryError,
-    MutationCallContext,
-    NotFoundBoundaryError,
-    RateLimitedBoundaryError,
-    TimeoutBoundaryError,
-    UnauthenticatedBoundaryError,
-    UnavailableBoundaryError,
-    ValidationBoundaryError,
-)
 from perdura.cli.context import RemoteClientFactory
-from perdura.cli.local_im_profile import LocalIMProfileInput, load_local_im_profile
+from perdura.cli.local_call import (
+    boundary_error_message,
+)
 from perdura.cli.mcp_eager_activation import resolve_mcp_eager_activation
 from perdura.cli.protocol_stdout import protocol_stdout, reserve_protocol_stdout
 from perdura.cli.session_protocol import (
@@ -60,51 +41,20 @@ from perdura.cli.session_protocol import (
     SessionRequestId,
     SessionStartedOutput,
     SessionStartInput,
-    context_creation_request,
     encode_session_output,
 )
 from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     decode_message_log_cursor,
 )
-from perdura.contracts.public.channels.commands import MessageRequest
-from perdura.contracts.public.context_creation import (
-    ContextCreated,
-)
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
-    CapabilityToken,
     ChannelId,
     ContextId,
     MessageId,
-    PrincipalId,
-    RequestId,
 )
 from perdura.sdk import (
-    ChannelId as RemoteChannelId,
-)
-from perdura.sdk import (
-    Client,
-    RemoteFailure,
     RemoteProblem,
-)
-from perdura.sdk import (
-    ContextCreateRequest as RemoteContextCreateRequest,
-)
-from perdura.sdk import (
-    ContextId as RemoteContextId,
-)
-from perdura.sdk import (
-    IdempotencyKey as RemoteIdempotencyKey,
-)
-from perdura.sdk import (
-    MessageLogCursor as RemoteMessageLogCursor,
-)
-from perdura.sdk import (
-    MessageRequest as RemoteMessageRequest,
-)
-from perdura.sdk import (
-    PublicContextControlRequest as RemoteContextControlRequest,
 )
 from perdura.sdk.errors import (
     ClientClosedTransportFailure,
@@ -114,17 +64,22 @@ from perdura.sdk.errors import (
     UnavailableTransportFailure,
 )
 from pydantic import TypeAdapter, ValidationError
-from returns.result import Failure, Result, Success
-from transitions import Machine
+from returns.result import Failure
 
 if TYPE_CHECKING:
     from perdura.app.application_services import (
-        ApplicationServices,
         ApplicationServicesFactory,
     )
     from perdura.app.backend_dashboard import BackendServerState
 
-type SessionFailure = BoundaryError | RemoteFailure
+
+from perdura.cli.session_client import (
+    JsonView,
+    LocalSessionClient,
+    RemoteSessionClient,
+    SessionClient,
+    SessionFailure,
+)
 
 _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
 
@@ -152,48 +107,9 @@ def _with_default_mcp_eager_activation(spec: JsonObject) -> JsonObject:
     return {**spec, "mcp_eager_activation": resolved}
 
 
-def _application_call_context(
-    *,
-    capabilities: frozenset[CapabilityToken] = frozenset(),
-) -> BoundaryCallContext:
-    return BoundaryCallContext(
-        request_id=RequestId(uuid4().hex),
-        principal_id=PrincipalId("local-cli"),
-        capabilities=capabilities,
-        source_plane=BoundarySourcePlane.LOCAL_CLI,
-        trace_context=BoundaryTraceContext(),
-    )
-
-
-def _application_mutation_context(
-    idempotency_key: IdempotencyKey,
-    *,
-    capabilities: frozenset[CapabilityToken] = frozenset(),
-) -> MutationCallContext:
-    return MutationCallContext(
-        call=_application_call_context(capabilities=capabilities),
-        idempotency_key=idempotency_key,
-    )
-
-
-def _failure_description(error: SessionFailure) -> tuple[str, str]:
+def _failure_description(error: SessionFailure) -> str:
     if isinstance(error, RemoteProblem):
-        return error.code.value, error.message
-    if isinstance(error, InternalBoundaryError):
-        return error.kind.value, error.message
-    if isinstance(
-        error,
-        ValidationBoundaryError
-        | UnauthenticatedBoundaryError
-        | ForbiddenBoundaryError
-        | NotFoundBoundaryError
-        | ConflictBoundaryError
-        | IdempotencyConflictBoundaryError
-        | RateLimitedBoundaryError
-        | UnavailableBoundaryError
-        | TimeoutBoundaryError,
-    ):
-        return error.kind.value, error.problem.message
+        return f"{error.code.value}: {error.message}"
     if isinstance(
         error,
         InvalidOptionsTransportFailure
@@ -202,425 +118,32 @@ def _failure_description(error: SessionFailure) -> tuple[str, str]:
         | UnavailableTransportFailure
         | ProtocolTransportFailure,
     ):
-        return error.kind.value, error.message
-    raise TypeError(
-        "cli_session._failure_description: unsupported failure; "
-        f"failure_type={type(error).__qualname__!r}"
-    )
+        return f"{error.kind.value}: {error.message}"
+    return f"{error.kind.value}: {boundary_error_message(error)}"
 
 
-class _JsonView(Protocol):
-    def model_dump(self) -> dict[str, object]: ...
-
-
-class _ContextStartedView(Protocol):
-    @property
-    def context_id(self) -> str: ...
-    @property
-    def channel_id(self) -> str: ...
-    @property
-    def message_cursor(self) -> str: ...
-
-
-class _MessageReceiptView(Protocol):
-    @property
-    def message_id(self) -> str: ...
-
-
-class _ChannelEventView(_JsonView, Protocol):
-    @property
-    def kind(self) -> StrEnum: ...
-    @property
-    def cursor(self) -> str | None: ...
-
-
-def _json_object(view: _JsonView) -> JsonObject:
+def _json_object(view: JsonView) -> JsonObject:
     return _JSON_OBJECT_ADAPTER.validate_python(view.model_dump())
 
 
-class _ContextPort(Protocol):
-    async def start(
-        self,
-        task: str,
-        spec: JsonObject,
-        *,
-        im_profile: LocalIMProfileInput | None = None,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_ContextStartedView, SessionFailure]: ...
-    async def result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-    ) -> Result[_JsonView, SessionFailure]: ...
-    async def attach(
-        self,
-        context_id: ContextId,
-    ) -> Result[_ContextStartedView, SessionFailure]: ...
-    async def cancel(
-        self,
-        context_id: ContextId,
-        *,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[object, SessionFailure]: ...
-
-
-class _ChannelPort(Protocol):
-    async def send_message(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        message: str,
-        *,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_MessageReceiptView, SessionFailure]: ...
-    async def open_stream(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        after_cursor: MessageLogCursor | None = None,
-    ) -> Result[AsyncIterator[_ChannelEventView], SessionFailure]: ...
-
-
-class SessionClient(Protocol):
-    @property
-    def contexts(self) -> _ContextPort: ...
-    @property
-    def channels(self) -> _ChannelPort: ...
-
-
-class _ApplicationContexts:
-    def __init__(self, services: ApplicationServices) -> None:
-        self._services = services
-
-    async def start(
-        self,
-        task: str,
-        spec: JsonObject,
-        *,
-        im_profile: LocalIMProfileInput | None = None,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_ContextStartedView, SessionFailure]:
-        profile = None
-        if im_profile is not None:
-            loaded = load_local_im_profile(im_profile)
-            if isinstance(loaded, Failure):
-                return Failure(loaded.failure())
-            profile = loaded.unwrap()
-        return await self._services.context_creation.create(
-            _application_mutation_context(idempotency_key),
-            context_creation_request(task, spec),
-            im_profile=profile,
-        )
-
-    async def result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-    ) -> Result[_JsonView, SessionFailure]:
-        return await self._services.context_completion.observe(
-            _application_call_context(),
-            context_id,
-            wait_for_result=wait_for_result,
-        )
-
-    async def attach(
-        self, context_id: ContextId
-    ) -> Result[_ContextStartedView, SessionFailure]:
-        result = await self._services.channels.list_channels(
-            context_id, call_context=_application_call_context()
-        )
-        if isinstance(result, Failure):
-            return Failure(result.failure())
-        channels = [channel for channel in result.unwrap() if channel.is_default]
-        if len(channels) != 1:
-            return Failure(
-                ValidationBoundaryError(
-                    problem=BoundaryProblem(
-                        message="Context has no unique default operator Channel"
-                    )
-                )
-            )
-        channel = channels[0]
-        page = await self._services.channels.list_messages(
-            context_id,
-            channel.channel_id,
-            limit=1,
-            cursor=None,
-            call_context=_application_call_context(),
-        )
-        if isinstance(page, Failure):
-            return Failure(page.failure())
-        return Success(
-            ContextCreated(
-                context_id=context_id,
-                channel_id=channel.channel_id,
-                message_cursor=page.unwrap().stream_cursor,
-            )
-        )
-
-    async def cancel(
-        self, context_id: ContextId, *, idempotency_key: IdempotencyKey
-    ) -> Result[object, SessionFailure]:
-        state = await self._services.contexts.scheduling(
-            _application_call_context(), context_id
-        )
-        if isinstance(state, Failure):
-            return Failure(state.failure())
-        return await self._services.contexts.control(
-            _application_mutation_context(idempotency_key),
-            context_id,
-            action=ContextControlAction.CANCEL,
-            expected_revision=state.unwrap().control_revision,
-        )
-
-
-class _ApplicationChannels:
-    def __init__(self, services: ApplicationServices) -> None:
-        self._services = services
-
-    async def send_message(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        message: str,
-        *,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_MessageReceiptView, SessionFailure]:
-        return await self._services.channels.send_message(
-            context_id,
-            channel_id,
-            MessageRequest(message=message),
-            call_context=_application_mutation_context(idempotency_key),
-        )
-
-    async def open_stream(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        after_cursor: MessageLogCursor | None = None,
-    ) -> Result[AsyncIterator[_ChannelEventView], SessionFailure]:
-        result = await self._services.channels.open_stream(
-            context_id,
-            channel_id,
-            after_cursor=after_cursor,
-            call_context=_application_call_context(),
-        )
-        if isinstance(result, Failure):
-            return Failure(result.failure())
-        return Success(result.unwrap())
-
-
-class _ApplicationSessionClient:
-    def __init__(self, services: ApplicationServices) -> None:
-        self.contexts: _ContextPort = _ApplicationContexts(services)
-        self.channels: _ChannelPort = _ApplicationChannels(services)
-
-
-class _RemoteContexts:
-    def __init__(self, client: Client) -> None:
-        self._client = client
-
-    async def start(
-        self,
-        task: str,
-        spec: JsonObject,
-        *,
-        im_profile: LocalIMProfileInput | None = None,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_ContextStartedView, SessionFailure]:
-        if im_profile is not None:
-            return Failure(
-                ValidationBoundaryError(
-                    problem=BoundaryProblem(
-                        message="Local IM descriptor paths cannot cross a remote session boundary"
-                    )
-                )
-            )
-        request = context_creation_request(task, spec)
-        # An unset sandbox or approval is not a declaration on this run.
-        wire = request.model_dump(mode="json")
-        declared = wire.get("spec")
-        if isinstance(declared, dict):
-            for field_name in ("sandbox", "approval"):
-                if declared.get(field_name) is None:
-                    declared.pop(field_name, None)
-        return await self._client.contexts.create(
-            RemoteContextCreateRequest.model_validate(wire),
-            idempotency_key=RemoteIdempotencyKey(str(idempotency_key)),
-        )
-
-    async def result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-    ) -> Result[_JsonView, SessionFailure]:
-        return await self._client.contexts.completion(
-            RemoteContextId(str(context_id)), wait_for_result=wait_for_result
-        )
-
-    async def attach(
-        self, context_id: ContextId
-    ) -> Result[_ContextStartedView, SessionFailure]:
-        result = await self._client.channels.list_channels(
-            RemoteContextId(str(context_id))
-        )
-        if isinstance(result, Failure):
-            return Failure(result.failure())
-        channels = [channel for channel in result.unwrap().root if channel.is_default]
-        if len(channels) != 1:
-            return Failure(
-                ValidationBoundaryError(
-                    problem=BoundaryProblem(
-                        message="Context has no unique default operator Channel"
-                    )
-                )
-            )
-        channel = channels[0]
-        page = await self._client.channels.list_messages(
-            RemoteContextId(str(context_id)),
-            RemoteChannelId(channel.channel_id),
-            limit=1,
-        )
-        if isinstance(page, Failure):
-            return Failure(page.failure())
-        return Success(
-            ContextCreated(
-                context_id=context_id,
-                channel_id=ChannelId(channel.channel_id),
-                message_cursor=MessageLogCursor(page.unwrap().stream_cursor),
-            )
-        )
-
-    async def cancel(
-        self, context_id: ContextId, *, idempotency_key: IdempotencyKey
-    ) -> Result[object, SessionFailure]:
-        target = RemoteContextId(str(context_id))
-        state = await self._client.contexts.state(target)
-        if isinstance(state, Failure):
-            return Failure(state.failure())
-        return await self._client.contexts.cancel(
-            target,
-            RemoteContextControlRequest(
-                expected_revision=state.unwrap().control_revision
-            ),
-            idempotency_key=RemoteIdempotencyKey(str(idempotency_key)),
-        )
-
-
-class _RemoteChannels:
-    def __init__(self, client: Client) -> None:
-        self._client = client
-
-    async def send_message(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        message: str,
-        *,
-        idempotency_key: IdempotencyKey,
-    ) -> Result[_MessageReceiptView, SessionFailure]:
-        return await self._client.channels.send_message(
-            RemoteContextId(str(context_id)),
-            RemoteChannelId(str(channel_id)),
-            RemoteMessageRequest(message=message),
-            idempotency_key=RemoteIdempotencyKey(str(idempotency_key)),
-        )
-
-    async def open_stream(
-        self,
-        context_id: ContextId,
-        channel_id: ChannelId,
-        *,
-        after_cursor: MessageLogCursor | None = None,
-    ) -> Result[AsyncIterator[_ChannelEventView], SessionFailure]:
-        result = await self._client.channels.open_stream(
-            RemoteContextId(str(context_id)),
-            RemoteChannelId(str(channel_id)),
-            after_cursor=None
-            if after_cursor is None
-            else RemoteMessageLogCursor(str(after_cursor)),
-        )
-        if isinstance(result, Failure):
-            return Failure(result.failure())
-        return Success(result.unwrap())
-
-
-class _RemoteSessionClient:
-    def __init__(self, client: Client) -> None:
-        self.contexts: _ContextPort = _RemoteContexts(client)
-        self.channels: _ChannelPort = _RemoteChannels(client)
-
-
-class _BindingTrigger(StrEnum):
-    ACTIVATE = "activate"
-    BEGIN_FINISH = "begin_finish"
-    REJECT_FINISH = "reject_finish"
-    BEGIN_CANCEL = "begin_cancel"
-    CLOSE = "close"
-    FAIL = "fail"
-
-
-_BINDING_MACHINE = Machine(
-    model=None,
-    states=[phase.value for phase in SessionBindingPhase],
-    initial=SessionBindingPhase.STARTING.value,
-    auto_transitions=False,
-)
-_BINDING_MACHINE.add_transition(
-    _BindingTrigger.ACTIVATE.value,
-    SessionBindingPhase.STARTING.value,
-    SessionBindingPhase.ACTIVE.value,
-)
-_BINDING_MACHINE.add_transition(
-    _BindingTrigger.BEGIN_FINISH.value,
-    SessionBindingPhase.ACTIVE.value,
-    SessionBindingPhase.FINISHING.value,
-)
-_BINDING_MACHINE.add_transition(
-    _BindingTrigger.REJECT_FINISH.value,
-    SessionBindingPhase.FINISHING.value,
-    SessionBindingPhase.ACTIVE.value,
-)
-_BINDING_MACHINE.add_transition(
-    _BindingTrigger.BEGIN_CANCEL.value,
-    SessionBindingPhase.ACTIVE.value,
-    SessionBindingPhase.CANCELLING.value,
-)
-_BINDING_MACHINE.add_transition(
-    _BindingTrigger.CLOSE.value,
-    [SessionBindingPhase.FINISHING.value, SessionBindingPhase.CANCELLING.value],
-    SessionBindingPhase.CLOSED.value,
-)
-_BINDING_MACHINE.add_transition(
-    _BindingTrigger.FAIL.value,
-    [
-        SessionBindingPhase.ACTIVE.value,
-        SessionBindingPhase.FINISHING.value,
-        SessionBindingPhase.CANCELLING.value,
-    ],
-    SessionBindingPhase.FAILED.value,
-)
-
-
-def _transition_binding(
-    phase: SessionBindingPhase,
-    trigger: _BindingTrigger,
-) -> SessionBindingPhase:
-    transitions = _BINDING_MACHINE.get_transitions(
-        trigger=trigger.value,
-        source=phase.value,
-    )
-    if len(transitions) != 1:
-        raise ValueError(
-            "session.py:_transition_binding: invalid binding transition; "
-            f"phase={phase.value!r}, trigger={trigger.value!r}"
-        )
-    return SessionBindingPhase(transitions[0].dest)
+# The phases a binding may leave to enter each phase.
+_PHASES_BEFORE = {
+    SessionBindingPhase.ACTIVE: {
+        SessionBindingPhase.STARTING,
+        SessionBindingPhase.FINISHING,
+    },
+    SessionBindingPhase.FINISHING: {SessionBindingPhase.ACTIVE},
+    SessionBindingPhase.CANCELLING: {SessionBindingPhase.ACTIVE},
+    SessionBindingPhase.CLOSED: {
+        SessionBindingPhase.FINISHING,
+        SessionBindingPhase.CANCELLING,
+    },
+    SessionBindingPhase.FAILED: {
+        SessionBindingPhase.ACTIVE,
+        SessionBindingPhase.FINISHING,
+        SessionBindingPhase.CANCELLING,
+    },
+}
 
 
 @dataclass
@@ -631,13 +154,15 @@ class _SessionBinding:
     start_request_id: SessionRequestId
     phase: SessionBindingPhase = SessionBindingPhase.STARTING
     stream_scope: anyio.CancelScope | None = None
+    first_message_id: str | None = None
 
-    @property
-    def identity(self) -> ContextId:
-        return self.context_id
-
-    def transition(self, trigger: _BindingTrigger) -> None:
-        self.phase = _transition_binding(self.phase, trigger)
+    def enter(self, phase: SessionBindingPhase) -> None:
+        if self.phase not in _PHASES_BEFORE[phase]:
+            raise ValueError(
+                "session_adapter.py:_SessionBinding.enter: invalid phase change; "
+                f"phase={self.phase.value!r}, next={phase.value!r}"
+            )
+        self.phase = phase
 
 
 class _SessionAdapter:
@@ -676,7 +201,7 @@ class _SessionAdapter:
 
     async def _start(self, request: SessionStartInput) -> None:
         spec = _with_default_mcp_eager_activation(request.spec)
-        result = await self._client.contexts.start(
+        result = await self._client.start(
             request.task,
             spec,
             im_profile=request.im_profile,
@@ -709,8 +234,7 @@ class _SessionAdapter:
             cursor=MessageLogCursor(started.message_cursor),
             start_request_id=request.request_id,
         )
-        binding.transition(_BindingTrigger.ACTIVATE)
-        self._bindings[context_id] = binding
+        self._bind(binding)
         await self.emit(
             SessionStartedOutput(
                 request_id=request.request_id,
@@ -719,11 +243,7 @@ class _SessionAdapter:
                 cursor=binding.cursor,
             )
         )
-        if self._workers is None:
-            raise RuntimeError(
-                "session.py:_SessionAdapter._start: worker task group is not bound"
-            )
-        self._workers.start_soon(self._stream_messages, binding)
+        self._stream(binding)
 
     async def _attach(self, request: SessionAttachInput) -> None:
         if request.context_id in self._bindings:
@@ -736,7 +256,7 @@ class _SessionAdapter:
                 )
             )
             return
-        result = await self._client.contexts.attach(request.context_id)
+        result = await self._client.attach(request.context_id)
         if isinstance(result, Failure):
             await self._emit_failure(
                 request_id=request.request_id,
@@ -769,8 +289,7 @@ class _SessionAdapter:
             cursor=request.after_cursor or MessageLogCursor(described.message_cursor),
             start_request_id=request.request_id,
         )
-        binding.transition(_BindingTrigger.ACTIVATE)
-        self._bindings[request.context_id] = binding
+        self._bind(binding)
         await self.emit(
             SessionAttachedOutput(
                 request_id=request.request_id,
@@ -779,6 +298,13 @@ class _SessionAdapter:
                 cursor=binding.cursor,
             )
         )
+        self._stream(binding)
+
+    def _bind(self, binding: _SessionBinding) -> None:
+        binding.enter(SessionBindingPhase.ACTIVE)
+        self._bindings[binding.context_id] = binding
+
+    def _stream(self, binding: _SessionBinding) -> None:
         if self._workers is None:
             raise RuntimeError("session worker task group is not bound")
         self._workers.start_soon(self._stream_messages, binding)
@@ -790,7 +316,7 @@ class _SessionAdapter:
         )
         if binding is None:
             return
-        result = await self._client.channels.send_message(
+        result = await self._client.send_message(
             binding.context_id,
             binding.channel_id,
             request.message,
@@ -805,6 +331,8 @@ class _SessionAdapter:
             )
             return
         receipt = result.unwrap()
+        if binding.first_message_id is None:
+            binding.first_message_id = receipt.message_id
         await self.emit(
             MessageAcceptedOutput(
                 request_id=request.request_id,
@@ -820,12 +348,12 @@ class _SessionAdapter:
         )
         if binding is None:
             return
-        binding.transition(_BindingTrigger.BEGIN_FINISH)
-        result = await self._client.contexts.result(
-            binding.context_id, wait_for_result=True
+        binding.enter(SessionBindingPhase.FINISHING)
+        result = await self._client.until_stopped(
+            binding.context_id, message_id=binding.first_message_id
         )
         if isinstance(result, Failure):
-            binding.transition(_BindingTrigger.REJECT_FINISH)
+            binding.enter(SessionBindingPhase.ACTIVE)
             await self._emit_failure(
                 request_id=request.request_id,
                 context_id=binding.context_id,
@@ -850,33 +378,24 @@ class _SessionAdapter:
         )
         if binding is None:
             return
-        binding.transition(_BindingTrigger.BEGIN_CANCEL)
-        cancel_result = await self._client.contexts.cancel(
+        binding.enter(SessionBindingPhase.CANCELLING)
+        cancelled = await self._client.cancel(
             binding.context_id,
             idempotency_key=IdempotencyKey(request.request_id),
         )
-        if isinstance(cancel_result, Failure):
-            binding.transition(_BindingTrigger.FAIL)
-            self.exit_code = max(self.exit_code, 1)
-            if binding.stream_scope is not None:
-                binding.stream_scope.cancel()
-            self._bindings.pop(binding.identity)
-            await self._emit_failure(
-                request_id=request.request_id,
-                context_id=binding.context_id,
-                binding=binding,
-                error=cancel_result.failure(),
+        result = (
+            cancelled
+            if isinstance(cancelled, Failure)
+            else await self._client.until_stopped(
+                binding.context_id, message_id=binding.first_message_id
             )
-            return
-        result = await self._client.contexts.result(
-            binding.context_id, wait_for_result=True
         )
         if isinstance(result, Failure):
-            binding.transition(_BindingTrigger.FAIL)
+            binding.enter(SessionBindingPhase.FAILED)
             self.exit_code = max(self.exit_code, 1)
             if binding.stream_scope is not None:
                 binding.stream_scope.cancel()
-            self._bindings.pop(binding.identity)
+            self._bindings.pop(binding.context_id)
             await self._emit_failure(
                 request_id=request.request_id,
                 context_id=binding.context_id,
@@ -929,16 +448,16 @@ class _SessionAdapter:
             return
         with anyio.CancelScope() as stream_scope:
             binding.stream_scope = stream_scope
-            result = await self._client.channels.open_stream(
+            result = await self._client.open_stream(
                 binding.context_id,
                 binding.channel_id,
                 after_cursor=binding.cursor,
             )
             if isinstance(result, Failure):
-                failure_code, failure_message = _failure_description(result.failure())
+                reason = _failure_description(result.failure())
                 await self._terminate_transport_loss(
                     binding,
-                    message=f"{failure_code}: {failure_message}",
+                    message=reason,
                 )
                 return
             try:
@@ -983,7 +502,7 @@ class _SessionAdapter:
         *,
         message: str,
     ) -> None:
-        binding.transition(_BindingTrigger.FAIL)
+        binding.enter(SessionBindingPhase.FAILED)
         self.exit_code = max(self.exit_code, 1)
         await self.emit(
             SessionErrorOutput(
@@ -994,7 +513,7 @@ class _SessionAdapter:
                 binding_state=binding.phase,
             )
         )
-        cancel_result = await self._client.contexts.cancel(
+        cancel_result = await self._client.cancel(
             binding.context_id,
             idempotency_key=IdempotencyKey(
                 f"transport-loss:{binding.start_request_id}"
@@ -1002,23 +521,22 @@ class _SessionAdapter:
         )
         if isinstance(cancel_result, Failure):
             error = cancel_result.failure()
-            failure_code, failure_message = _failure_description(error)
+            reason = _failure_description(error)
             logger.error(
-                "Session transport-loss cleanup failed context_id={} code={} reason={}",
+                "Session transport-loss cleanup failed context_id={} reason={}",
                 binding.context_id,
-                failure_code,
-                failure_message,
+                reason,
             )
-        self._bindings.pop(binding.identity)
+        self._bindings.pop(binding.context_id)
         await self.abort_active_contexts()
         if self._workers is not None:
             self._workers.cancel_scope.cancel()
 
     def _close_binding(self, binding: _SessionBinding) -> None:
-        binding.transition(_BindingTrigger.CLOSE)
+        binding.enter(SessionBindingPhase.CLOSED)
         if binding.stream_scope is not None:
             binding.stream_scope.cancel()
-        self._bindings.pop(binding.identity)
+        self._bindings.pop(binding.context_id)
 
     async def _emit_failure(
         self,
@@ -1028,13 +546,13 @@ class _SessionAdapter:
         binding: _SessionBinding | None,
         error: SessionFailure,
     ) -> None:
-        failure_code, failure_message = _failure_description(error)
+        reason = _failure_description(error)
         await self.emit(
             SessionErrorOutput(
                 request_id=request_id,
                 context_id=context_id,
                 code=SessionErrorCode.APPLICATION_FAILURE,
-                message=f"{failure_code}: {failure_message}",
+                message=reason,
                 binding_state=binding.phase if binding is not None else None,
             )
         )
@@ -1046,15 +564,15 @@ class _SessionAdapter:
             if binding.phase is SessionBindingPhase.ACTIVE
         )
         for binding in active_bindings:
-            binding.transition(_BindingTrigger.BEGIN_CANCEL)
-            cancel_result = await self._client.contexts.cancel(
+            binding.enter(SessionBindingPhase.CANCELLING)
+            cancel_result = await self._client.cancel(
                 binding.context_id,
                 idempotency_key=IdempotencyKey(
                     f"session-abort:{binding.start_request_id}"
                 ),
             )
             if isinstance(cancel_result, Failure):
-                binding.transition(_BindingTrigger.FAIL)
+                binding.enter(SessionBindingPhase.FAILED)
                 self.exit_code = max(self.exit_code, 1)
                 await self._emit_failure(
                     request_id=binding.start_request_id,
@@ -1062,12 +580,12 @@ class _SessionAdapter:
                     binding=binding,
                     error=cancel_result.failure(),
                 )
-                self._bindings.pop(binding.identity)
+                self._bindings.pop(binding.context_id)
                 continue
             if binding.stream_scope is not None:
                 binding.stream_scope.cancel()
-            binding.transition(_BindingTrigger.CLOSE)
-            self._bindings.pop(binding.identity)
+            binding.enter(SessionBindingPhase.CLOSED)
+            self._bindings.pop(binding.context_id)
 
     def has_active_contexts(self) -> bool:
         return any(
@@ -1184,6 +702,12 @@ async def _write_stdout(line: str) -> None:
     await anyio.to_thread.run_sync(_write_stdout_line, line)
 
 
+async def _refuse_options(message: str) -> int:
+    refusal = SessionErrorOutput(code=SessionErrorCode.INVALID_STATE, message=message)
+    await _write_stdout(encode_session_output(refusal, protocol_seq=1))
+    return 2
+
+
 async def run_session_command(
     connect: str | None,
     *,
@@ -1196,35 +720,21 @@ async def run_session_command(
 ) -> int:
     with reserve_protocol_stdout():
         if connect is not None and instance_explicit:
-            await _write_stdout(
-                encode_session_output(
-                    SessionErrorOutput(
-                        code=SessionErrorCode.INVALID_STATE,
-                        message="--instance cannot be combined with session --connect.",
-                    ),
-                    protocol_seq=1,
-                )
+            return await _refuse_options(
+                "--instance cannot be combined with session --connect."
             )
-            return 2
         if connect is None:
             if api_token_file is not None:
-                await _write_stdout(
-                    encode_session_output(
-                        SessionErrorOutput(
-                            code=SessionErrorCode.INVALID_STATE,
-                            message="--api-token-file requires session --connect.",
-                        ),
-                        protocol_seq=1,
-                    )
+                return await _refuse_options(
+                    "--api-token-file requires session --connect."
                 )
-                return 2
             async with application_factory.open(
                 config=None,
                 store_root=store_root,
                 backend_server_state=backend_server_state,
             ) as services:
                 return await run_session_adapter(
-                    client=_ApplicationSessionClient(services),
+                    client=LocalSessionClient(services),
                     input_lines=_stdin_lines(),
                     write_line=_write_stdout,
                 )
@@ -1233,19 +743,12 @@ async def run_session_command(
                 connect, token_file=api_token_file, instance_root=store_root
             )
         except (OSError, ValueError):
-            await _write_stdout(
-                encode_session_output(
-                    SessionErrorOutput(
-                        code=SessionErrorCode.INVALID_STATE,
-                        message="The Instance API token file is missing or invalid; provide --api-token-file.",
-                    ),
-                    protocol_seq=1,
-                )
+            return await _refuse_options(
+                "The Instance API token file is missing or invalid; provide --api-token-file."
             )
-            return 2
         async with connection as client:
             return await run_session_adapter(
-                client=_RemoteSessionClient(client),
+                client=RemoteSessionClient(client),
                 input_lines=_stdin_lines(),
                 write_line=_write_stdout,
             )

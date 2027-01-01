@@ -56,9 +56,10 @@ def install_sqlite_work_meter(monkeypatch: pytest.MonkeyPatch) -> SQLiteWorkMete
         *,
         timeout: float = 5.0,
         check_same_thread: bool = True,
+        uri: bool = False,
     ) -> sqlite3.Connection:
         connection = real_connect(
-            database, timeout=timeout, check_same_thread=check_same_thread
+            database, timeout=timeout, check_same_thread=check_same_thread, uri=uri
         )
         connection.set_progress_handler(meter._tick, STEPS_PER_TICK)
         return connection

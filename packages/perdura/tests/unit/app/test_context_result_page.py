@@ -31,7 +31,7 @@ def head(
         context_id=ContextId(context),
         result_id=MessageId(result),
         source_context_id=None,
-        source_run_id=None,
+        source_inference_id=None,
         title=title,
         resources=(
             DashboardContextResourceRefView(resource_id=ResourceId(result), name=file),
@@ -58,7 +58,7 @@ def source(
             parent_context_id=None if parent is None else ContextId(parent),
             layer=AgentRole.WORKSPACE if parent is None else AgentRole.CHILD,
             title=title,
-            goal="Goal",
+            instructions="Goal",
             lifecycle=lifecycle,
             revision=0,
             availability=DashboardContextAvailability.AVAILABLE,

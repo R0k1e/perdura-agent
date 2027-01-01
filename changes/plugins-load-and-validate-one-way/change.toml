@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "plugins-load-and-validate-one-way"
+
+[change.source]
+kind = "human_direction"
+summary = "Line D of the core closure in the architecture consolidation plan, section 8.u, requested 2026-12-25: second part of the plugin internals, stacked on plugin-facts-are-held-once."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Approved the core closure: each fact in the core keeps one form, by replacement, with no feature lost and the third-party plugin interface unchanged. The coordinating Agent passed this direction on. Drafts of this change were written as patches before this record was committed."
+
+[change.contract]
+version = 1
+approved_base = "b9927918056151d15c14d461357f8f05611c1141" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A plugin package is loaded and validated through one path, and the Host keeps no operation that only tests call."
+acceptance = ["One validator judges a package, and an invalid manifest is refused by naming its field.", "Installing, removing and authoring a plugin still work through the path the product uses.", "An external plugin loads as before."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The tool documentation of a registry is built once per selection until its surfaces change, and a Context's Plugin view is found without serializing its configuration."
+acceptance = ["The number of builds and the processor time of one message are measured before and after.", "A changed plugin, role, interaction mode, configuration or secret binding still selects its own documentation or view."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "No reader, text or guide names a plugin load failure or a request text that nothing produces."
+acceptance = ["The public plugin interface keeps every name and its version.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Delete plugin internals, their call sites and the tests that only exercised them", "Port behaviour tests to the path the product uses", "Correct documents, the plugin-authoring Skill and Dashboard texts that name removed behaviour"]
+requires_confirmation = ["Changing or removing a name of the public plugin interface", "Losing any user-visible feature or reading of old work", "Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Delete the operations only tests call, the second validator, the loader object and the second package type."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Hold tool documentation in the registry and compare a view's inputs directly."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Remove the plugin load failure value and the request text that nothing produces."

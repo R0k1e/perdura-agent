@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
+
 import pytest
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import ExecutionSettings
@@ -17,6 +19,7 @@ from perdura.kernel.context.resolution import (
     ResolvedContext,
     resolve_context,
 )
+from perdura.kernel.context.unread_configuration import configuration_digest
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.identities import (
     ContextId,
@@ -25,6 +28,7 @@ from perdura.primitive.identities import (
     PluginName,
     PluginVersion,
 )
+from perdura.primitive.json import canonical_json
 
 _EMPTY_DECLARATIONS = ContextDeclarations()
 
@@ -41,7 +45,7 @@ def _node(
         parent_context_id=None if parent is None else ContextId(parent),
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=identity,
-        goal="Retain useful work",
+        instructions="Retain useful work",
         revision=revision,
         declarations=declarations,
     )
@@ -252,3 +256,24 @@ def test_a_snapshot_persisted_before_subagents_enabled_admits_unset() -> None:
     assert origin.scope is None
     assert origin.origin is None
     assert ResolvedContext.model_validate_json(frozen.model_dump_json()) == frozen
+
+
+def test_a_snapshot_persisted_before_the_code_limits_keeps_its_address() -> None:
+    root = _node("root", None, revision=3)
+    child = _node("child", "root", revision=7)
+    current = resolve_context(ContextLineage(nodes=(root, child)))
+    snapshot = current.model_dump(mode="json")
+    later = {"operation_timeout", "progress_reminder"}
+    for name in later:
+        snapshot["settings"].pop(name)
+    snapshot["setting_origins"] = [
+        item for item in snapshot["setting_origins"] if item["name"] not in later
+    ]
+    recorded = sha256(canonical_json(snapshot).encode("utf-8")).hexdigest()
+    frozen = ResolvedContext.model_validate(snapshot)
+    for name in later:
+        assert getattr(frozen.settings, name) is None
+        origin = frozen.setting_origin_for(name)
+        assert (origin.scope, origin.origin) == (None, None)
+    assert configuration_digest(frozen) == recorded
+    assert configuration_digest(current) == recorded

@@ -13,6 +13,7 @@ import psutil
 import yaml
 from perdura.infra.config.paths import instance_config_path
 
+from helpers.process_command_lines import command_line
 from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
@@ -67,20 +68,17 @@ def write_runtime_overlay(store_root: Path, runtime: dict[str, object]) -> None:
 def step_execution_overlay(
     *,
     operation_timeout_seconds: float,
-    max_steps_without_progress: int = 3,
-    max_system_recovery_restarts: int | None = None,
+    max_code_runs_without_progress: int = 3,
 ) -> dict[str, object]:
     """Build an explicit Step budget and recovery policy for a test Run."""
 
-    step_execution: dict[str, object] = {
+    execution: dict[str, object] = {
         "runtime_operation_timeout_seconds": operation_timeout_seconds,
         "decision_phase_timeout_seconds": operation_timeout_seconds,
-        "max_steps_without_progress": max_steps_without_progress,
+        "max_code_runs_without_progress": max_code_runs_without_progress,
         "max_kernel_recovery_attempts": 0,
     }
-    if max_system_recovery_restarts is not None:
-        step_execution["max_system_recovery_restarts"] = max_system_recovery_restarts
-    return {"step_execution": step_execution}
+    return {"execution": execution}
 
 
 @dataclass(frozen=True)
@@ -115,17 +113,14 @@ def _sandbox_processes() -> tuple[psutil.Process, ...]:
 
     found: list[psutil.Process] = []
     for child in psutil.Process(os.getpid()).children(recursive=True):
-        try:
-            cmdline = child.cmdline()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-        if _is_executed_isolated_bootstrap(cmdline):
+        cmdline = command_line(child)
+        if cmdline is not None and _is_executed_isolated_bootstrap(cmdline):
             found.append(child)
     return tuple(found)
 
 
-def _kill_the_sandbox_externally() -> int:
-    """Kill the live sandbox from the provider thread, outside runtime control."""
+def kill_the_sandbox() -> int:
+    """Kill the one live sandbox, by its number outside of it."""
 
     processes = _sandbox_processes()
     if len(processes) != 1:
@@ -162,7 +157,7 @@ class SandboxKillingInferenceServer(QueuedInferenceServer):
         if not self.kills_on.matches(self.request_count):
             return content
         try:
-            self.killed_pids.append(_kill_the_sandbox_externally())
+            self.killed_pids.append(kill_the_sandbox())
             self.kills += 1
         except (AssertionError, psutil.Error) as error:
             self.kill_failure = f"{type(error).__name__}: {error}"

@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-message-between-agents-arrives-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member is its part for messages that one Agent sends to another."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized closing the core so that each fact has one form, by replacing the old forms and without losing a user-visible feature. The authorization was given before this code was written."
+
+[change.contract]
+version = 1
+approved_base = "5105e7b1ff5a8b97a6d92431b9516616e7b3d855" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A message between two Agents of an Instance is delivered by one commit in the receiver's store, and that commit is the only record of its delivery."
+acceptance = ["A Host killed before or after the receiver's commit leaves the message received once after the next start.", "Messages of one sender arrive in the order they were sent.", "A received message wakes its receiver once.", "A task handed to a child Agent and its result each arrive once."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The documents state how a message between Agents is delivered and what a killed Host leaves."
+acceptance = ["The communication document names the one commit and what a sender learns when its Host was lost during a send."]
+
+[change.contract.autonomy]
+allowed = ["Add tests that kill a Host around each commit of a delivery", "Correct a defect of delivery that such a test finds"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove the delivery between Agents with kills around each commit, and describe it."

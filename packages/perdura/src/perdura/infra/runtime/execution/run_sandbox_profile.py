@@ -27,23 +27,24 @@ from perdura.abi.execution.sandbox_policy import (
     GrantExtent,
     path_is_protected,
 )
-from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.execution.workdir import (
+    FileAccess,
+    runtime_environment_root,
+    writable_media_inputs_root,
+)
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,
-)
-from perdura.infra.persistence.context.layout import (
-    runtime_environment_root,
-    writable_artifact_roots,
 )
 from perdura.infra.persistence.instance.protected_storage import private_storage_roots
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
 from perdura.infra.runtime.sandbox.access_profile import (
     access_seed_from_sandbox,
     base_sandbox_profile,
+    confined_protected_files,
     confined_protected_roots,
     runtime_process_home,
 )
@@ -57,8 +58,7 @@ from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
     source_binding,
 )
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.execution.directives import RunActivation
+from perdura.kernel.context.resolution import BuiltContext
 from perdura.primitive.identities import ContextId, InstanceId
 
 
@@ -68,9 +68,9 @@ def _granted_write_roots(
     facts: FilesystemFacts,
     ownership: tuple[PermissionRequirement, ...],
 ) -> tuple[Path, ...]:
-    """The paths outside the writable roots a grant lets a scheduled command write.
+    """The paths outside the writable roots a grant lets a subscription write.
 
-    Each is a path an Always-allow entry, a task grant or the subscription's
+    Each is a path an Always-allow entry, a workspace grant or the subscription's
     own Allow once names, that exists as itself and lies outside protected
     storage, and that the current policy admits a write of. A path that does
     not exist yet is written through a granted folder that holds it.
@@ -79,7 +79,11 @@ def _granted_write_roots(
     private = policy.lineage.instance_private_root
     home = policy.home if policy.home is not None else Path.home()
     roots: list[Path] = []
-    for entry in (*policy.lineage.always_allow, *policy.granted):
+    for entry in (
+        *policy.lineage.always_allow,
+        *policy.lineage.workspace_grants,
+        *policy.granted,
+    ):
         if entry.kind is not EscalationKind.WRITE_OUTSIDE or entry.target == "*":
             continue
         path = Path(entry.target)
@@ -234,8 +238,8 @@ class _KeptProfiles:
 class ContextRunSandboxProfileResolver:
     """Compile a Run's sandbox profile, reusing one whose derivation still holds.
 
-    A profile is reused only for exactly the same activation (with its current
-    file policy value, so every grant and revocation), projection, roots and
+    A profile is reused only for exactly the same file policy (so every grant
+    and revocation), configuration, projection, roots and
     launch flags, the same Host-stated protected, sealed, plugin and private
     roots, and only while every filesystem answer its derivation read is
     unchanged; anything else compiles afresh. Permission decisions and
@@ -249,87 +253,16 @@ class ContextRunSandboxProfileResolver:
     protected_storage_roots: Callable[[], tuple[Path, ...]]
     protected_storage_directories: Callable[[], tuple[Path, ...]]
     sealed_runtime_roots: Callable[[Path], tuple[Path, ...]]
-    plugin_packages: Callable[[ResolvedContext], tuple[PluginModulePackage, ...]]
+    plugin_packages: Callable[[BuiltContext], tuple[PluginModulePackage, ...]]
     _kept: _KeptProfiles = field(
         default_factory=_KeptProfiles, init=False, repr=False, compare=False
     )
-
-    def __call__(
-        self,
-        *,
-        activation: RunActivation,
-        projection: ContextFilesystemProjection,
-        runtime_root: Path,
-        environment_root: Path,
-        media_inputs_root: Path,
-        constructor_private_tmp: bool,
-        runtime_ipc_root: Path | None = None,
-        isolation_released: bool = False,
-        constructs_process_home: bool = True,
-    ) -> CompiledRunSandboxProfile:
-        self._require_run_projection(activation, projection)
-        return self.compile_for_owner(
-            policy=activation.file_policy,
-            configuration=activation.run.configuration,
-            projection=projection,
-            runtime_root=runtime_root,
-            environment_root=environment_root,
-            media_inputs_root=media_inputs_root,
-            constructor_private_tmp=constructor_private_tmp,
-            runtime_ipc_root=runtime_ipc_root,
-            isolation_released=isolation_released,
-            publication_only=False,
-            constructs_process_home=constructs_process_home,
-        )
-
-    def publication_profile(
-        self,
-        *,
-        activation: RunActivation,
-        projection: ContextFilesystemProjection,
-        runtime_root: Path,
-        environment_root: Path,
-        media_inputs_root: Path,
-    ) -> SandboxProfile:
-        """This Run's profile for the Host storage publication guard only.
-
-        Hard private storage, Host storage scoping and protected-write roots
-        remain unpublished. Native protected-read exclusions do not block
-        preparation of a Host source; current File authorization, including
-        read-protected approval, still precedes every actual read. The exact
-        operator-token source clips scoping without authorizing its content.
-        """
-        self._require_run_projection(activation, projection)
-        return self.compile_for_owner(
-            policy=activation.file_policy,
-            configuration=activation.run.configuration,
-            projection=projection,
-            runtime_root=runtime_root,
-            environment_root=environment_root,
-            media_inputs_root=media_inputs_root,
-            constructor_private_tmp=False,
-            runtime_ipc_root=None,
-            isolation_released=False,
-            publication_only=True,
-            constructs_process_home=True,
-        ).profile
-
-    @staticmethod
-    def _require_run_projection(
-        activation: RunActivation, projection: ContextFilesystemProjection
-    ) -> None:
-        invocation = activation.run.invocation
-        if (projection.context_id, projection.run_id) != (
-            invocation.context_id,
-            invocation.run_id,
-        ):
-            raise ValueError("Sandbox filesystem projection belongs to another Run")
 
     def compile_for_owner(
         self,
         *,
         policy: CurrentFilePolicy,
-        configuration: ResolvedContext,
+        configuration: BuiltContext,
         projection: ContextFilesystemProjection,
         runtime_root: Path,
         environment_root: Path,
@@ -729,10 +662,8 @@ class ContextRunSandboxProfileResolver:
             capability_roots=roots_with_memory,
             host_read_roots=not publication_only,
         )
-        artifact_roots = writable_artifact_roots(
-            runtime_root / "artifacts",
-            media_inputs_root,
-            is_symlink=facts.is_symlink,
+        media_inputs = writable_media_inputs_root(
+            media_inputs_root, is_symlink=facts.is_symlink
         )
         compiled_profile = profile.model_copy(
             update={
@@ -747,11 +678,10 @@ class ContextRunSandboxProfileResolver:
                 "network": policy.lineage.network,
                 # Spellings and resolved paths, appended after the base
                 # profile so a symlink does not drop the name the user sees.
-                # ``~/.git-credentials`` is not a protected path. A protected
-                # path that already sits inside a scoped root is not repeated
-                # as a hard exclusion: the scoped denial hides it except the
-                # Host's grants, and the runtime cache under ``_instance`` is
-                # one of those grants. A second denial of the whole directory
+                # A protected path that already sits inside a scoped root is not
+                # repeated as a hard exclusion: the scoped denial hides it
+                # except the Host's grants, and the runtime cache under
+                # ``_instance`` is one of those grants. A second denial of the whole directory
                 # would hide the bootstrap config and the process would exit
                 # before it connected. The API token is not a grant.
                 "file_excluded_roots": tuple(
@@ -771,6 +701,11 @@ class ContextRunSandboxProfileResolver:
                             ),
                         )
                     )
+                ),
+                "file_excluded_files": tuple(
+                    path
+                    for path in confined_protected_files(self.host_environment, facts)
+                    if _outside_scoped_roots(path, profile.file_scoped_roots)
                 ),
                 "runtime_ro_paths": tuple(
                     dict.fromkeys(
@@ -800,7 +735,7 @@ class ContextRunSandboxProfileResolver:
                                 if runtime_ipc_root is not None
                                 else ()
                             ),
-                            *(str(canonical(root)) for root in artifact_roots),
+                            str(canonical(media_inputs)),
                         )
                     )
                 ),
@@ -813,6 +748,7 @@ class ContextRunSandboxProfileResolver:
                         "file_excluded_roots": tuple(
                             str(root) for root in excluded_roots
                         ),
+                        "file_excluded_files": (),
                         # Publication of this exact Host-owned source is not
                         # permission to read it. Its protected-read requirement
                         # still waits for current policy authorization.

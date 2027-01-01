@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import os
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -11,25 +10,25 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Lock
 
-from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.plugin.manifest import PluginManifest
-from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.surfaces import RESERVED_SURFACE_BUCKET_NAMES
-from perdura.infra.plugin.manager import PluginPackage, PluginPackageLoadError
-from perdura.infra.plugin.message_definition_package import (
-    BuiltinPluginPackageIdentity,
-    LoadedPluginMessageArtifacts,
-    materialize_message_declarations,
-)
+from perdura.app.plugin.package import CanonicalPluginPackage
+from perdura.app.plugin_host.registry_contracts import PluginPackage
+from perdura.infra.plugin.manager import PluginPackageLoadError
 from perdura.infra.plugin.package_archive import (
-    CanonicalPluginPackage,
     build_canonical_source_members,
     canonical_source_members,
     read_plugin_package_contents,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
-from perdura.primitive.identities import PluginName, PluginVersion
-from pydantic import ValidationError
+from perdura.primitive.identities import (
+    PluginContentDigest,
+    PluginName,
+    PluginVersion,
+)
+
+type BuiltinPluginPackageIdentity = tuple[
+    PluginName, PluginVersion, PluginContentDigest
+]
 
 
 def builtin_plugins_root() -> Path:
@@ -98,36 +97,20 @@ def open_builtin_plugin_package_snapshot(
     """
 
     captured = tuple(packages)
-    available = frozenset(
-        (package.manifest.name, package.manifest.version) for package in captured
-    )
     selected = tuple(
         package
         for package in captured
         if names is None or str(package.manifest.name) in names
     )
     with ExitStack() as holds:
-        snapshots: list[PluginPackage] = []
-        for package in selected:
-            root = holds.enter_context(store.hold(package))
-            identity = store.module_package(
-                name=package.manifest.name,
-                content_digest=package.content_digest,
-                root=root,
+        yield tuple(
+            store.open(
+                package,
+                holds=holds,
+                trusted_builtin=True,
             )
-            snapshots.append(
-                PluginPackage(
-                    manifest=package.manifest,
-                    root=root,
-                    content=package.content,
-                    content_digest=package.content_digest,
-                    declarations=store.declaration_document(
-                        package, available_plugins=available, trusted_builtin=True
-                    )[0],
-                    lease_lock=identity.lease_lock,
-                )
-            )
-        yield tuple(snapshots)
+            for package in selected
+        )
 
 
 # Each missing document costs one spawned validation interpreter, which is CPU
@@ -156,33 +139,29 @@ def prepare_builtin_plugin_declarations(
     """
 
     captured = tuple(packages)
-    available = frozenset(
-        (package.manifest.name, package.manifest.version) for package in captured
-    )
     selected = tuple(
         package
         for package in captured
         if names is None or str(package.manifest.name) in names
     )
+
+    def admit(package: CanonicalPluginPackage) -> None:
+        with ExitStack() as holds:
+            store.open(
+                package,
+                holds=holds,
+                trusted_builtin=True,
+            )
+
     width = min(len(selected), workers or admission_worker_count())
     if width <= 1:
         for package in selected:
-            store.declaration_document(
-                package, available_plugins=available, trusted_builtin=True
-            )
+            admit(package)
         return
     with ThreadPoolExecutor(
         max_workers=width, thread_name_prefix="builtin-declarations"
     ) as pool:
-        attempts = [
-            pool.submit(
-                store.declaration_document,
-                package,
-                available_plugins=available,
-                trusted_builtin=True,
-            )
-            for package in selected
-        ]
+        attempts = [pool.submit(admit, package) for package in selected]
         try:
             for attempt in attempts:
                 attempt.result()
@@ -192,62 +171,16 @@ def prepare_builtin_plugin_declarations(
             raise
 
 
-def load_builtin_plugin_message_artifacts(
-    packages: Iterable[CanonicalPluginPackage | PluginPackage],
-    *,
-    scope: MessageScope,
-) -> LoadedPluginMessageArtifacts:
-    package_artifacts = []
-    for package in packages:
-        if not isinstance(package, PluginPackage) or package.declarations is None:
-            raise ValueError(
-                "Builtin message metadata requires an admitted declaration document"
-            )
-        if package.content_digest is None:
-            raise ValueError("Builtin message metadata requires a content digest")
-        package_artifacts.append(
-            materialize_message_declarations(
-                package.declarations.message_definitions,
-                package.declarations.message_presentations,
-                package=PluginModulePackage(
-                    name=package.manifest.name,
-                    content_digest=package.content_digest,
-                    root=package.root,
-                    lease_lock=package.lease_lock,
-                ),
-                scope=scope,
-            )
-        )
-    return LoadedPluginMessageArtifacts(
-        definitions=tuple(
-            definition
-            for artifacts in package_artifacts
-            for definition in artifacts.definitions
-        ),
-        presentations=tuple(
-            presentation
-            for artifacts in package_artifacts
-            for presentation in artifacts.presentations
-        ),
-    )
-
-
 def builtin_plugin_package_identities(
     packages: Iterable[CanonicalPluginPackage | PluginPackage],
 ) -> frozenset[BuiltinPluginPackageIdentity]:
     identities: set[BuiltinPluginPackageIdentity] = set()
     for package in packages:
-        content_digest = package.content_digest
-        if content_digest is None:
-            raise ValueError(
-                "Builtin Plugin package identity requires a canonical digest; "
-                f"name={package.manifest.name!r} version={package.manifest.version!r}"
-            )
         identities.add(
             (
                 PluginName(package.manifest.name),
                 PluginVersion(package.manifest.version),
-                content_digest,
+                package.content_digest,
             )
         )
     return frozenset(identities)
@@ -263,23 +196,6 @@ def builtin_plugin_package_members(
             package.content, expected_digest=package.content_digest
         ).members
     )
-
-
-def read_plugin_manifest(path: Path) -> PluginManifest:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return PluginManifest.model_validate(raw)
-    except (
-        OSError,
-        TypeError,
-        ValueError,
-        ValidationError,
-        json.JSONDecodeError,
-    ) as error:
-        raise PluginPackageLoadError(
-            "read_plugin_manifest failed; "
-            f"path={path!s} reason={type(error).__name__}: {error}"
-        ) from error
 
 
 def _iter_manifest_paths(root: Path) -> tuple[Path, ...]:
@@ -404,13 +320,12 @@ def _imported_plugin_modules(content: bytes) -> tuple[str, ...]:
 
 
 __all__ = [
+    "BuiltinPluginPackageIdentity",
     "PluginPackage",
     "PluginPackageLoadError",
     "builtin_plugin_package_identities",
     "builtin_plugin_package_members",
     "builtin_plugins_root",
     "canonical_builtin_plugin_packages",
-    "load_builtin_plugin_message_artifacts",
     "open_builtin_plugin_package_snapshot",
-    "read_plugin_manifest",
 ]

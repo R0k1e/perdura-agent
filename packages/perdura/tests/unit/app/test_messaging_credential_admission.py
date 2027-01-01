@@ -1,7 +1,7 @@
 """Native writers, rather than profile JSON, establish credential admissions."""
 
 from dataclasses import replace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from helpers.config_service import build_test_config_service
@@ -26,16 +26,13 @@ from perdura.app.messaging_credential_admission import (
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import ContextPluginConfigPatchRequest
-from perdura.infra.persistence.security.secrets.operation_backend import (
-    SecretCommandIdReuseDetected,
-)
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId, OperationId, PluginName, RunId
+from perdura.primitive.identities import ContextId, OperationId, PluginName
 from returns.result import Success
 
 
@@ -106,7 +103,7 @@ async def test_operator_admission_uses_actual_binding_and_agent_copy_cannot_mint
         await service.configure_agent(
             ContextCaller(
                 context_id=ContextId("leaf"),
-                run_id=RunId("agent"),
+                run_id=None,
                 operation_id=OperationId("configure"),
             ),
             ContextId("leaf"),
@@ -128,7 +125,7 @@ async def test_operator_admission_uses_actual_binding_and_agent_copy_cannot_mint
     await service.configure_agent(
         ContextCaller(
             context_id=ContextId("leaf"),
-            run_id=RunId("agent"),
+            run_id=None,
             operation_id=OperationId("configure"),
         ),
         ContextId("leaf"),
@@ -312,9 +309,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
         PluginName("sample"): IMPluginConfigProvider(materializer.registry)
     }
     context_id = ContextId("leaf")
-    original_configuration = (
-        runtime.states[context_id].run(RunId("agent")).configuration
-    )
+    original_configuration = await runtime.configuration_for(runtime.states[context_id])
     values = {
         "profiles": [
             {
@@ -379,8 +374,8 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
         plugin_registry=materializer.registry,
     )
     settings = SettingsUseCases(backend, config)
-    prepare = AsyncMock(wraps=settings.prepare_context_secret_batch)
-    monkeypatch.setattr(settings, "prepare_context_secret_batch", prepare)
+    store = MagicMock(wraps=backend.set)
+    monkeypatch.setattr(backend, "set", store)
 
     class ReplayAccess:
         async def read_im_setup_continuation_receipt(
@@ -412,7 +407,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
             MagicMock(),
             CanonicalPluginArchiveAdapter(
                 process_scratch_for_tests(),
-                validate_declarations=validate_plugin_declaration_shape,
+                validate_declarations=run_sandbox_checks,
             ),
             MagicMock(),
             lambda manifest, available: (),
@@ -435,11 +430,9 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
         )
 
     await replay(values)
-    assert prepare.await_count == 1
-    assert prepare.call_args.kwargs["command_id"] == original_command.command_id
-    assert prepare.call_args.kwargs["binding_identities"] == (
-        (original_binding.name, original_binding.binding_identity),
-    )
+    assert store.call_count == 1
+    assert store.call_args.args[0] == original_command.command_id
+    assert store.call_args.args[1].name == original_binding.name
     assert runtime.states[context_id] == newer_state
     assert tuple(runtime.commands) == writes
 
@@ -454,7 +447,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
     )
     with pytest.raises(PermissionError):
         await replay(values, proof)
-    assert prepare.await_count == 1
+    assert store.call_count == 1
     public_profile = (
         IMPluginConfig.model_validate(values)
         .profiles[0]
@@ -469,7 +462,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
     )
     with pytest.raises(PermissionError):
         await replay(IMPluginConfig(profiles=(public_profile,)).model_dump(mode="json"))
-    assert prepare.await_count == 1
+    assert store.call_count == 1
     extra_profile = (
         IMPluginConfig.model_validate(values)
         .profiles[0]
@@ -484,7 +477,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
     )
     with pytest.raises(PermissionError):
         await replay(IMPluginConfig(profiles=(extra_profile,)).model_dump(mode="json"))
-    assert prepare.await_count == 1
+    assert store.call_count == 1
     changed_bytes = (
         IMPluginConfig.model_validate(values)
         .profiles[0]
@@ -494,7 +487,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
             }
         )
     )
-    with pytest.raises(SecretCommandIdReuseDetected):
+    with pytest.raises(PermissionError, match="changed its original secret revisions"):
         await replay(IMPluginConfig(profiles=(changed_bytes,)).model_dump(mode="json"))
     assert value_reads == 0
     assert runtime.states[context_id] == newer_state

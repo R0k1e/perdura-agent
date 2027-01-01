@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "tests-keep-the-child-they-use-open"
+
+[change.source]
+kind = "human_direction"
+summary = "Test follow-up of the architecture consolidation plan approved 2026-12-23/24: Perdura closes an idle child Agent by itself, and tests that change or rely on such a child must hold it open."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "A test that uses an idle child Agent keeps it open through something the close rule respects, not through timing."
+
+[change.contract]
+version = 1
+approved_base = "09272eac11c53ad96999e36f1dd5db9aca84f173" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Integration tests do not depend on winning a race against the automatic close of an idle child Agent."
+acceptance = ["The child whose permissions a test changes holds a subscription it made, and the test passes when every idle child is closed before each request.", "A helper that still owes Messages is not closed before the Host stops."]
+
+[change.contract.autonomy]
+allowed = ["Change integration tests and their shared helpers"]
+requires_confirmation = ["A change to product code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Hold the child open in the tests that can lose the race, and prove it with the close forced first."

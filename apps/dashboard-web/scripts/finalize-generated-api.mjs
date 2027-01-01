@@ -51,7 +51,6 @@ for (const relativePath of generatedFiles) {
 }
 
 const generatedClients = [
-  new URL("../src/generated/public/client.ts", import.meta.url),
   new URL("../src/generated/ui/client.ts", import.meta.url),
   new URL("../src/generated/bridge/client.ts", import.meta.url),
 ];

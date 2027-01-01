@@ -27,6 +27,7 @@ function detailWithDefinitions(
     handles: [],
     hooks: [],
     mcp_servers: [],
+  warnings: [],
     message_definitions: definitions,
     message_guides: [],
     name: "example",

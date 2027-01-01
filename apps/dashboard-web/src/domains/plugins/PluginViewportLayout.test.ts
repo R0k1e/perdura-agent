@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Cluster, Grid, Row } from "@/primitives/StyleUtilities";
+import { Cluster, Grid, Inline, Row } from "@/primitives/StyleUtilities";
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { Button } from "@/primitives/Button";
 import { PluginCatalogList } from "./PluginCatalogList";
 import { PluginCatalogToolbar } from "./PluginCatalogToolbar";
-import { buildPluginCatalogFilterOptions, DEFAULT_PLUGIN_CATALOG_FILTERS } from "./PluginsRouteFilterOptions";
+import { buildPluginCatalogFilterOptions } from "./PluginsRouteFilterOptions";
 import { PluginSettingsBrowser } from "./PluginSettingsBrowser";
 import { SplitSurfacePane, SplitSurface } from "@/primitives/SplitSurface";
 import { useStyledPage } from "@/styles/testUtils";
@@ -20,8 +20,8 @@ const CATALOG_HEAD_FIXTURE = renderToStaticMarkup(createElement(PluginSettingsBr
   detailOpen: false,
   actions: createElement(Button, { className: "plugin-package-import", size: "sm", variant: "primary" }, "Browse plugins"),
   toolbar: createElement("div", { className: "plugin-catalog-head" }, createElement(PluginCatalogToolbar, {
-    filters: DEFAULT_PLUGIN_CATALOG_FILTERS,
-    onFiltersChange: () => undefined,
+    status: "all",
+    onStatusChange: () => undefined,
     onSearchQueryChange: () => undefined,
     options: buildPluginCatalogFilterOptions([{
       name: "every-type",
@@ -78,8 +78,8 @@ const IMPORT_DIALOG_FIXTURE = `
             ${renderToStaticMarkup(createElement(Grid<"button">, { as: "button", type: "button", columns: "implicit", align: "center", gap: "normal", className: "plugin-external-candidate-open", dangerouslySetInnerHTML: { __html: `
             ${renderToStaticMarkup(createElement(Grid, { columns: "single", gap: "tight", as: "span", className: "plugin-external-candidate-copy", dangerouslySetInnerHTML: { __html: `<strong>deliberately-long-plugin-name</strong><span>Description that remains readable without forcing the status into metadata.</span><span>Codex · v1.0.0</span>` } }))}
             ${renderToStaticMarkup(createElement(Grid, { columns: "single", gap: "tight", as: "span", className: "plugin-external-candidate-badges", dangerouslySetInnerHTML: { __html: `
-              <span class="plugin-external-candidate-kind badge">Marketplace</span>
-              <span class="plugin-external-candidate-status badge is-active">Ready</span>
+              ${renderToStaticMarkup(createElement(Inline, { as: "span", className: "plugin-external-candidate-kind badge" }, "Marketplace"))}
+              ${renderToStaticMarkup(createElement(Inline, { as: "span", className: "plugin-external-candidate-status badge is-active" }, "Ready"))}
             ` } }))}
             ` } }))}
           ` } }))}

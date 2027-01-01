@@ -133,12 +133,6 @@ CONTEXTS_PAUSE = PublicOperation(
     path="/api/v1/contexts/{context_id}:pause",
 )
 
-CONTEXTS_RESULT = PublicOperation(
-    operation_id="contexts.result",
-    method=HttpMethod.GET,
-    path="/api/v1/contexts/{context_id}/result",
-)
-
 CONTEXTS_RESUME = PublicOperation(
     operation_id="contexts.resume",
     method=HttpMethod.POST,
@@ -187,16 +181,46 @@ LIST_EVENTS_API_V1_CONTEXTS_CONTEXT_ID_EVENTS_GET = PublicOperation(
     path="/api/v1/contexts/{context_id}/events",
 )
 
+PERMISSIONS_LIST_TASK_PERMISSIONS = PublicOperation(
+    operation_id="permissions.list_task_permissions",
+    method=HttpMethod.GET,
+    path="/api/v1/task-permissions",
+)
+
+PERMISSIONS_REVOKE_TASK_PERMISSION = PublicOperation(
+    operation_id="permissions.revoke_task_permission",
+    method=HttpMethod.POST,
+    path="/api/v1/contexts/{context_id}/task-permissions/revoke",
+)
+
 RESOURCE_API_V1_CONTEXTS_CONTEXT_ID_RESOURCES_RESOURCE_ID_GET = PublicOperation(
     operation_id="resource_api_v1_contexts__context_id__resources__resource_id__get",
     method=HttpMethod.GET,
     path="/api/v1/contexts/{context_id}/resources/{resource_id}",
 )
 
+UNREADABLE_EVENTS_API_V1_CONTEXTS_CONTEXT_ID_EVENTS_UNREADABLE_GET = PublicOperation(
+    operation_id="unreadable_events_api_v1_contexts__context_id__events_unreadable_get",
+    method=HttpMethod.GET,
+    path="/api/v1/contexts/{context_id}/events/unreadable",
+)
+
 UPLOAD_API_V1_CONTEXTS_CONTEXT_ID_UPLOAD_POST = PublicOperation(
     operation_id="upload_api_v1_contexts__context_id__upload_post",
     method=HttpMethod.POST,
     path="/api/v1/contexts/{context_id}/upload",
+)
+
+WORK_ITEMS_DELEGATE = PublicOperation(
+    operation_id="work_items.delegate",
+    method=HttpMethod.POST,
+    path="/api/v1/contexts/{context_id}/work-items",
+)
+
+WORK_ITEMS_GET = PublicOperation(
+    operation_id="work_items.get",
+    method=HttpMethod.GET,
+    path="/api/v1/contexts/{context_id}/work-items/{work_item_id}",
 )
 
 WORKSPACES_ARCHIVE = PublicOperation(
@@ -235,4 +259,4 @@ WORKSPACES_RESTORE = PublicOperation(
     path="/api/v1/workspaces/{workspace_id}:restore",
 )
 
-PUBLIC_OPERATION_COUNT = 36
+PUBLIC_OPERATION_COUNT = 40

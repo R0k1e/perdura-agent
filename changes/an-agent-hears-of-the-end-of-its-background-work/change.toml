@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "an-agent-hears-of-the-end-of-its-background-work"
+
+[change.source]
+kind = "human_direction"
+summary = "An Agent starts a command, keeps its Handle and rests. When the command ends, well or badly, or a crash ends it, nobody is told, and the Agent sleeps until something else wakes it. When work an Agent started in the background is done, the Agent is told."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The repository owner decided that an Agent is told when work it started in the background is done. The coordinating Agent ordered the change with its terms, and decided that the end of a call follows the notify setting of the code that started it. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "40d1f38916f26f806a747566dab4e3a9555b0180" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The end of a call that outlived its code is one input of the Agent that started it."
+acceptance = ["A command that ends well, badly or unknown after its code ended wakes the resting Agent, and the input names the call and carries its result.", "After the Host and its broker are killed, the next Host tells the Agent that the outcome is unknown.", "The one wake decision wakes the Agent; no timer and no list of kinds of calls is added."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An end is told once, and only to an Agent for which it is news."
+acceptance = ["A restart between the end and the telling tells it once.", "Code that awaits the call takes its end, also when it begins to wait later; the Agent is then not told.", "A call the Agent took back, a cancel by a person and a call that ended with its code make no such input.", "A declared wait and the input wake the Agent once."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The end of a call follows the notify setting of the code that started it, read where that code is stored."
+acceptance = ["A subscription with the default setting tells a failed end and not a good one, with always both, with never none.", "The code tool and the subscription document say that notify also holds for calls the code leaves running."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The constraint that forbids a second way to wait keeps its reason and no longer forbids telling an end."
+acceptance = ["An accepted decision quotes the row and says which part no longer holds.", "The execution model, the wake table and the prompt state the rule."]
+
+[change.contract.autonomy]
+allowed = ["Place the rule where the end of a call is recorded", "Settle work with a Handle that a lost Host left in a queue"]
+requires_confirmation = ["A second notice for something a settlement tells", "Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Let the transaction that records the end of a call decide whether it is an input, let a read of the result take that input, and test it at the rows and on a real Host."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-004"]
+action = "Record the decision and change the constraint row, the architecture pages and the prompt."

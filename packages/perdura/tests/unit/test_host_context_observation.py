@@ -1,141 +1,102 @@
-"""Native observation preserves bounded waits and committed execution evidence."""
+"""A wait on a running Host ends when the Context says so, or says why not."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import anyio
 import pytest
 from helpers import host_context_observation as observation
-from helpers.held_loop_clock import settle_without_elapsed_time
+from helpers.context_store import CONTEXT
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_run_phase
-from helpers.long_context_history import long_context
+from helpers.lived_context import LivedContext, open_lived_context
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import (
-    OperationPhase,
-    StepOperationOrigin,
-    SyscallName,
-    SyscallRequest,
-)
-from perdura.abi.notice.message import MessageAuthority
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.primitive.identities import ContextId
+
+# Long enough for a wait to have returned if it were going to.
+_NO_RETURN_SECONDS = 1.0
 
 
-def _snapshot(*, executing: bool, runs: int = 1) -> ContextState:
-    state = long_context(runs=runs, steps_per_run=1, messages_per_run=0).state
-    run = state.runs[-1]
-    configured = run.model_copy(
-        update={
-            "configuration": run.configuration.model_copy(
-                update={
-                    "settings": run.configuration.settings.model_copy(
-                        update={"code_program_timeout_seconds": 30.0}
-                    )
-                }
-            )
-        }
-    )
-    state = state.with_execution(configured)
-    if executing:
-        step = state.steps_of(configured.invocation.run_id)[-1]
-        operation = NativeOperationRecord(
-            host_handle_source_operation_id=None,
-            operation_id=OperationId("sandbox:first-operation"),
-            context_id=state.record.context_id,
-            run_id=configured.invocation.run_id,
-            origin=StepOperationOrigin(step_id=step.step_id),
-            request=SyscallRequest(
-                name=SyscallName("file.show"),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"path": "report.md"},
-            ),
-            request_message_id=MessageId("sandbox:first-operation:requested"),
-            requested_at=OccurredAt(102.0),
-            deadline_at=None,
-            phase=OperationPhase.EXECUTING,
-        )
-        state = state.model_copy(
-            update={"operations": state.operations.append(operation)}
-        )
-    return ContextState.model_validate(state.model_dump(mode="python"))
+class _Subscription:
+    """Says nothing by itself, as when a predicate reads the provider as well."""
 
-
-class _SilentSubscription:
     def __init__(self) -> None:
         self.closed = False
         self.receiving = False
-        self.on_receive: Callable[[], None] = lambda: None
 
     async def receive(self) -> None:
         self.receiving = True
-        self.on_receive()
         await anyio.sleep_forever()
 
     async def aclose(self) -> None:
         self.closed = True
 
 
-class _FrozenContextRuntime:
-    def __init__(self, state: ContextState) -> None:
-        self.state = state
-        self.subscription = _SilentSubscription()
+class _Runtime:
+    """The runtime of a Host over the real rows of its Contexts."""
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        if context_id != self.state.record.context_id:
-            raise ValueError("Unknown Context")
-        return self.state
+    def __init__(self, contexts: dict[ContextId, LivedContext]) -> None:
+        self.contexts = contexts
+        self.failed: set[ContextId] = set()
+        self.subscription = _Subscription()
+        self.state = SimpleNamespace(
+            contexts=SimpleNamespace(
+                entries=tuple(
+                    SimpleNamespace(
+                        phase=ContextProvisioningPhase.READY,
+                        intent=SimpleNamespace(context_id=context_id),
+                    )
+                    for context_id in contexts
+                )
+            )
+        )
 
-    def subscribe(self, context_id: ContextId) -> _SilentSubscription:
-        self.resident_state(context_id)
+    def require_available(self, context_id: ContextId) -> None:
+        if context_id in self.failed:
+            raise ContextRuntimeUnavailableError(context_id)
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.contexts[context_id].store.read(question)
+
+    def subscribe(self, context_id: ContextId) -> _Subscription:
+        assert context_id in self.contexts
         return self.subscription
 
 
-def _settled(phase: RunPhase) -> ContextState:
-    original = _snapshot(executing=False)
-    run = original.runs[-1].model_copy(update={"phase": phase, "step_ids": ()})
-    return ContextState(
-        record=original.record,
-        communication=original.communication,
-        runs=(run,),
-    )
+def _host(runtime: _Runtime) -> SimpleNamespace:
+    return SimpleNamespace(services=SimpleNamespace(runtime=runtime))
 
 
-def test_an_executing_step_past_twice_its_admitted_timeout_is_a_hang() -> None:
-    state = _snapshot(executing=True)
-    cause = observation.executing_step_wait_exceeded(
-        state, now=163.0, run_id=state.runs[-1].invocation.run_id
-    )
-    assert cause is not None
-    assert "30.0s" in cause
-    assert str(state.runs[-1].invocation.run_id) in cause
+@asynccontextmanager
+async def _contexts(tmp_path: Path, *names: ContextId) -> AsyncIterator[_Runtime]:
+    opened: dict[ContextId, LivedContext] = {}
+    try:
+        for name in names:
+            opened[name] = await open_lived_context(
+                tmp_path / f"{name}.db", context_id=name
+            )
+        yield _Runtime(opened)
+    finally:
+        for context in opened.values():
+            await context.close()
 
 
-def test_an_executing_step_inside_twice_the_timeout_is_not_a_hang() -> None:
-    state = _snapshot(executing=True)
-    assert observation.executing_step_wait_exceeded(state, now=162.0) is None
+async def _ended(context: LivedContext) -> str:
+    """One inference that answered; its public address."""
 
-
-def test_a_step_without_sandbox_evidence_uses_the_cold_start_budget() -> None:
-    state = _snapshot(executing=False)
-    assert observation.executing_step_wait_exceeded(state, now=800.0) is None
-
-
-def test_context_wait_sees_other_runs_but_run_wait_is_exact() -> None:
-    state = _snapshot(executing=True, runs=2)
-    cause = observation.executing_step_wait_exceeded(state, now=163.0)
-    assert cause is not None
-    assert str(state.runs[-1].invocation.run_id) in cause
-    assert (
-        observation.executing_step_wait_exceeded(
-            state, now=163.0, run_id=state.runs[0].invocation.run_id
-        )
-        is None
-    )
+    inference = await context.answers(await context.hears("Hello."))
+    await context.concludes(inference, "Hello.")
+    return str(inference.origin.operation_id)
 
 
 def test_observation_backstop_is_three_hundred_seconds() -> None:
@@ -143,87 +104,97 @@ def test_observation_backstop_is_three_hundred_seconds() -> None:
 
 
 @pytest.mark.anyio
-async def test_an_evidenced_compute_overrun_fails_without_another_notification() -> (
-    None
-):
-    snapshot = _snapshot(executing=True)
-    runtime = _FrozenContextRuntime(snapshot)
-    host = SimpleNamespace(services=SimpleNamespace(runtime=runtime))
-    # On a held loop clock no notification and no backstop can arrive: the
-    # recorded evidence alone has to end the wait.
-    with pytest.raises(AssertionError, match="exceeds"):
-        await settle_without_elapsed_time(
-            wait_for_run_phase(
-                host,
-                context_id=str(snapshot.record.context_id),
-                run_id=str(snapshot.runs[-1].invocation.run_id),
-                phase=RunPhase.WAITING,
-            )
-        )
-    assert runtime.subscription.closed
-
-
-@pytest.mark.anyio
-async def test_the_compute_deadline_is_checked_even_without_a_new_notification(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_wait_fails_at_once_when_the_inference_has_ended_otherwise(
+    tmp_path: Path,
 ) -> None:
-    snapshot = _snapshot(executing=True)
-    runtime = _FrozenContextRuntime(snapshot)
-    host = SimpleNamespace(services=SimpleNamespace(runtime=runtime))
-    now = 161.0
-
-    def advance_past_deadline() -> None:
-        nonlocal now
-        now = 163.0
-
-    runtime.subscription.on_receive = advance_past_deadline
-    monkeypatch.setattr(observation, "time", lambda: now)
-    with pytest.raises(AssertionError, match="exceeds"):
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+    async with _contexts(tmp_path, CONTEXT) as runtime:
+        address = await _ended(runtime.contexts[CONTEXT])
+        with pytest.raises(
+            AssertionError, match="Inference settled before reaching failed"
+        ):
             await wait_for_run_phase(
-                host,
-                context_id=str(snapshot.record.context_id),
-                run_id=str(snapshot.runs[-1].invocation.run_id),
-                phase=RunPhase.WAITING,
+                _host(runtime),
+                context_id=str(CONTEXT),
+                run_id=address,
+                phase=RunPhase.FAILED,
             )
-    assert runtime.subscription.closed
+        assert not runtime.subscription.receiving
+        assert runtime.subscription.closed
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "terminal", sorted(SETTLED_RUN_PHASES - {RunPhase.WAITING}, key=str)
-)
-async def test_wait_for_waiting_fails_immediately_when_the_run_has_ended(
-    terminal: RunPhase,
+async def test_a_wait_returns_when_the_phase_is_already_recorded(
+    tmp_path: Path,
 ) -> None:
-    snapshot = _settled(terminal)
-    runtime = _FrozenContextRuntime(snapshot)
-    host = SimpleNamespace(services=SimpleNamespace(runtime=runtime))
-    with pytest.raises(AssertionError, match="Run settled before reaching waiting"):
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await wait_for_run_phase(
-                host,
-                context_id=str(snapshot.record.context_id),
-                run_id=str(snapshot.runs[-1].invocation.run_id),
-                phase=RunPhase.WAITING,
-            )
-    assert not runtime.subscription.receiving
-    assert runtime.subscription.closed
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("phase", (RunPhase.WAITING, RunPhase.SUCCEEDED))
-async def test_wait_returns_when_the_requested_phase_is_already_recorded(
-    phase: RunPhase,
-) -> None:
-    snapshot = _settled(phase)
-    runtime = _FrozenContextRuntime(snapshot)
-    host = SimpleNamespace(services=SimpleNamespace(runtime=runtime))
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+    async with _contexts(tmp_path, CONTEXT) as runtime:
         await wait_for_run_phase(
-            host,
-            context_id=str(snapshot.record.context_id),
-            run_id=str(snapshot.runs[-1].invocation.run_id),
-            phase=phase,
+            _host(runtime),
+            context_id=str(CONTEXT),
+            run_id=await _ended(runtime.contexts[CONTEXT]),
+            phase=RunPhase.SUCCEEDED,
         )
-    assert runtime.subscription.closed
+        assert not runtime.subscription.receiving
+        assert runtime.subscription.closed
+
+
+@pytest.mark.anyio
+async def test_a_wait_that_runs_out_says_what_it_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(observation, "RUNTIME_OBSERVATION_BUDGET_SECONDS", 0.0)
+    async with _contexts(tmp_path, CONTEXT) as runtime:
+        await _ended(runtime.contexts[CONTEXT])
+        with pytest.raises(AssertionError, match="never reached a second inference"):
+            await observation.wait_for_context_state(
+                _host(runtime),
+                context_id=str(CONTEXT),
+                predicate=lambda view: len(view.inference_facts) == 2,
+                what="a second inference",
+            )
+        assert runtime.subscription.closed
+
+
+@pytest.mark.anyio
+async def test_a_wait_ends_when_the_owner_of_the_context_failed(tmp_path: Path) -> None:
+    async with _contexts(tmp_path, CONTEXT) as runtime:
+        runtime.failed.add(CONTEXT)
+        with pytest.raises(ContextRuntimeUnavailableError):
+            await observation.wait_for_context_state(
+                _host(runtime),
+                context_id=str(CONTEXT),
+                predicate=lambda _view: False,
+                what="anything",
+            )
+        assert runtime.subscription.closed
+
+
+@pytest.mark.anyio
+async def test_a_recheck_waits_for_every_context_that_can_act(tmp_path: Path) -> None:
+    other = ContextId("other")
+    async with _contexts(tmp_path, CONTEXT, other) as runtime:
+        working = await runtime.contexts[other].answers(
+            await runtime.contexts[other].hears("Work.")
+        )
+
+        def seen_on_a_recheck(_view: ContextView) -> bool:
+            return runtime.subscription.receiving
+
+        async def wait() -> ContextView:
+            return await observation.wait_for_context_state(
+                _host(runtime),
+                context_id=str(CONTEXT),
+                predicate=seen_on_a_recheck,
+                what="the provider to be asked",
+            )
+
+        with anyio.move_on_after(_NO_RETURN_SECONDS) as busy:
+            await wait()
+        assert busy.cancelled_caught
+
+        # Nothing follows for a Context whose owner failed.
+        runtime.failed.add(other)
+        await wait()
+        runtime.failed.clear()
+
+        await runtime.contexts[other].concludes(working, "Done.")
+        await wait()

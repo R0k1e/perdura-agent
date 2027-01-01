@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import pytest
+from helpers.instance_rows import instance_rows
 from helpers.instance_state import build_empty_instance_state
 from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_SESSION,
     REMOVE_GATEWAY_SESSION,
@@ -17,6 +17,7 @@ from perdura.kernel.instance.gateways import (
     RegisterGatewaySession,
     UpdateGatewaySession,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import LogPosition, MessageId, OccurredAt, OperationId
@@ -24,7 +25,7 @@ from perdura.primitive.identities import LogPosition, MessageId, OccurredAt, Ope
 
 @dataclass
 class _Runtime:
-    state: InstanceState = field(default_factory=build_empty_instance_state)
+    state: InstanceRows = field(default_factory=build_empty_instance_state)
     submitted: list[Command] = field(default_factory=list)
 
     def command_time(self) -> OccurredAt:
@@ -53,7 +54,7 @@ def _session() -> GatewaySession:
 async def test_gateway_session_registration_enriches_existing_metadata() -> None:
     existing = _session()
     runtime = _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_state().settings,
             gateways=InstanceGatewayState(sessions=(existing,)),
         )
@@ -78,7 +79,7 @@ async def test_im_session_lifecycle_submits_canonical_backend_commands() -> None
     use_cases = GatewaySessionUseCases(runtime)
 
     await use_cases.register(_session(), operation_id=OperationId("op-1"))
-    runtime.state = InstanceState(
+    runtime.state = instance_rows(
         settings=build_empty_instance_state().settings,
         gateways=InstanceGatewayState(sessions=(_session(),)),
     )
@@ -97,7 +98,7 @@ async def test_im_session_lifecycle_submits_canonical_backend_commands() -> None
 @pytest.mark.anyio
 async def test_im_session_lifecycle_is_idempotent_from_actor_state() -> None:
     runtime = _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_state().settings,
             gateways=InstanceGatewayState(sessions=(_session(),)),
         )
@@ -117,7 +118,7 @@ async def test_im_session_lifecycle_is_idempotent_from_actor_state() -> None:
 async def test_im_session_conflicting_identity_is_rejected_without_mutation() -> None:
     existing = _session()
     runtime = _Runtime(
-        state=InstanceState(
+        state=instance_rows(
             settings=build_empty_instance_state().settings,
             gateways=InstanceGatewayState(sessions=(existing,)),
         )

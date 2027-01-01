@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "probe-run-owned-ops",
+  "version": "0.1.0",
+  "description": "Immutable v0.1.4 third-party package probing the 29 RunOwnedOperationPort methods that worked in v0.1.4.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register"
+    }
+  }
+}

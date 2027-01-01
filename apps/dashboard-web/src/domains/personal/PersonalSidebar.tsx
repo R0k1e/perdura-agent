@@ -84,7 +84,7 @@ function PinnedWork({ label, pins, activeTarget, onOpenWork, entries, connection
 }
 
 function PinnedWorkRow({ pin, name, unavailable, lifecycle, title, unread, activeTarget, onOpenWork }: { pin: PinnedWorkEntry; name: string; unavailable: boolean; lifecycle: NonNullable<DashboardContextDirectoryItemViewOutput["lifecycle"]> | "unavailable"; title: string | null | undefined; unread: DashboardUnreadLocationViewOutput | null; activeTarget: PinnedTarget | null; onOpenWork: OpenWork }) {
-  return <WorkspaceActionMenu target={{ ...pin, runId: null }} lifecycle={lifecycle} title={title}><SidebarRow active={isCurrentTarget(activeTarget, pin)} label={<WorkspaceLabel name={name} unavailable={unavailable} unread={unread !== null} />} rowTitle={withUnread(pin.statusLabel === undefined ? name : `${name} · ${pin.statusLabel}`, unread !== null)} marker={unavailable ? <WarningCircle size={17} aria-hidden="true" /> : <span role={pin.statusLabel === undefined ? undefined : "img"} aria-label={pin.statusLabel}><StatusDot tone={pin.tone ?? "neutral"} /></span>} onActivate={() => onOpenWork({ connectionId: pin.connectionId, contextId: pin.contextId }, unread)} /></WorkspaceActionMenu>;
+  return <WorkspaceActionMenu target={{ ...pin, inferenceId: null }} lifecycle={lifecycle} title={title}><SidebarRow active={isCurrentTarget(activeTarget, pin)} label={<WorkspaceLabel name={name} unavailable={unavailable} unread={unread !== null} />} rowTitle={withUnread(pin.statusLabel === undefined ? name : `${name} · ${pin.statusLabel}`, unread !== null)} marker={unavailable ? <WarningCircle size={17} aria-hidden="true" /> : <span role={pin.statusLabel === undefined ? undefined : "img"} aria-label={pin.statusLabel}><StatusDot tone={pin.tone ?? "neutral"} /></span>} onActivate={() => onOpenWork({ connectionId: pin.connectionId, contextId: pin.contextId }, unread)} /></WorkspaceActionMenu>;
 }
 
 /** A navigation row's name with the unread dot when it holds something new. */
@@ -107,7 +107,7 @@ function withUnread(rowTitle: string, unread: boolean): string {
 
 function WorkspaceSidebarRow({ item, connectionId, activeTarget, onOpenWork }: { activeTarget: PinnedTarget | null; item: DashboardContextDirectoryItemViewOutput; connectionId: string; onOpenWork: OpenWork }) {
   const contextTitle = useContextTitle();
-  const target = { connectionId, contextId: item.context_id, runId: null };
+  const target = { connectionId, contextId: item.context_id, inferenceId: null };
   const unavailable = item.availability !== "available";
   const name = contextTitle(connectionId, item.context_id, unavailable ? item.title ?? undefined : item.title);
   const status = presentedDirectoryStatus(item);

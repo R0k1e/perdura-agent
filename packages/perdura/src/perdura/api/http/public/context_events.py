@@ -1,6 +1,6 @@
 """Public transport for Context-owned event rules and recorded firings."""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from perdura.abi.plugin.events import SubscriptionId
 from perdura.api.http.boundary import invoke_application, request_call_context
 from perdura.api.http.deps import ApplicationServicesDep, PublicMutationContextDep
@@ -11,8 +11,9 @@ from perdura.contracts.public.events.views import (
     ContextEventListResponse,
     EventActivityListResponse,
     EventScheduleListResponse,
+    UnreadableContextEventListResponse,
 )
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 
 router = APIRouter(
     prefix="/api/v1/contexts/{context_id}/events",
@@ -33,6 +34,21 @@ async def list_events(
     )
 
 
+@router.get("/unreadable", response_model=UnreadableContextEventListResponse)
+async def unreadable_events(
+    request: Request, context_id: str, services: ApplicationServicesDep
+) -> UnreadableContextEventListResponse:
+    """The subscriptions the list leaves out: their own stored row is damaged."""
+
+    call = request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC)
+    rows = await invoke_application(
+        request, services.events.list_unreadable_events(call, ContextId(context_id))
+    )
+    return UnreadableContextEventListResponse.model_validate(
+        [row.model_dump(mode="python") for row in rows]
+    )
+
+
 @router.get("/activity", response_model=EventActivityListResponse)
 async def event_activity(
     request: Request,
@@ -41,12 +57,20 @@ async def event_activity(
     event_id: str | None = None,
     since: float | None = None,
     until: float | None = None,
+    limit: int | None = Query(None, ge=1),
+    before: MessageId | None = None,
 ) -> EventActivityListResponse:
     call = request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC)
     rows = await invoke_application(
         request,
         services.events.list_event_activity(
-            call, ContextId(context_id), event_id=event_id, since=since, until=until
+            call,
+            ContextId(context_id),
+            event_id=event_id,
+            since=since,
+            until=until,
+            limit=limit,
+            before=before,
         ),
     )
     return EventActivityListResponse.model_validate(

@@ -10,170 +10,98 @@ from time import perf_counter
 
 import pytest
 from helpers.context_execution import responsible_descriptor
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
-from helpers.long_context_reads import (
-    LongContextObservabilityReads,
-    LongContextStepReads,
-    call_context,
+from helpers.context_store import CONTEXT
+from helpers.dashboard_queries import dashboard_queries
+from helpers.histories_on_rows import (
+    DashboardReads,
+    DiagnosticReads,
+    WorkedContext,
+    open_worked_context,
 )
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
+from helpers.long_context_reads import call_context
+from helpers.rows_read import record_rows_read
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
     RuntimeDiagnosticSeverity,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.application_boundary import BoundaryCallContext
-from perdura.app.context_activity_queries import ContextActivityQueries
-from perdura.app.context_dashboard_queries import ContextDashboardQueries
-from perdura.app.context_result_queries import ContextResultQueries
-from perdura.app.context_step_queries import ContextStepQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.kernel.communication.attention_queries import (
-    attention_by_reader,
-    attention_summary,
-)
-from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.records import WorkPhase, WorkState
-from perdura.kernel.execution.agent_prompt import render_agent_provider_messages
+from perdura.infra.persistence.message_log.stored_facts import StoredFacts
+from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileStore
+from perdura.kernel.context.models import ContextDeclarations
+from perdura.kernel.context.rows import CODE_RUN, CODE_RUN_RECORD, INFERENCE, TURN
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import (
     ContextId,
-    LogPosition,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
 )
-from returns.result import Success
+
+LONG_CONTEXT_ID = CONTEXT
+
+
+async def _worked(
+    path: Path,
+    *,
+    runs: int,
+    steps: int,
+    context_id: ContextId = CONTEXT,
+    parent: ContextId | None = None,
+    layer: AgentRole = AgentRole.PERSONAL,
+) -> WorkedContext:
+    context = await open_worked_context(
+        path, context_id=context_id, parent=parent, layer=layer
+    )
+    for number in range(runs):
+        inference = await context.answers(
+            await context.hears(f"job-{number}"), inference_id=f"run-{number}"
+        )
+        for step in range(steps):
+            await context.thinks_and_runs(
+                f"{context_id}-code-{number}-{step}",
+                inference,
+                UsageMetrics(input_tokens=10, output_tokens=1),
+                turn=step,
+            )
+        await context.concludes(inference, turn=steps)
+    return context
 
 
 @pytest.mark.parametrize("steps,runs", ((4, 2), (40, 6)))
-async def test_context_summary_reads_no_prompt_and_one_diagnostic_batch(
-    steps: int, runs: int
+async def test_context_summary_reads_one_diagnostic_batch(
+    tmp_path: Path, steps: int, runs: int
 ) -> None:
-    fixture = long_context(
-        runs=runs,
-        steps_per_run=steps,
-        messages_per_run=12,
-    )
-    reads = LongContextObservabilityReads(fixture)
+    context = await _worked(tmp_path / "work.db", runs=runs, steps=steps)
+    reads = DiagnosticReads(context.store)
+
     view = await ObservabilityQueryProvider(reads).context_summary(LONG_CONTEXT_ID)
-    assert (reads.prompts, reads.snapshots, reads.diagnostic_reads) == ([], 1, 1)
-    assert (view.context_id, view.run_count, view.step_count) == (
+
+    assert (len(reads.asked), reads.diagnostic_batches) == (1, 1)
+    assert (view.context_id, view.inference_count, view.code_run_count) == (
         LONG_CONTEXT_ID,
         runs,
         runs * steps,
     )
-    assert {item.run_id for item in view.runs} == {
-        run.invocation.run_id for run in fixture.state.runs
+    assert {item.inference_id for item in view.inferences} == {
+        InferenceAddress(f"run-{index}") for index in range(runs)
     }
-
-
-@pytest.mark.parametrize("steps", (12, 40))
-async def test_run_series_reads_each_own_prompt_once_and_matches_context_totals(
-    steps: int,
-) -> None:
-    fixture = long_context(
-        runs=3,
-        steps_per_run=steps,
-        messages_per_run=13,
-    )
-    reads = LongContextObservabilityReads(fixture)
-    provider = ObservabilityQueryProvider(reads)
-    series = await provider.run_series(LONG_CONTEXT_ID, RunId("run-1"))
-    expected = {
-        operation.request_message_id
-        for step in fixture.state.steps_of(RunId("run-1"))
-        if (operation := fixture.state.operations.decision_of(step.step_id)) is not None
-    }
-    assert set(reads.prompts) == expected
-    assert len(reads.prompts) == len(expected)
-    assert (
-        tuple(item.step_id for item in series.steps)
-        == fixture.state.run(RunId("run-1")).step_ids
-    )
-    summary = await provider.context_summary(LONG_CONTEXT_ID)
-    own = next(item for item in summary.runs if item.run_id == RunId("run-1"))
-    assert own == series.summary
-
-
-@pytest.mark.parametrize("steps", (12, 40))
-async def test_full_context_reconstructs_exact_provider_messages_with_bounded_reads(
-    steps: int,
-) -> None:
-    fixture = long_context(
-        runs=2,
-        steps_per_run=steps,
-        messages_per_run=13,
-    )
-    reads = LongContextStepReads(fixture)
-    step = fixture.state.steps_of(RunId("run-1"))[-1]
-    result = await ContextStepQueries(reads).full_context(
-        call_context(), LONG_CONTEXT_ID, step.run_id, step.step_id
-    )
-    assert isinstance(result, Success)
-    view = result.unwrap()
-    operation = fixture.state.operations.decision_of(step.step_id)
-    assert operation is not None
-    recorded = assemble_recorded_prompt(
-        step.step_id,
-        fixture.state,
-    )
-    assert recorded is not None
-    assert [(item.role.value, item.content) for item in view.full_context] == [
-        (item.role, item.content) for item in render_agent_provider_messages(recorded)
-    ]
-    assert view.live_variables == recorded.namespace_observation.variables
-    assert reads.snapshots == 1
-    assert len(reads.message_reads) <= 2
-    assert (view.context_id, view.run_id, view.step_id) == (
-        LONG_CONTEXT_ID,
-        step.run_id,
-        step.step_id,
-    )
-
-
-def test_shared_context_attention_batch_matches_individual_readers() -> None:
-    state = long_context(runs=5, steps_per_run=2, messages_per_run=40).state
-    readers = (
-        dashboard_endpoint_id(LONG_CONTEXT_ID),
-        state.record.responsible_endpoint_id,
-    )
-    assert readers[1] is not None
-    settled = frozenset(
-        (LONG_CONTEXT_ID, run.invocation.run_id)
-        for run in state.runs
-        if run.phase in (RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED)
-    )
-    together = attention_by_reader(
-        state.communication, readers, unanswerable_runs=settled
-    )
-    assert together == {
-        reader: attention_summary(
-            state.communication, reader, unanswerable_runs=settled
-        )
-        for reader in readers
-    }
+    await context.close()
 
 
 def test_one_diagnostic_batch_matches_exact_context_run_reads(tmp_path: Path) -> None:
-    store = SQLiteRuntimeDiagnosticStore(
-        tmp_path / "diagnostics.db", retention_max_records=1000
+    store = RuntimeDiagnosticFileStore(
+        tmp_path / "diagnostics.jsonl", retention_max_records=1000
     )
-    runs = tuple(RunId(f"run-{index}") for index in range(3))
+    runs = tuple(InferenceAddress(f"run-{index}") for index in range(3))
     try:
         for owner in (LONG_CONTEXT_ID, ContextId("other-context")):
             for ordinal in range(12):
@@ -186,15 +114,15 @@ def test_one_diagnostic_batch_matches_exact_context_run_reads(tmp_path: Path) ->
                         occurred_at=float(ordinal),
                         summary=f"diagnostic {ordinal}",
                         context_id=owner,
-                        run_id=runs[ordinal % 3],
+                        inference_id=runs[ordinal % 3],
                     )
                 )
-        together = store.list_run_records(
-            LONG_CONTEXT_ID, (*runs, RunId("silent-run")), limit=3
+        together = store.list_inference_records(
+            LONG_CONTEXT_ID, (*runs, InferenceAddress("silent-run")), limit=3
         )
         assert together == {
             run_id: store.list_records(
-                context_id=LONG_CONTEXT_ID, run_id=run_id, limit=3
+                context_id=LONG_CONTEXT_ID, inference_id=run_id, limit=3
             )
             for run_id in runs
         }
@@ -208,68 +136,55 @@ def test_one_diagnostic_batch_matches_exact_context_run_reads(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("steps", (12, 40))
-async def test_dashboard_run_list_uses_current_state_without_prompt_or_wake_reads(
-    steps: int,
+async def test_dashboard_inference_list_uses_current_state_without_prompt_or_wake_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steps: int
 ) -> None:
-    fixture = long_context(
-        runs=4,
-        steps_per_run=steps,
-        messages_per_run=13,
+    path = tmp_path / "work.db"
+    context = await _worked(path, runs=4, steps=steps)
+    reads = DashboardReads(context.store)
+    queries = dashboard_queries(reads, clock=lambda: OccurredAt(100_000))
+    read = record_rows_read(monkeypatch)
+    messages_read: list[MessageId] = []
+    facts = StoredFacts.messages
+
+    def recorded_facts(self, message_ids):
+        messages_read.extend(message_ids)
+        return facts(self, message_ids)
+
+    monkeypatch.setattr(StoredFacts, "messages", recorded_facts)
+
+    view = await queries.inferences(call_context(), LONG_CONTEXT_ID)
+
+    assert tuple(item.inference_id for item in view.items) == tuple(
+        InferenceAddress(f"run-{index}") for index in reversed(range(4))
     )
-    reads = LongContextStepReads(fixture)
-    queries = ContextDashboardQueries(
-        reads,
-        clock=lambda: OccurredAt(1000),
-        result_queries=ContextResultQueries(reads, clock=lambda: OccurredAt(1000)),
-    )
-    view = await queries.runs(call_context(), LONG_CONTEXT_ID)
-    assert tuple(item.run_id for item in view.items) == tuple(
-        run.invocation.run_id for run in reversed(fixture.state.runs)
-    )
-    assert reads.snapshots == 1
-    assert (reads.message_reads, reads.batches) == ([], [])
+    assert reads.asked == [LONG_CONTEXT_ID]
+    assert messages_read == []
+    # A list of Inferences reads one turn of each, however many it took.
+    assert read.of(path, INFERENCE) == read.of(path, TURN) == 4
+    assert read.of(path, CODE_RUN) == read.of(path, CODE_RUN_RECORD) == 0
+    await context.close()
 
 
 async def test_home_reads_thirty_aged_workspaces_from_the_directory(
-    record_property: Callable[[str, float], None],
+    tmp_path: Path, record_property: Callable[[str, float], None]
 ) -> None:
-    fixture = long_context(runs=6, steps_per_run=40, messages_per_run=40)
     personal = ContextId("home-personal")
     owners = tuple(ContextId(f"aged-workspace-{index}") for index in range(30))
-    snapshots = {
-        owner: fixture.state.model_copy(
-            update={
-                "record": fixture.state.record.model_copy(
-                    update={
-                        "context_id": owner,
-                        "parent_context_id": personal,
-                        "layer": AgentRole.WORKSPACE,
-                    }
-                ),
-                "work": WorkState(
-                    items=tuple(
-                        item.model_copy(
-                            update={"context_id": owner, "phase": WorkPhase.COMPLETED}
-                        )
-                        for item in fixture.state.work.items
-                    ),
-                ),
-            }
+    stores = [(await open_worked_context(tmp_path / "p.db", context_id=personal)).store]
+    for owner in owners:
+        aged = await _worked(
+            tmp_path / f"{owner}.db",
+            runs=2,
+            steps=4,
+            context_id=owner,
+            parent=personal,
+            layer=AgentRole.WORKSPACE,
         )
-        for owner in owners
-    }
+        stores.append(aged.store)
 
-    snapshots[personal] = ContextState(
-        record=ContextRecord(
-            context_id=personal,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            goal="Personal",
-        )
-    )
-
-    class AgedDirectoryReads(LongContextStepReads):
-        async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
+    class Reads(DashboardReads):
+        async def directory(self, call: object) -> ContextDirectory:
             return ContextDirectory(
                 personal_context_id=personal,
                 entries=tuple(
@@ -281,7 +196,7 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
                             if owner == personal
                             else AgentRole.WORKSPACE,
                             operation_id=OperationId(str(owner)),
-                            goal="Review the recorded history",
+                            instructions="Review the recorded history",
                             initial_responsible=responsible_descriptor(owner),
                             initial_declarations=ContextDeclarations(),
                             parent_endpoint=None
@@ -296,83 +211,28 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
                 ),
             )
 
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(
-            self, call: BoundaryCallContext, context_id: ContextId
-        ) -> ContextState:
-            return snapshots[context_id]
-
-        async def pending_requests(
-            self, call: BoundaryCallContext, state: ContextState
-        ) -> tuple[PostedCommunicationMessage, ...]:
-            return ()
-
-    class AgedActivityReads:
-        async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
-            return await AgedDirectoryReads(fixture).directory(call)
-
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(
-            self, call: BoundaryCallContext, context_id: ContextId
-        ) -> ContextState:
-            return snapshots[context_id]
-
-        async def message(
-            self,
-            call: BoundaryCallContext,
-            context_id: ContextId,
-            message_id: MessageId,
-        ) -> PositionedMessage | None:
-            return None
-
-        async def named_time_page(
-            self,
-            call: BoundaryCallContext,
-            context_id: ContextId,
-            *,
-            name: MessageName,
-            high_water: LogPosition,
-            before: tuple[OccurredAt, LogPosition] | None,
-            not_before: OccurredAt | None,
-            limit: int,
-            only_admission_wait_anchors: bool = False,
-        ) -> tuple[PositionedMessage, ...]:
-            return ()
-
-    def query() -> ContextDashboardQueries:
-        reads = AgedDirectoryReads(fixture)
-
-        def clock() -> OccurredAt:
-            return OccurredAt(1_000_000)
-
-        return ContextDashboardQueries(
-            reads,
-            clock=clock,
-            result_queries=ContextResultQueries(reads, clock=clock),
-            activity_queries=ContextActivityQueries(AgedActivityReads()),
-        )
+    def clock() -> OccurredAt:
+        return OccurredAt(1_000_000)
 
     call = call_context()
-    baseline = query()
+    baseline = dashboard_queries(Reads(*stores), clock=clock)
     started = perf_counter()
     directory = await baseline.workspaces(call)
     await baseline.attention(call)
     for row in directory.items:
         await baseline.workspace_receipts(
-            call, row.context_id, since=900_000, until=1_000_000, include_open=True
+            call, row.context_id, since=0, until=1_000_000, include_open=True
         )
     before = perf_counter() - started
 
-    current = query()
+    current = dashboard_queries(Reads(*stores), clock=clock)
     started = perf_counter()
     home = await current.workspaces(call, include_home=True)
     await current.attention(call)
     after = perf_counter() - started
-    assert {row.context_id for row in home.home if row.working} == set(owners)
-    assert all(row.totals.step_count > 0 for row in home.home)
+    assert {row.context_id for row in home.home} == set(owners)
+    assert all(row.totals.code_run_count > 0 for row in home.home)
     record_property("home_before_ms", round(before * 1000, 2))
     record_property("home_after_ms", round(after * 1000, 2))
+    for store in stores:
+        await store.log.close()

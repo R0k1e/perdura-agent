@@ -3,22 +3,23 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from helpers.handle_classes import hold_handle_class
+from helpers.held_contexts import HeldContext, HeldContexts
 from helpers.im_delivery import prepared_im_delivery_binding
-from helpers.long_context_history import LONG_CONTEXT_ID, long_context
+from helpers.lived_context import LivedContext, open_lived_context
+from helpers.outbound_sends import outbound_send
 from helpers.resource_authorities import (
     NO_RESOURCE_AUTHORITIES,
     HandleTypeResourceAuthorities,
 )
-from helpers.run_canonical_code import CanonicalStateReader
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -34,16 +35,14 @@ from perdura.abi.json import JsonValue
 from perdura.abi.notice.agent_context import AgentHandleRecoveryOutcome
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import CommunicationOrigin
+from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.abi.plugin.endpoint import (
-    DASHBOARD_PLATFORM,
     context_endpoint_id,
     dashboard_endpoint_id,
 )
 from perdura.abi.plugin.events import (
     EventSourceKind,
-    EventSubscription,
     EventSubscriptionOrigin,
-    MsgActionSpec,
     SubscriptionId,
     TimerEverySource,
 )
@@ -59,6 +58,7 @@ from perdura.abi.plugin.ownership import IMProfileOwner, contribution_owner_chai
 from perdura.abi.plugin.sandbox_bindings import ClassBindingSpec
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.async_result import result_state_for_operation_outcome
+from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.communication_message import CommunicationMessageHandle
 from perdura.abi.tool.handle_status import (
     HandleStates,
@@ -74,7 +74,6 @@ from perdura.abi.tool.visible_handles import (
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
-    HostControlDeliveryBinding,
     ImDeliveryTarget,
 )
 from perdura.kernel.communication.models import (
@@ -83,24 +82,21 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.events.models import (
-    EventState,
     EventSubscriptionRecord,
+    HeldSubscription,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import context_of
 from perdura.kernel.context.work.models import (
     WorkItemId,
     WorkItemRecord,
     WorkPhase,
-    WorkState,
-    WorkWaitRegistration,
 )
-from perdura.kernel.context.work.wait import DeadlineWorkWait
 from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
+    DeliveryError,
     ProviderReceipt,
 )
 from perdura.kernel.execution.handle_recovery import (
@@ -111,11 +107,9 @@ from perdura.kernel.execution.handle_recovery import (
 )
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import NamespaceHandleBinding
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
-)
-from perdura.kernel.operation.records import (
-    NativeOperationState as OperationState,
 )
 from perdura.plugins.builtin.email.connect_handle import EmailConnectHandle
 from perdura.plugins.builtin.events.events import EventSubscriptionHandle
@@ -133,10 +127,12 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
+from pydantic import BaseModel
 
 _HANDLE_CLASSES = HandleClassRegistry()
 
-_CONTEXT_ID = LONG_CONTEXT_ID
+_CONTEXT_ID = ContextId("context-recovery")
+_INSTRUCTIONS = "Write the long report"
 _RUN_ID = RunId("run-0")
 _CHAIN = contribution_owner_chain(context_lineage=(_CONTEXT_ID,))
 _WORK_ITEM_ID = WorkItemId("work-item-recovery")
@@ -145,7 +141,7 @@ _CONNECT_OPERATION_ID = OperationId("handle:email:job-recovery:connect-1")
 
 def _declare(*handle_classes: type) -> None:
     for handle_class in handle_classes:
-        _HANDLE_CLASSES.register_class(handle_class)
+        hold_handle_class(_HANDLE_CLASSES, handle_class)
 
 
 @pytest.fixture(autouse=True)
@@ -173,100 +169,123 @@ def _binding(
     )
 
 
-def _context_state() -> ContextState:
-    return long_context(runs=1, steps_per_run=1, messages_per_run=0).state
+class _Held(HeldContexts):
+    """Refuses a Context it does not hold as a malformed identity."""
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        if context_id != _CONTEXT_ID:
+            raise ValueError("Unknown Context")
+        return await super().read(context_id, question)
 
 
-def _work_state(*, phase: WorkPhase, goal: str) -> ContextState:
-    return _context_state().model_copy(
-        update={
-            "work": WorkState(
-                items=(
-                    WorkItemRecord(
-                        work_item_id=_WORK_ITEM_ID,
-                        context_id=_CONTEXT_ID,
-                        created_by_run_id=_RUN_ID,
-                        created_from_step_id=StepId("run-0:step-0"),
-                        goal=goal,
-                        phase=phase,
-                    ),
-                )
-            )
-        }
+def _rows(*rows: BaseModel) -> HeldContexts:
+    """The Context whose Handles are restored, holding these rows."""
+
+    held = HeldContext(
+        ContextRecord(
+            context_id=_CONTEXT_ID,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            instructions=_INSTRUCTIONS,
+        )
+    )
+    if rows:
+        held.write(lambda tx: tx.put(*rows))
+    return _Held((held,))
+
+
+def _work(*, phase: WorkPhase, goal: str) -> HeldContexts:
+    return _rows(
+        WorkItemRecord(
+            work_item_id=_WORK_ITEM_ID,
+            context_id=_CONTEXT_ID,
+            created_by_run_id=_RUN_ID,
+            created_from_step_id=StepId("run-0:step-0"),
+            goal=goal,
+            phase=phase,
+        )
     )
 
 
-def _interaction_state(message_id: MessageId) -> ContextState:
-    return _context_state().model_copy(
-        update={
-            "communication": CommunicationState(
-                messages=(
-                    PostedCommunicationMessage(
-                        message_id=message_id,
-                        channel_id=ChannelId("channel-interaction-recovery"),
-                        sender_endpoint_id=context_endpoint_id(_CONTEXT_ID),
-                        content=InteractionRequestContent(
-                            kind=MessageContentKind.INTERACTION_REQUEST,
-                            context_id=_CONTEXT_ID,
-                            run_id=_RUN_ID,
-                            request=ConfirmationRequest(
-                                intent=InteractionIntent.CONFIRMATION,
-                                title="Confirm",
-                                body="Continue?",
-                            ),
-                        ),
-                        attachments=(),
-                        reply_to=None,
-                        occurred_at=OccurredAt(1.0),
-                        origin=CommunicationOrigin(
-                            context_id=_CONTEXT_ID,
-                            run_id=_RUN_ID,
-                            step_id=StepId("run-0:step-0"),
-                        ),
-                    ),
-                ),
-            )
-        }
-    )
-
-
-def _interaction_delivery_state(
-    message_id: MessageId,
-    record: DeliveryRecord,
-) -> ContextState:
-    return _interaction_state(message_id).model_copy(
-        update={"delivery": DeliveryState(deliveries=(record,))}
-    )
-
-
-def _delivery_record(message_id: MessageId, phase: DeliveryPhase) -> DeliveryRecord:
-    return DeliveryRecord(
-        delivery_id=f"delivery-{phase.value}",
+def _card(message_id: MessageId) -> PostedCommunicationMessage:
+    return PostedCommunicationMessage(
         message_id=message_id,
-        endpoint_id=dashboard_endpoint_id(str(_CONTEXT_ID)),
-        provider_target=ImDeliveryTarget(
-            kind=DeliveryTargetKind.IM,
-            provider=DASHBOARD_PLATFORM,
-            profile_id=None,
-            profile_owner=None,
-            chat_id=str(_CONTEXT_ID),
-            binding=HostControlDeliveryBinding(),
+        channel_id=ChannelId("channel-interaction-recovery"),
+        sender_endpoint_id=context_endpoint_id(_CONTEXT_ID),
+        content=InteractionRequestContent(
+            kind=MessageContentKind.INTERACTION_REQUEST,
+            context_id=_CONTEXT_ID,
+            run_id=_RUN_ID,
+            request=ConfirmationRequest(
+                intent=InteractionIntent.CONFIRMATION,
+                title="Confirm",
+                body="Continue?",
+            ),
         ),
-        phase=phase,
-        provider_receipt=(
-            ProviderReceipt(receipt_id="receipt-1")
-            if phase is DeliveryPhase.SUCCEEDED
-            else None
+        attachments=(),
+        reply_to=None,
+        occurred_at=OccurredAt(1.0),
+        origin=CommunicationOrigin(
+            context_id=_CONTEXT_ID,
+            run_id=_RUN_ID,
+            step_id=StepId("run-0:step-0"),
         ),
     )
 
 
-def _authorities(state: ContextState) -> dict[str, DurableControlAuthority]:
+_SLACK = ImDeliveryTarget(
+    kind=DeliveryTargetKind.IM,
+    provider="slack",
+    chat_id="operator",
+    profile_id=GatewayProfileId("main"),
+    profile_owner=IMProfileOwner.instance(),
+    binding=prepared_im_delivery_binding(
+        owner=IMProfileOwner.instance(),
+        platform="slack",
+        name="main",
+        identity=IMAccountPermissionIdentity(
+            principal="synthetic-sdk-sender",
+            service="https://synthetic-im.example.test",
+        ),
+    ),
+)
+
+
+_REFUSED = DeliveryError(
+    category=DeliveryErrorCategory.PROVIDER_REJECTION, detail="the chat is closed"
+)
+
+
+def _sent(
+    message_id: MessageId,
+    *,
+    delivered: bool,
+    name: str = "send-1",
+    error: DeliveryError | None = None,
+) -> NativeOperationRecord:
+    return outbound_send(
+        context_id=_CONTEXT_ID,
+        message_id=message_id,
+        endpoint_id=EndpointId("im:slack:main:operator"),
+        target=_SLACK,
+        operation_id=name,
+        receipt=ProviderReceipt(receipt_id="receipt-1") if delivered else None,
+        error=error,
+    )
+
+
+class _NoMessages:
+    """None of these Contexts has a result kept only as a Message."""
+
+    async def get_message(self, context_id: ContextId, message_id: MessageId) -> None:
+        del context_id, message_id
+
+
+def _authorities(contexts: ContextReads) -> dict[str, DurableControlAuthority]:
     return context_state_durable_control_authorities(
-        CanonicalStateReader(state),
-        _CONTEXT_ID,
-        _RUN_ID,
-        messages=CanonicalStateReader(state),
+        contexts, _CONTEXT_ID, messages=_NoMessages()
     )
 
 
@@ -282,9 +301,7 @@ async def test_lifecycle_kind_decides_each_outcome() -> None:
             _binding("view", "CommunicationMessageHandle", {"message_id": "m-1"}),
         ),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(
-            _work_state(phase=WorkPhase.ACTIVE, goal="kernel goal")
-        ),
+        authorities=_authorities(_work(phase=WorkPhase.ACTIVE, goal="kernel goal")),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,
@@ -315,7 +332,7 @@ async def test_durable_control_reports_kernel_fields_not_snapshot_fields() -> No
         ),
         handle_classes=_HANDLE_CLASSES,
         authorities=_authorities(
-            _work_state(phase=WorkPhase.COMPLETED, goal="the kernel's goal")
+            _work(phase=WorkPhase.COMPLETED, goal="the kernel's goal")
         ),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
@@ -330,7 +347,7 @@ async def test_durable_control_reports_kernel_fields_not_snapshot_fields() -> No
     assert dict(restored.data)["phase"] == WorkPhase.COMPLETED.value
 
 
-def _connect_operation_state(outcome: OperationOutcome | None) -> ContextState:
+def _connect_operation(outcome: OperationOutcome | None) -> HeldContexts:
     """A Context holding one email connect operation, settled or still executing."""
 
     settled: dict[str, object] = (
@@ -382,9 +399,7 @@ def _connect_operation_state(outcome: OperationOutcome | None) -> ContextState:
         requested_at=OccurredAt(1.0),
         **settled,
     )
-    return _context_state().model_copy(
-        update={"operations": OperationState(operations=(record,))}
-    )
+    return _rows(record)
 
 
 @pytest.mark.parametrize(
@@ -415,7 +430,7 @@ async def test_an_email_connect_handle_restores_its_result_state_from_the_ledger
             ),
         ),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(_connect_operation_state(outcome)),
+        authorities=_authorities(_connect_operation(outcome)),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,
@@ -439,9 +454,7 @@ async def test_durable_control_absent_from_the_kernel_is_gone_not_dropped() -> N
             ),
         ),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(
-            _context_state().model_copy(update={"work": WorkState(items=())})
-        ),
+        authorities=_authorities(_rows()),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,
@@ -617,7 +630,7 @@ async def test_an_interaction_request_is_restored_from_its_canonical_message() -
             ),
         ),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(_interaction_state(request_message_id)),
+        authorities=_authorities(_rows(_card(request_message_id))),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,
@@ -647,7 +660,7 @@ async def test_an_interaction_binding_of_another_intent_is_not_that_handle() -> 
             ),
         ),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(_interaction_state(request_message_id)),
+        authorities=_authorities(_rows(_card(request_message_id))),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,
@@ -670,7 +683,7 @@ async def test_a_gone_interaction_request_does_not_block_other_handles() -> None
             _binding("session", "ShellSessionHandle", {"session_id": "s-1"}),
         ),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(_context_state()),
+        authorities=_authorities(_rows()),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,
@@ -689,7 +702,6 @@ async def test_interaction_request_status_comes_from_response_and_delivery_folds
     None
 ):
     request_message_id = MessageId("interaction-request-answered")
-    state = _interaction_state(request_message_id)
     response = PostedCommunicationMessage(
         message_id=MessageId("interaction-response-answered"),
         channel_id=ChannelId("channel-interaction-recovery"),
@@ -708,13 +720,6 @@ async def test_interaction_request_status_comes_from_response_and_delivery_folds
             context_id=_CONTEXT_ID, run_id=_RUN_ID, step_id=StepId("run-0:step-0")
         ),
     )
-    answered = state.model_copy(
-        update={
-            "communication": state.communication.model_copy(
-                update={"messages": (*state.communication.messages, response)}
-            )
-        }
-    )
     answered_plan = await plan_handle_recovery(
         (
             _binding(
@@ -724,34 +729,15 @@ async def test_interaction_request_status_comes_from_response_and_delivery_folds
             ),
         ),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(answered),
+        authorities=_authorities(_rows(_card(request_message_id), response)),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,
     )
     assert answered_plan.handles[0].states == HandleStates(result=ResultState.COMPLETED)
 
-    delivery_pending = state.model_copy(
-        update={
-            "delivery": DeliveryState(
-                deliveries=(
-                    DeliveryRecord(
-                        delivery_id="delivery-interaction-pending",
-                        message_id=request_message_id,
-                        endpoint_id=dashboard_endpoint_id(str(_CONTEXT_ID)),
-                        provider_target=ImDeliveryTarget(
-                            kind=DeliveryTargetKind.IM,
-                            provider=DASHBOARD_PLATFORM,
-                            profile_id=None,
-                            profile_owner=None,
-                            chat_id=str(_CONTEXT_ID),
-                            binding=HostControlDeliveryBinding(),
-                        ),
-                        phase=DeliveryPhase.PENDING,
-                    ),
-                )
-            )
-        }
+    delivery_pending = _rows(
+        _card(request_message_id), _sent(request_message_id, delivered=False)
     )
     pending_plan = await plan_handle_recovery(
         (
@@ -888,31 +874,24 @@ def test_event_subscription_identity_is_the_subscription_id_alone() -> None:
     handle = EventSubscriptionHandle(
         subscription_id="sub-1",
         source={"kind": "timer", "schedule": "every", "seconds": 5, "max_fires": 3},
-        action={"kind": "msg", "text": "wake"},
     )
     assert handle.identity_data() == {"subscription_id": "sub-1"}
 
 
-def _event_state(subscription_id: str) -> ContextState:
-    return _context_state().model_copy(
-        update={
-            "events": EventState(
-                subscriptions=(
-                    EventSubscriptionRecord(
-                        subscription=EventSubscription(
-                            filesystem_source=None,
-                            origin=EventSubscriptionOrigin.AGENT,
-                            subscription_id=SubscriptionId(subscription_id),
-                            owner_context_id=_CONTEXT_ID,
-                            registered_by_run_id=_RUN_ID,
-                            source=TimerEverySource(seconds=30.0, max_fires=3),
-                            action=MsgActionSpec(text="ping"),
-                        ),
-                        registered_message_id=MessageId("message-recovery"),
-                    ),
-                )
-            )
-        }
+def _subscribed(subscription_id: str) -> HeldContexts:
+    return _rows(
+        EventSubscriptionRecord(
+            subscription=HeldSubscription(
+                filesystem_source=None,
+                origin=EventSubscriptionOrigin.AGENT,
+                subscription_id=SubscriptionId(subscription_id),
+                owner_context_id=_CONTEXT_ID,
+                registered_by_run_id=_RUN_ID,
+                source=TimerEverySource(seconds=30.0, max_fires=3),
+            ),
+            registered_message_id=MessageId("message-recovery"),
+            registered_at=OccurredAt(1.0),
+        )
     )
 
 
@@ -922,7 +901,7 @@ async def test_event_subscription_source_and_kind_come_from_the_subscription_rec
     plan = await plan_handle_recovery(
         (_binding("timer", "EventSubscriptionHandle", {"subscription_id": "sub-1"}),),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(_event_state("sub-1")),
+        authorities=_authorities(_subscribed("sub-1")),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,
@@ -972,10 +951,11 @@ async def test_the_result_vocabulary_does_not_mirror_a_referent_lifecycle() -> N
     ) < len(set(OperationOutcome))
     request_message_id = MessageId("interaction-delivery-collapse")
     delivery_states: set[HandleStates] = set()
-    for phase in (DeliveryPhase.PENDING, DeliveryPhase.SUCCEEDED):
+    for delivered in (False, True):
         observation = await _authorities(
-            _interaction_delivery_state(
-                request_message_id, _delivery_record(request_message_id, phase)
+            _rows(
+                _card(request_message_id),
+                _sent(request_message_id, delivered=delivered),
             )
         )["ConfirmationRequestHandle"].observe({"message_id": str(request_message_id)})
         assert isinstance(observation, DurableControlObservation)
@@ -983,50 +963,23 @@ async def test_the_result_vocabulary_does_not_mirror_a_referent_lifecycle() -> N
     assert delivery_states == {HandleStates(result=ResultState.PENDING)}
 
 
-async def test_contradictory_delivery_evidence_drops_the_name_instead_of_inventing_a_state() -> (
-    None
-):
-    request_message_id = MessageId("interaction-delivery-contradiction")
-    target = ImDeliveryTarget(
-        kind=DeliveryTargetKind.IM,
-        provider="slack",
-        chat_id="operator",
-        profile_id=GatewayProfileId("main"),
-        profile_owner=IMProfileOwner.instance(),
-        binding=prepared_im_delivery_binding(
-            owner=IMProfileOwner.instance(),
-            platform="slack",
-            name="main",
-            identity=IMAccountPermissionIdentity(
-                principal="synthetic-sdk-sender",
-                service="https://synthetic-im.example.test",
-            ),
-        ),
-    )
-    pending = _delivery_record(request_message_id, DeliveryPhase.PENDING).model_copy(
-        update={
-            "endpoint_id": EndpointId("im:slack:main:operator"),
-            "provider_target": target,
-        }
-    )
-    succeeded = _delivery_record(
-        request_message_id, DeliveryPhase.SUCCEEDED
-    ).model_copy(
-        update={
-            "delivery_id": "delivery-second",
-            "endpoint_id": pending.endpoint_id,
-            "provider_target": target,
-        }
-    )
-    state = _interaction_state(request_message_id).model_copy(
-        update={
-            "delivery": DeliveryState(
-                deliveries=(
-                    pending,
-                    succeeded,
-                )
-            )
-        }
+@pytest.mark.parametrize(
+    ("other", "shown"),
+    [
+        ({"delivered": True}, ResultState.PENDING),
+        ({"delivered": False}, ResultState.PENDING),
+        ({"delivered": False, "error": _REFUSED}, ResultState.COMPLETED),
+    ],
+    ids=("the-other-shows-it", "the-other-may-still", "it-reached-nobody"),
+)
+async def test_a_card_waits_while_one_of_its_chats_can_answer_it(
+    other: dict[str, object], shown: ResultState
+) -> None:
+    request_message_id = MessageId("interaction-in-two-chats")
+    state = _rows(
+        _card(request_message_id),
+        _sent(request_message_id, delivered=False, error=_REFUSED),
+        _sent(request_message_id, name="send-2", **other),
     )
 
     plan = await plan_handle_recovery(
@@ -1044,49 +997,60 @@ async def test_contradictory_delivery_evidence_drops_the_name_instead_of_inventi
         chain=_CHAIN,
     )
 
-    assert plan.handles == ()
+    (handle,) = plan.handles
+    assert handle.states == HandleStates(result=shown)
     assert [entry.outcome for entry in plan.report] == [
-        AgentHandleRecoveryOutcome.DROPPED
+        AgentHandleRecoveryOutcome.RECONCILED
     ]
 
 
 async def test_work_item_authority_observes_the_current_record() -> None:
-    state = _work_state(phase=WorkPhase.ACTIVE, goal="wait for reply")
-    item = state.work.require(_WORK_ITEM_ID).model_copy(
-        update={
-            "active_wait": WorkWaitRegistration(
-                run_id=_RUN_ID,
-                registration_id=MessageId("wait-registered"),
-                wait=DeadlineWorkWait(due_at=OccurredAt(60)),
-            )
-        }
-    )
-    state = ContextState.model_validate(
-        {**state.model_dump(mode="python"), "work": WorkState(items=(item,))}
-    )
+    state = _work(phase=WorkPhase.ACTIVE, goal="wait for reply")
     observation = await _authorities(state)["WorkItemHandle"].observe(
         {"context_id": str(_CONTEXT_ID), "work_item_id": str(_WORK_ITEM_ID)}
     )
     assert isinstance(observation, DurableControlObservation)
     assert observation.data["phase"] == WorkPhase.ACTIVE.value
     assert observation.data["goal"] == "wait for reply"
-    assert observation.data["active_wait"] == item.active_wait.model_dump(mode="json")
     assert observation.states == HandleStates()
 
 
-@pytest.mark.parametrize("phase", list(RunPhase))
-async def test_context_recovery_does_not_complete_a_goal_when_execution_ends(phase):
-    state = _context_state()
-    run = state.run(_RUN_ID).model_copy(update={"phase": phase})
-    # The authority reads only the Context goal, independently of execution evidence.
-    state = state.model_copy(update={"runs": (run,)})
-    identity = {"context_id": str(_CONTEXT_ID)}
+async def _answering(context: LivedContext) -> None:
+    await context.answers(await context.hears("Start"))
+
+
+async def _running_code(context: LivedContext) -> None:
+    await _answering(context)
+    await context.runs("code-1")
+
+
+async def _ended_code(context: LivedContext) -> None:
+    await context.ends(await context.runs("code-1"))
+
+
+async def _failed_code(context: LivedContext) -> None:
+    await context.ends(await context.runs("code-1"), outcome=CodeRunOutcome.FAILED)
+
+
+@pytest.mark.parametrize(
+    "execution", (_answering, _running_code, _ended_code, _failed_code)
+)
+async def test_an_agent_handle_is_restored_whatever_its_execution_phase(
+    tmp_path: Path, execution: Callable[[LivedContext], Awaitable[None]]
+) -> None:
+    context = await open_lived_context(tmp_path / "domain.db")
+    await execution(context)
+    own = await context.read(context_of)
+    identity = {"context_id": str(own.context_id)}
+    # An Agent has no result of its own: its Handle comes back as a reference.
     plan = await plan_handle_recovery(
         (_binding("child", "AgentHandle", identity),),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(state),
+        authorities=context_state_durable_control_authorities(
+            _Reads(context), own.context_id, messages=_NoMessages()
+        ),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
-        context_id=_CONTEXT_ID,
+        context_id=own.context_id,
         chain=_CHAIN,
     )
     assert [entry.outcome for entry in plan.report] == [
@@ -1094,8 +1058,22 @@ async def test_context_recovery_does_not_complete_a_goal_when_execution_ends(pha
     ]
     (restored,) = plan.handles
     assert {key: dict(restored.data)[key] for key in identity} == identity
-    assert dict(restored.data)["goal"] == state.record.goal
-    assert restored.states == HandleStates(result=ResultState.PENDING)
+    assert dict(restored.data)["instructions"] == own.instructions
+    assert restored.states == HandleStates()
+    await context.close()
+
+
+class _Reads:
+    """The one Context this test lived, asked as a Host asks it."""
+
+    def __init__(self, context: LivedContext) -> None:
+        self._context = context
+
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        assert context_id == self._context.store.context_id
+        return await self._context.read(question)
 
 
 async def test_a_malformed_context_does_not_drop_an_unrelated_handle():
@@ -1105,7 +1083,7 @@ async def test_a_malformed_context_does_not_drop_an_unrelated_handle():
             _binding("session", "ShellSessionHandle", {"session_id": "live-elsewhere"}),
         ),
         handle_classes=_HANDLE_CLASSES,
-        authorities=_authorities(_context_state()),
+        authorities=_authorities(_rows()),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,
         chain=_CHAIN,

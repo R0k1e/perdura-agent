@@ -8,9 +8,11 @@ Host-start resumption submit the same Commands and return the same result.
 """
 
 from contextlib import AbstractAsyncContextManager
-from typing import Protocol
+from functools import partial
+from typing import NamedTuple, Protocol
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.notice.message import Message
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -26,14 +28,19 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_lifecycle_use_cases import require_workspace_target
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.code_run_state import (
+    inference_public_id,
+)
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import REFERENCE, active_inference
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
     ContextProvisioningPhase,
     deletion_subtree,
 )
-from perdura.kernel.instance.context_provisioning_definitions import (
+from perdura.kernel.instance.context_provisioning_commands import (
     MARK_CONTEXTS_DELETED,
     MARK_CONTEXTS_DELETING,
     ContextsDeletionMarked,
@@ -43,17 +50,53 @@ from perdura.kernel.instance.context_provisioning_definitions import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import CommandId, ContextId, MessageId, OccurredAt
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    InferenceAddress,
+    MessageId,
+    OccurredAt,
+)
 from pydantic import BaseModel, ConfigDict
 from returns.result import Result
 
 
-class ContextDeletionRuntime(Protocol):
+class _HeldReferences(NamedTuple):
+    lifecycle: ContextLifecycle
+    running: InferenceAddress | None
+    references: tuple[ReferenceRecord, ...]
+
+
+def _references_into(
+    rows: ContextRows, *, sources: frozenset[ContextId]
+) -> _HeldReferences:
+    """What a Context keeps of these Contexts' files, and who reads it now."""
+
+    active = active_inference(rows)
+    return _HeldReferences(
+        lifecycle=rows.context.lifecycle,
+        running=None if active is None else inference_public_id(active.origin),
+        references=tuple(
+            reference
+            for reference in rows.all(REFERENCE)
+            if reference.source_context_id in sources
+        ),
+    )
+
+
+class ContextDeletionRuntime(ContextReads, Protocol):
     def authorize_operator_call(self, call: BoundaryCallContext) -> None: ...
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     def directory(self) -> ContextDirectory: ...
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def now(self, context_id: ContextId) -> ContextNow: ...
+    async def require_owner(self, context_id: ContextId) -> None:
+        """Open the Context's owner, or raise that it cannot serve.
+
+        The rows of a Context whose owner failed can still be read, so a read
+        does not say whether it takes Commands.
+        """
+        ...
+
     async def submit_instance(self, command: Command) -> AppendReceipt: ...
     async def read_instance_command_receipt(
         self, command_id: CommandId
@@ -89,21 +132,18 @@ def _command_id(step: str, root: ContextId) -> CommandId:
     return CommandId(derive_intent_digest("context.delete", step, str(root)))
 
 
+def _is_uncreated(directory: ContextDirectory, context_id: ContextId) -> bool:
+    """Whether its creation was recorded and not finished.
+
+    A creation finishes under the admission hold, so inside that hold such a
+    Context runs nothing, holds no reference and has nothing to close.
+    """
+
+    entry = directory.entry(context_id)
+    return entry is not None and entry.phase is ContextProvisioningPhase.INTENT
+
+
 _LIVE_OWNERS = frozenset({ContextLifecycle.OPEN, ContextLifecycle.CLOSING})
-
-
-class ContextDeletionApplicationService(Protocol):
-    async def delete(
-        self, call: MutationCallContext, context_id: ContextId
-    ) -> Result[ContextDeletion, BoundaryError]: ...
-
-    async def delete_damaged(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        confirmed_workspace_id: ContextId,
-        acknowledge_retained_private_backup: bool,
-    ) -> Result[DamagedContextDeletion, BoundaryError]: ...
 
 
 class ContextDeletionUseCases:
@@ -219,7 +259,7 @@ class ContextDeletionUseCases:
         require_workspace_target(directory, context_id)
         subtree = deletion_subtree(directory, context_id)
         if damaged:
-            await self._require_damaged_member(context_id, subtree)
+            await self._require_damaged_member(context_id, subtree, directory)
         else:
             await self._require_closed_members(context_id, subtree, directory)
         await self._require_no_live_reference(
@@ -247,11 +287,14 @@ class ContextDeletionUseCases:
         self,
         context_id: ContextId,
         subtree: tuple[ContextId, ...],
+        directory: ContextDirectory,
     ) -> None:
         damaged = False
         for member in subtree:
+            if _is_uncreated(directory, member):
+                continue
             try:
-                await self._runtime.snapshot(member)
+                await self._runtime.require_owner(member)
             except ContextRuntimeUnavailableError:
                 damaged = True
         if not damaged:
@@ -265,6 +308,8 @@ class ContextDeletionUseCases:
     ) -> None:
         blockers: list[ContextDeletionBlocker] = []
         for member in subtree:
+            if _is_uncreated(directory, member):
+                continue
             entry = directory.entry(member)
             if entry is None or entry.phase is not ContextProvisioningPhase.READY:
                 blockers.append(
@@ -273,7 +318,7 @@ class ContextDeletionUseCases:
                     )
                 )
                 continue
-            state = await self._runtime.snapshot(member)
+            state = await self._runtime.now(member)
             if state.record.lifecycle is not ContextLifecycle.CLOSED:
                 blockers.append(
                     ContextDeletionBlocker(
@@ -305,28 +350,24 @@ class ContextDeletionUseCases:
         blockers: list[ContextDeletionBlocker] = []
         for entry in directory.entries:
             owner = entry.intent.context_id
-            if owner in members:
+            if owner in members or _is_uncreated(directory, owner):
                 continue
             if entry.phase is not ContextProvisioningPhase.READY:
                 if require_complete:
                     raise ContextRuntimeUnavailableError(owner)
                 continue
-            state = await self._runtime.snapshot(owner)
-            if state.record.lifecycle not in _LIVE_OWNERS:
-                continue
-            live_runs = tuple(
-                run.invocation.run_id
-                for run in state.runs
-                if run.phase not in SETTLED_RUN_PHASES
+            held = await self._runtime.read(
+                owner, partial(_references_into, sources=members)
             )
-            for reference in state.references:
-                if reference.source_context_id not in members:
-                    continue
+            if held.lifecycle not in _LIVE_OWNERS:
+                continue
+            live_runs = () if held.running is None else (held.running,)
+            for reference in held.references:
                 for run_id in (None, *live_runs):
                     blockers.append(
                         ContextDeletionBlocker(
                             context_id=owner,
-                            lifecycle=state.record.lifecycle,
+                            lifecycle=held.lifecycle,
                             run_id=run_id,
                             reference_id=reference.reference_id,
                             export_id=reference.export_id,
@@ -382,7 +423,6 @@ class ContextDeletionUseCases:
 
 __all__ = [
     "ContextDeletion",
-    "ContextDeletionApplicationService",
     "ContextDeletionRuntime",
     "ContextDeletionUseCases",
     "DamagedContextDeletion",

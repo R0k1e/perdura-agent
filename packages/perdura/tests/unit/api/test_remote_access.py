@@ -4,7 +4,10 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 from perdura.bootstrap.http_server import listener_hosts
-from perdura.contracts.dashboard.backend import RemoteAccessReasonKind
+from perdura.contracts.dashboard.backend import (
+    RemoteAccessReason,
+    RemoteAccessReasonKind,
+)
 from perdura.infra.transport.remote_access.access import (
     format_remote_access_diagnostic,
     observe_remote_access,
@@ -135,3 +138,12 @@ async def test_format_remote_access_diagnostic_reports_prerequisite_readiness() 
     assert format_remote_access_diagnostic(diagnostic).startswith(
         "Remote access prerequisites ready:"
     )
+
+
+def test_no_reason_of_remote_access_carries_a_credential() -> None:
+    reason = RemoteAccessReason(
+        kind=RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED,
+        detail="access denied, auth_token=dummy-token",  # pragma: allowlist secret
+    )
+
+    assert reason.detail == "access denied, auth_token=[REDACTED]"

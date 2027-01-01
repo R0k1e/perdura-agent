@@ -65,6 +65,9 @@ class MemoryFilesystemAuthorization(Protocol):
         requirement: PermissionRequirement,
         aliases: tuple[FilesystemPermissionObject, ...],
     ) -> None: ...
+    def answers_for_entries(self, directory: FilesystemPermissionObject) -> bool:
+        """Whether every plain file in this readable directory may be read too."""
+        ...
 
 
 class MemoryFilesystemResource(Protocol):

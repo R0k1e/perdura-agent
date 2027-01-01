@@ -22,7 +22,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleRecovery,
     AgentHandleRecoveryOutcome,
 )
-from perdura.abi.plugin.interaction_protocol import INTERACTION_REQUEST_HANDLE_TYPES
+from perdura.abi.plugin.interaction_intent import INTERACTION_REQUEST_HANDLE_TYPES
 from perdura.abi.plugin.ownership import (
     ContributionOwnerChain,
 )
@@ -34,21 +34,16 @@ from perdura.abi.tool.handle_status import (
     SessionState,
 )
 from perdura.abi.tool.specification import HandleLifecycleKind
-from perdura.kernel.context.observation import ContextObservationMessages
+from perdura.kernel.context.observation_rows import ContextObservationMessages
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.execution.handle_authorities import (
-    BROWSER_WAIT_HANDLE_TYPE,
-    CODE_HANDLE_TYPE,
+    COMMUNICATION_MESSAGE_HANDLE_TYPE,
     CONTEXT_HANDLE_TYPE,
-    EMAIL_CONNECT_HANDLE_TYPE,
     EVENT_SUBSCRIPTION_HANDLE_TYPE,
-    IM_ACTIVATION_HANDLE_TYPE,
-    IM_SETUP_HANDLE_TYPE,
-    WEB_REQUEST_HANDLE_TYPE,
-    WEB_SEARCH_HANDLE_TYPE,
+    OPERATION_HANDLE_TYPES,
     WORK_ITEM_HANDLE_TYPE,
     CommunicationMessageAuthority,
     ContextAuthority,
-    ContextStateReader,
     DurableControlAuthority,
     DurableControlObservation,
     EventSubscriptionAuthority,
@@ -66,46 +61,26 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceHandleBinding,
     RestoredHandleBinding,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
 
 def context_state_durable_control_authorities(
-    reader: ContextStateReader,
+    reader: ContextReads,
     context_id: ContextId,
-    run_id: RunId,
     *,
     messages: ContextObservationMessages,
-    user_timezone: str | None = None,
 ) -> dict[str, DurableControlAuthority]:
     """Return the kernel authority for every host-readable durable Handle type."""
 
     return {
-        WORK_ITEM_HANDLE_TYPE: WorkItemAuthority(
-            reader=reader,
-            context_id=context_id,
-            run_id=run_id,
-            user_timezone=user_timezone,
-        ),
+        WORK_ITEM_HANDLE_TYPE: WorkItemAuthority(reader=reader, context_id=context_id),
         CONTEXT_HANDLE_TYPE: ContextAuthority(reader=reader, messages=messages),
-        CODE_HANDLE_TYPE: OperationAuthority(reader=reader, context_id=context_id),
-        WEB_SEARCH_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        WEB_REQUEST_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        EMAIL_CONNECT_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        IM_SETUP_HANDLE_TYPE: OperationAuthority(reader=reader, context_id=context_id),
-        IM_ACTIVATION_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        BROWSER_WAIT_HANDLE_TYPE: OperationAuthority(
-            reader=reader, context_id=context_id
-        ),
-        "CommunicationMessageHandle": CommunicationMessageAuthority(
+        **{
+            handle_type: OperationAuthority(reader=reader, context_id=context_id)
+            for handle_type in OPERATION_HANDLE_TYPES
+        },
+        COMMUNICATION_MESSAGE_HANDLE_TYPE: CommunicationMessageAuthority(
             reader=reader, context_id=context_id
         ),
         EVENT_SUBSCRIPTION_HANDLE_TYPE: EventSubscriptionAuthority(
@@ -367,7 +342,7 @@ async def plan_handle_recovery(
                         binding,
                         AgentHandleRecoveryOutcome.DROPPED,
                         f"{binding.handle_type} is a view that was not restored. "
-                        "For a message, read the original from the Mailbox or channel "
+                        "For a message, read the original with me.get(id) or the channel "
                         "history; do not send it again. For another view, read the "
                         "existing object again without repeating its external effect.",
                     )
@@ -408,24 +383,10 @@ async def plan_handle_recovery(
 
 
 __all__ = [
-    "BROWSER_WAIT_HANDLE_TYPE",
-    "CODE_HANDLE_TYPE",
-    "EMAIL_CONNECT_HANDLE_TYPE",
-    "EVENT_SUBSCRIPTION_HANDLE_TYPE",
-    "IM_ACTIVATION_HANDLE_TYPE",
-    "IM_SETUP_HANDLE_TYPE",
-    "WEB_REQUEST_HANDLE_TYPE",
-    "WEB_SEARCH_HANDLE_TYPE",
-    "WORK_ITEM_HANDLE_TYPE",
-    "ContextStateReader",
     "DurableControlAuthority",
     "DurableControlObservation",
-    "EventSubscriptionAuthority",
     "HandleRecoveryPlan",
-    "InteractionRequestAuthority",
-    "OperationAuthority",
     "ResourceAuthorityIndex",
-    "WorkItemAuthority",
     "context_state_durable_control_authorities",
     "plan_handle_recovery",
 ]

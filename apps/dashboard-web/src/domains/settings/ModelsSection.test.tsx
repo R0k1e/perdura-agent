@@ -47,10 +47,11 @@ vi.mock("@/app/providers", () => ({
   }),
 }));
 
+const pushFailureNotice = vi.hoisted(() => vi.fn());
 vi.mock("@/app/noticeStore", () => ({
   useNoticeStore: () => ({
     pushNotice: vi.fn(),
-    pushFailureNotice: vi.fn(),
+    pushFailureNotice,
   }),
 }));
 
@@ -130,7 +131,7 @@ function buildModelsDocument(): DashboardScopedSettingsDocumentView {
   return {
     scope: "instance",
     context_id: null,
-    run_id: null,
+    inference_id: null,
     revision: null,
     read_only: false,
     lineage: [],
@@ -184,8 +185,8 @@ function documentWith(models: readonly Entry[], defaultId: string, descriptors: 
       field.local_value = defaultId;
     }
     if (field.key === "models.models") {
-      field.effective_value = models;
-      field.local_value = models;
+      field.effective_value = models.map((model) => ({ ...model, api_key_ref: model.api_key_ref ?? "" }));
+      field.local_value = models.map((model) => ({ ...model, api_key_ref: model.api_key_ref ?? "" }));
       field.metadata = { protocol_details: descriptors };
     }
   }
@@ -271,7 +272,7 @@ beforeEach(() => {
   modelRegistryEditorProps.length = 0;
   providerModelsMock.mockReset();
   providerTestMock.mockReset();
-  providerTestMock.mockResolvedValue({ ok: true, protocol: "openai-codex", model: "m", message: "Inference smoke test succeeded.", output: "hello" });
+  providerTestMock.mockResolvedValue({ ok: true, protocol: "openai-codex", model: "m", message: "Inference smoke test succeeded.", output: "hello", request_url: "https://gateway.example/v1/responses" });
 });
 
 afterEach(() => {
@@ -437,7 +438,7 @@ describe("ModelsSection detail head", () => {
       await act(async () => buttonNamed(view.container, t("settings.modelsSection.testModel"))?.click());
       expect(providerTestMock).toHaveBeenCalledTimes(1);
       expect(providerTestMock.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ model_entry: expect.objectContaining({ model_id: "gpt-5.5", protocol: "openai-codex" }) }));
-      expect(view.container.querySelector(".mock-detail .settings-model-detail-notice.status-ok")).not.toBeNull();
+      expect(view.container.querySelector(".mock-detail .settings-model-detail-notice.status-ok")?.textContent).toContain("https://gateway.example/v1/responses");
       expect(providerTestMock.mock.calls).toHaveLength(1);
     } finally { await view.unmount(); }
   });
@@ -501,14 +502,19 @@ describe("ModelsSection detail head", () => {
 });
 
 describe("ModelsSection default model by scope", () => {
-  it("keeps the picker for a Context scope and saves only the default", async () => {
-    const save = vi.fn(async (_patch: ScopedSettingsPatch): Promise<void> => undefined);
+  it.each([false, true])("reports a refused default model save after navigation (%s)", async (refuse) => {
+    const failure = new Error("refused");
+    let finish!: () => void;
+    const save = vi.fn(() => new Promise<void>((resolve, reject) => {
+      finish = () => refuse ? reject(failure) : resolve();
+    }));
+    pushFailureNotice.mockClear();
     const settings = documentWith([entry("a"), entry("b")], "a");
     for (const field of settings.fields) {
       if (field.key === "models.models") field.supported_scopes = ["instance"];
       if (field.key === "models.default_model_id") { field.local_value = null; field.metadata = { available_model_ids: ["a", "b"] }; }
     }
-    const view = await mount(settings, { scopedSettingsTarget: { scope: "context", contextId: "ctx", runId: null }, onSaveScopedSettings: save });
+    const view = await mount(settings, { scopedSettingsTarget: { scope: "context", contextId: "ctx", inferenceId: null }, onSaveScopedSettings: save });
     try {
       expect(view.container.querySelector(".mock-detail-head .settings-model-detail-actions")).toBeNull();
       const trigger = view.container.querySelector<HTMLButtonElement>('.model-registry-detail-toolbar [aria-haspopup="listbox"]');
@@ -521,6 +527,9 @@ describe("ModelsSection default model by scope", () => {
       });
       expect(save).toHaveBeenCalledWith({ models: { default_model_id: "b" } });
     } finally { await view.unmount(); }
+    await act(async () => finish());
+    if (refuse) expect(pushFailureNotice).toHaveBeenCalledWith(expect.any(String), failure);
+    else expect(pushFailureNotice).not.toHaveBeenCalled();
   });
 
   it("states the effective default as text, not a picker, when read only", async () => {
@@ -611,7 +620,7 @@ describe("ModelsSection add model", () => {
 
       const ids = savedModels(save, save.mock.calls.length - 1).map((model) => model.model_id);
       expect(ids).toEqual(["codex", "claude-sonnet-4-5", "claude-sonnet-4-5-2"]);
-      // Lowercase letters and digits in hyphen-joined runs: an ID the Host stores
+      // Lowercase letters and digits in hyphen-joined inferences: an ID the Host stores
       // and names the model's key secret from.
       for (const id of ids) expect(id).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
       expect(modelIds()).toEqual(ids);

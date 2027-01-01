@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-work-references"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. Migrate WorkItem citation, result, activity and accounting tests to the native CodeRun and Inference contracts."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "590ec9427047cb10304317c90497369fbfca0c14" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "WorkItem and receipt tests cite the real initiating Message and observe the native ownership and result boundaries."
+acceptance = ["The original Step assertions remain intact when the legacy executor is selected.", "Native scripts cite the actual opening Message identity supplied in their Provider request and assert the stored WorkItem citation.", "Native receipt and activity assertions follow CodeRun scope, persistent workspace lifecycle, and explicit WorkItem settlement without dropping accounting, result immutability or public reader evidence."]
+
+[change.contract.autonomy]
+allowed = ["Migrate scripted test fixtures and public WorkItem, receipt and activity assertions to the existing native contracts."]
+requires_confirmation = ["Changing product behavior or a decision listed in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Bind explicitly marked opening citations from the Provider input and migrate this test cohort; validate the old path and then the native path on the common tool-enabled base."

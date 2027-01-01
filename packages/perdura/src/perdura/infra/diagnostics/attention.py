@@ -1,13 +1,13 @@
-"""What needs handling, derived from recorded Steps, Tool calls, and diagnostics.
+"""What needs handling, derived from CodeRuns, Inferences, and diagnostics.
 
-Failures are read off typed terminal kinds, canonical `ToolCallRecord` errors,
-and stored runtime diagnostics. Nothing here interprets a status string: a Step
-that failed says so in its terminal, and a Tool call that failed says so in its
-canonical record. Occurrences collapse into one group per Run, kind, and
-subject, so a recurring failure is a count rather than a repeated row. A
-failure that a later completed Step or a succeeded execution recovered leaves
-the projection; a failed Step that already names its tool errors is one
-tool-failure group. A failure a later succeeded Run of the same Context
+Failures are read off recorded outcomes, Operation errors, and stored runtime
+diagnostics; nothing here interprets an error text. Occurrences collapse into
+one group per Inference, kind, and subject, so a recurring failure is a count
+rather than a repeated row. A failure that a later succeeded CodeRun of the
+same Inference recovered, or that an Inference succeeded after, leaves the
+projection; a failed CodeRun that names its failed Operations is one
+Operation group, and one whose own code failed is left to the model that
+submitted it. A failure a later succeeded Inference of the same Context
 superseded stays listed as history and no longer counts as needing handling;
 outstanding groups list before history, so a page limit never drops one for a
 superseded group.
@@ -21,12 +21,11 @@ failure counts until that Context next opens.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from functools import partial
+from typing import Protocol
 
-from anyio import to_thread
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.observability import (
     AttentionGroupView,
     AttentionKind,
@@ -38,18 +37,50 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticRecord,
     RuntimeDiagnosticSeverity,
 )
+from perdura.app.archived_code_runs import archived_code_run
+from perdura.app.code_run_fact import CodeRunFact
+from perdura.app.code_run_facts import code_run_fact
+from perdura.app.code_run_views import stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import (
-    StepTerminalKind,
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.code_run_state import (
+    FAILED_REQUEST_FINISH_REASON,
+    CodeRunOutcome,
+    CodeRunRecord,
+    CodeRunSettlement,
+    InferenceAdmission,
+    InferencePhase,
+    InferenceTurnRecord,
+    code_run_source,
+    inference_public_id,
 )
-from perdura.kernel.run.display_name import run_displays
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.kernel.context.flag_rows import refused_inputs, waits_for_new_work
+from perdura.kernel.context.lost_inferences import damaged_inferences
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    DELEGATION,
+    INFERENCE,
+    context_of,
+    shown_inference,
+)
+from perdura.kernel.inbox.damaged_inputs import lost_inputs
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.run.display_name import InferenceDisplays
+from perdura.primitive.identities import ContextId, InferenceAddress
 
-_FAILED_TERMINALS = frozenset({StepTerminalKind.FAILED, StepTerminalKind.ERROR})
-_UNRECOVERED_PHASES = frozenset({RunPhase.FAILED, RunPhase.CANCELLED})
+_UNRECOVERED_PHASES = frozenset({InferencePhase.FAILED, InferencePhase.CANCELLED})
+
+
+class AttentionReadPort(ContextHistoryPort, Protocol):
+    def require_available(self, context_id: ContextId) -> None:
+        """Refuse, with the cause, a Context whose owner is known to have failed."""
+        ...
+
 
 type ContextOpenedAt = Callable[[ContextId], float | None]
 """When this Host run last opened a Context, or None while it has not."""
@@ -66,13 +97,13 @@ class _Occurrence:
     kind: AttentionKind
     severity: RuntimeDiagnosticSeverity
     context_id: ContextId | None
-    run_id: RunId | None
-    run_name: str | None
+    inference_id: InferenceAddress | None
+    inference_name: str | None
     subject: str
     summary: str
     occurred_at: float | None
-    step_seq: int | None
-    step_id: StepId | None
+    code_run_number: int | None
+    code_run_id: str | None
     unavailable_context_id: ContextId | None = None
     cause: ContextUnavailableCause | None = None
     plugins: tuple[str, ...] = ()
@@ -88,14 +119,14 @@ type _GroupKey = tuple[str, str, AttentionKind, str]
 
 
 async def build_attention_view(
-    runtime: ContextHistoryPort,
+    runtime: AttentionReadPort,
     *,
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
     limit: int,
     host_runtime_id: str | None,
     context_opened_at: ContextOpenedAt = _never_opened,
     context_id: ContextId | None = None,
-    run_id: RunId | None = None,
+    inference_id: InferenceAddress | None = None,
 ) -> tuple[AttentionGroupView, ...]:
     """Collect what needs handling across every Context, newest occurrence first.
 
@@ -105,7 +136,7 @@ async def build_attention_view(
     if limit < 1:
         raise ValueError(
             "build_attention_view: limit must be >= 1; "
-            f"actual={limit!r} context_id={context_id!r} run_id={run_id!r}"
+            f"actual={limit!r} context_id={context_id!r} inference_id={inference_id!r}"
         )
     diagnostics = tuple(
         record
@@ -124,7 +155,15 @@ async def build_attention_view(
 
     for selected_context_id in selected_context_ids:
         try:
-            state = await runtime.snapshot(selected_context_id)
+            runtime.require_available(selected_context_id)
+            found, inference_id = await runtime.read(
+                selected_context_id,
+                partial(
+                    _context_occurrences,
+                    diagnostics=diagnostics,
+                    inference_id=inference_id,
+                ),
+            )
         except ContextRuntimeUnavailableError as error:
             # An owner that cannot open, or whose parent cannot, is itself
             # something to handle; it never hides every other Context.
@@ -136,7 +175,7 @@ async def build_attention_view(
                             record
                             for record in diagnostics
                             if record.context_id == selected_context_id
-                            and record.run_id is None
+                            and record.inference_id is None
                             and record.code
                             is RuntimeDiagnosticCode.CONTEXT_OWNER_FAILED
                         ),
@@ -146,19 +185,15 @@ async def build_attention_view(
             observed_context_ids.add(selected_context_id)
             continue
         observed_context_ids.add(selected_context_id)
-        occurrences.extend(
-            await to_thread.run_sync(
-                _context_occurrences, state, selected_context_id, diagnostics
-            )
-        )
+        occurrences.extend(found)
 
-    if context_id is None and run_id is None:
+    if context_id is None and inference_id is None:
         occurrences.extend(_unclaimed_diagnostics(diagnostics, observed_context_ids))
 
     selected = (
         occurrences
-        if run_id is None
-        else [item for item in occurrences if item.run_id == run_id]
+        if inference_id is None
+        else [item for item in occurrences if item.inference_id == inference_id]
     )
     groups = _collapse(selected)
     groups.sort(
@@ -176,94 +211,158 @@ def _still_true(
     if record.context_id is None:
         return host_runtime_id is not None and record.host_runtime_id == host_runtime_id
     if record.code is RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED:
+        if host_runtime_id is not None and record.host_runtime_id != host_runtime_id:
+            # A later Host run may leave the Context at rest and never open it.
+            return False
         opened_at = context_opened_at(record.context_id)
         return opened_at is None or opened_at < record.occurred_at
     return True
 
 
 def _context_occurrences(
-    state: ContextState,
-    context_id: ContextId,
+    rows: ContextRows,
+    *,
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
-) -> list[_Occurrence]:
-    run_names = {
-        str(run.invocation.run_id): display.name for run, display in run_displays(state)
-    }
+    inference_id: InferenceAddress | None,
+) -> tuple[list[_Occurrence], InferenceAddress | None]:
+    """What this Context needs handled, and the shown address of `inference_id`."""
+
+    inferences = _Inferences(rows)
     occurrences = [
-        occurrence
-        for step in state.steps
-        for occurrence in _step_occurrences(
-            state, step, context_id=context_id, run_names=run_names
-        )
+        *_code_run_occurrences(rows, inferences),
+        *_inference_occurrences(rows, inferences),
+        *_diagnostic_occurrences(rows, inferences, diagnostics),
+        *_waiting_occurrences(rows),
     ]
-    occurrences.extend(
-        _diagnostic_occurrences(
-            diagnostics,
-            context_id=context_id,
-            run_names=run_names,
-            run_phases={run.invocation.run_id: run.phase for run in state.runs},
-            step_index={step.step_id: int(step.seq) for step in state.steps},
-        )
+    superseded = _superseded(rows, inferences)
+    selected = None if inference_id is None else inferences.at(inference_id)
+    return (
+        [
+            replace(occurrence, superseded=True)
+            # An input still waits however much succeeded beside it.
+            if occurrence.kind is not AttentionKind.INPUT_WAITS
+            and superseded(occurrence)
+            else occurrence
+            for occurrence in occurrences
+        ],
+        inference_id if selected is None else inference_public_id(selected.origin),
     )
-    superseded = _superseded(state)
-    return [
-        replace(occurrence, superseded=True) if superseded(occurrence) else occurrence
-        for occurrence in occurrences
-    ]
 
 
-def _superseded(state: ContextState) -> Callable[[_Occurrence], bool]:
-    """Whether a later Run of this Context succeeded after an occurrence.
+class _Inferences:
+    """The Inferences the failures of one Context name, each read once."""
 
-    A Run succeeded when it settled succeeded, or when it has not failed or
-    been cancelled and its latest Step completed: a conversation's Run that
-    answered its message and waits for the next one. A Run-owned occurrence is
-    superseded by such a Run admitted after its own; one without a Run by such
-    a Run that completed after it.
+    def __init__(self, rows: RowReader) -> None:
+        self._rows = rows
+        self._displays = InferenceDisplays(rows)
+        self._held: dict[str, InferenceAdmission | None] = {}
+        self._names: dict[str, str] = {}
+
+    def at(self, address: InferenceAddress | None) -> InferenceAdmission | None:
+        if address is None:
+            return None
+        if address not in self._held:
+            self._held[address] = shown_inference(self._rows, address)
+        return self._held[address]
+
+    def phase(self, address: InferenceAddress | None) -> InferencePhase | None:
+        admission = self.at(address)
+        lifecycle = None if admission is None else admission.lifecycle
+        return None if lifecycle is None else lifecycle.phase
+
+    def name(self, address: InferenceAddress | None) -> str | None:
+        admission = self.at(address)
+        if admission is None:
+            return None
+        identity = str(admission.origin.operation_id)
+        if identity not in self._names:
+            self._names[identity] = self._displays.of(admission).name
+        return self._names[identity]
+
+    def number(self, address: InferenceAddress) -> int | None:
+        """Where it stands in the order the Context admitted them."""
+
+        admission = self.at(address)
+        return (
+            None
+            if admission is None
+            else self._rows.number(INFERENCE, str(admission.origin.operation_id))
+        )
+
+
+def _superseded(
+    rows: RowReader, inferences: _Inferences
+) -> Callable[[_Occurrence], bool]:
+    """Whether a later Inference of this Context succeeded after an occurrence.
+
+    An Inference succeeded when it settled succeeded, or when it has not failed
+    or been cancelled and its latest CodeRun succeeded: a conversation that
+    answered its message and waits for the next one. An occurrence an Inference
+    owns is superseded by one admitted after it; one without an Inference by
+    one that completed after it.
     """
-    position = {run.invocation.run_id: index for index, run in enumerate(state.runs)}
-    latest: dict[RunId, StepProjection] = {}
-    for step in state.steps:
-        if step.terminal is not None:
-            latest[step.run_id] = step
-    succeeded: list[tuple[int, float | None]] = []
-    for index, run in enumerate(state.runs):
-        if run.phase is RunPhase.SUCCEEDED:
-            succeeded.append(
-                (index, None if run.settled_at is None else float(run.settled_at))
-            )
-            continue
-        step = latest.get(run.invocation.run_id)
-        if (
-            run.phase not in _UNRECOVERED_PHASES
-            and step is not None
-            and step.terminal is not None
-            and step.terminal.kind is StepTerminalKind.COMPLETED
-        ):
-            succeeded.append(
-                (index, None if step.terminal_at is None else float(step.terminal_at))
-            )
-    last_success = max((index for index, _ in succeeded), default=-1)
-    last_completed = max((at for _, at in succeeded if at is not None), default=None)
+    last = _last_success(rows)
 
     def superseded(occurrence: _Occurrence) -> bool:
-        if occurrence.run_id is not None:
-            own = position.get(occurrence.run_id)
-            return own is not None and own < last_success
+        if last is None:
+            return False
+        number, completed_at = last
+        if occurrence.inference_id is not None:
+            own = inferences.number(occurrence.inference_id)
+            return own is not None and own < number
         return (
-            last_completed is not None
-            and occurrence.occurred_at is not None
-            and occurrence.occurred_at < last_completed
+            occurrence.occurred_at is not None and occurrence.occurred_at < completed_at
         )
 
     return superseded
+
+
+def _last_success(rows: RowReader) -> tuple[int, float] | None:
+    """The newest Inference that succeeded, and when it completed."""
+
+    before: int | None = None
+    while page := rows.sound(
+        INFERENCE, RowPage(before=before, limit=1, newest_first=True)
+    ):
+        before, admission = page[0]
+        lifecycle = admission.lifecycle
+        if lifecycle is None or lifecycle.phase in _UNRECOVERED_PHASES:
+            continue
+        if (
+            lifecycle.phase is InferencePhase.SUCCEEDED
+            and lifecycle.settled_at is not None
+        ):
+            return before, float(lifecycle.settled_at)
+        for record, settlement in _newest_code_runs(
+            rows, str(admission.origin.operation_id)
+        ):
+            if settlement is None or record.settled_at is None:
+                continue
+            if settlement.outcome is CodeRunOutcome.SUCCEEDED:
+                return before, float(record.settled_at)
+            break
+    return None
+
+
+def _newest_code_runs(
+    rows: RowReader, source: str
+) -> Iterator[tuple[CodeRunRecord, CodeRunSettlement | None]]:
+    """The CodeRuns of one source, newest first, each with its end."""
+
+    before: int | None = None
+    while page := rows.page(
+        CODE_RUN_RECORD,
+        RowPage(lookup=("source", source), before=before, limit=1, newest_first=True),
+    ):
+        before, record = page[0]
+        yield record, rows.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
 
 
 def _recency(group: AttentionGroupView) -> tuple[float, int]:
     # A group with no clock sorts oldest rather than jumping to the top.
     return (
         float("-inf") if group.last_occurred_at is None else group.last_occurred_at,
-        -1 if group.latest_step_seq is None else group.latest_step_seq,
+        -1 if group.latest_code_run_number is None else group.latest_code_run_number,
     )
 
 
@@ -272,7 +371,7 @@ def _collapse(occurrences: list[_Occurrence]) -> list[AttentionGroupView]:
     for occurrence in occurrences:
         key = (
             "" if occurrence.context_id is None else str(occurrence.context_id),
-            "" if occurrence.run_id is None else str(occurrence.run_id),
+            "" if occurrence.inference_id is None else str(occurrence.inference_id),
             occurrence.kind,
             occurrence.subject,
         )
@@ -288,15 +387,15 @@ def _group(members: list[_Occurrence]) -> AttentionGroupView:
         kind=newest.kind,
         severity=_worst_severity(members),
         context_id=newest.context_id,
-        run_id=newest.run_id,
-        run_name=newest.run_name,
+        inference_id=newest.inference_id,
+        inference_name=newest.inference_name,
         subject=newest.subject,
         summary=newest.summary,
         occurrence_count=len(members),
         first_occurred_at=min(clocks) if clocks else None,
         last_occurred_at=max(clocks) if clocks else None,
-        latest_step_seq=newest.step_seq,
-        latest_step_id=newest.step_id,
+        latest_code_run_number=newest.code_run_number,
+        latest_code_run_id=newest.code_run_id,
         unavailable_context_id=newest.unavailable_context_id,
         cause=newest.cause,
         plugins=newest.plugins or None,
@@ -322,16 +421,16 @@ def _unavailable_occurrence(
         kind=AttentionKind.CONTEXT_UNAVAILABLE,
         severity=RuntimeDiagnosticSeverity.ERROR,
         context_id=context_id,
-        run_id=None,
-        run_name=None,
+        inference_id=None,
+        inference_name=None,
         subject=cause.value,
         summary=(
             f"Context {error.context_id} cannot open: {cause.value}"
             + (f" ({', '.join(plugins)})" if plugins else "")
         ),
         occurred_at=None,
-        step_seq=None,
-        step_id=None,
+        code_run_number=None,
+        code_run_id=None,
         unavailable_context_id=error.context_id,
         cause=cause,
         plugins=plugins,
@@ -341,7 +440,7 @@ def _unavailable_occurrence(
 def _occurrence_order(occurrence: _Occurrence) -> tuple[float, int]:
     return (
         float("-inf") if occurrence.occurred_at is None else occurrence.occurred_at,
-        -1 if occurrence.step_seq is None else occurrence.step_seq,
+        -1 if occurrence.code_run_number is None else occurrence.code_run_number,
     )
 
 
@@ -352,124 +451,254 @@ def _worst_severity(members: list[_Occurrence]) -> RuntimeDiagnosticSeverity:
     return RuntimeDiagnosticSeverity.WARNING
 
 
-def _step_failure_outstanding(state: ContextState, step: StepProjection) -> bool:
-    if state.run(step.run_id).phase is RunPhase.SUCCEEDED:
-        return False
-    if step.terminal is not None and step.terminal.kind is StepTerminalKind.COMPLETED:
-        return False
-    step_seq = int(step.seq)
-    return not any(
-        other.run_id == step.run_id
-        and int(other.seq) > step_seq
-        and other.terminal is not None
-        and other.terminal.kind is StepTerminalKind.COMPLETED
-        for other in state.steps
+def _outstanding_failures(
+    rows: RowReader, inferences: _Inferences
+) -> tuple[CodeRunFact, ...]:
+    """The failed CodeRuns nothing of their own source recovered, by number.
+
+    A CodeRun's source is its Inference, or the subscription that submitted it.
+    """
+
+    sources = {
+        code_run_source(record)
+        for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
+        if (record := rows.get(CODE_RUN_RECORD, code_run_id)) is not None
+    }
+    outstanding: list[CodeRunFact] = []
+    for source in sources:
+        for record, settlement in _newest_code_runs(rows, source):
+            if settlement is None:
+                continue
+            if settlement.outcome is CodeRunOutcome.SUCCEEDED:
+                break
+            fact = code_run_fact(rows, record)
+            if fact.failed and not _succeeded_after(
+                inferences.at(fact.inference_id), fact
+            ):
+                outstanding.append(fact)
+    return tuple(sorted(outstanding, key=lambda fact: fact.number))
+
+
+def _succeeded_after(admission: InferenceAdmission | None, fact: CodeRunFact) -> bool:
+    # An Inference may end while its CodeRuns still run; it recovered only the
+    # failures it could have read.
+    lifecycle = None if admission is None else admission.lifecycle
+    return (
+        lifecycle is not None
+        and lifecycle.phase is InferencePhase.SUCCEEDED
+        and (
+            lifecycle.settled_at is None
+            or fact.settled_at is None
+            or lifecycle.settled_at > fact.settled_at
+        )
     )
 
 
-def _step_occurrences(
-    state: ContextState,
-    step: StepProjection,
-    *,
-    context_id: ContextId,
-    run_names: dict[str, str],
+def _code_run_occurrences(
+    rows: RowReader, inferences: _Inferences
 ) -> list[_Occurrence]:
-    if not _step_failure_outstanding(state, step):
-        return []
-    operations = state.operations.submitted_by_step(step.step_id)
-    occurred_at = _last_terminal_clock(operations)
-    step_seq = int(step.seq)
     found: list[_Occurrence] = []
-    if step.execution is not None:
-        for tool_call in step.execution.tool_calls:
-            if tool_call.error is None:
-                continue
-            found.append(
-                _Occurrence(
-                    kind=AttentionKind.TOOL_FAILURE,
-                    severity=RuntimeDiagnosticSeverity.ERROR,
-                    context_id=context_id,
-                    run_id=step.run_id,
-                    run_name=run_names.get(str(step.run_id)),
-                    subject=tool_call.tool_name,
-                    summary=tool_call.error,
-                    # The Tool call carries a duration, not a wall clock, so the
-                    # owning Step's syscall clock dates it — the same clock its
-                    # Step error would be dated by.
-                    occurred_at=occurred_at,
-                    step_seq=step_seq,
-                    step_id=step.step_id,
-                )
-            )
-    terminal = step.terminal
-    if not found and terminal is not None and terminal.kind in _FAILED_TERMINALS:
-        summary = (
-            terminal.kind.value
-            if terminal.error is None
-            else terminal.error.developer.summary
+    for fact in _outstanding_failures(rows, inferences):
+        occurrence = _Occurrence(
+            kind=AttentionKind.OPERATION_FAILURE,
+            severity=RuntimeDiagnosticSeverity.ERROR,
+            context_id=fact.context_id,
+            inference_id=fact.inference_id,
+            inference_name=inferences.name(fact.inference_id),
+            subject="",
+            summary="",
+            occurred_at=fact.settled_at,
+            code_run_number=fact.number,
+            code_run_id=str(fact.code_run_id),
         )
-        error = terminal.error
-        model_failure = None if error is None else error.model_failure
+        archived = archived_code_run(rows, str(fact.code_run_id))
+        if archived is not None:
+            found.extend(_released_occurrences(archived, fact.turn, occurrence))
+            continue
+        # What its code raised is not listed: the submitting model reads it and
+        # answers it.
+        found.extend(
+            replace(occurrence, subject=operation.name, summary=operation.error_summary)
+            for operation in stated_operations(rows, fact)
+            if operation.error_summary is not None
+        )
+    return found
+
+
+def _released_occurrences(
+    archived: ArchivedCodeRun,
+    turn: InferenceTurnRecord | None,
+    occurrence: _Occurrence,
+) -> tuple[_Occurrence, ...]:
+    """What stood in attention for a Step when its build stopped.
+
+    Its failed calls, or else the error it ended with. What the upgrade itself
+    settled asked for nothing before: a Step it closed holds no error, and the
+    Operations it closed are not among the recorded calls.
+    """
+
+    failed = tuple(
+        replace(occurrence, subject=call.name, summary=call.error)
+        for call in archived.tool_calls
+        if call.error is not None
+    )
+    if failed or archived.error is None:
+        return failed
+    request = (
+        turn
+        if turn is not None and turn.finish_reason == FAILED_REQUEST_FINISH_REASON
+        else None
+    )
+    return (
+        replace(
+            occurrence,
+            kind=AttentionKind.CODE_RUN_ERROR,
+            subject=archived.error.summary,
+            summary=archived.error.summary,
+            error_category=archived.error.category,
+            failure_code=archived.error.failure_code,
+            provider_code=ProviderErrorCode(request.failure_codes[-1])
+            if request is not None and request.failure_codes
+            else None,
+            attempts=None if request is None else len(request.usages),
+        ),
+    )
+
+
+def _inference_occurrences(
+    rows: RowReader, inferences: _Inferences
+) -> list[_Occurrence]:
+    """The native Inferences that failed.
+
+    A released build listed the failed Step of a Run, never the Run itself.
+    """
+
+    found: list[_Occurrence] = []
+    for admission in rows.sound_where(INFERENCE, "phase", InferencePhase.FAILED.value):
+        lifecycle = admission.lifecycle
+        error = None if lifecycle is None else lifecycle.failure
+        if lifecycle is None or error is None or admission.origin.run_id is not None:
+            continue
+        inference_id = inference_public_id(admission.origin)
+        failure = error.model_failure
         found.append(
             _Occurrence(
-                kind=AttentionKind.STEP_ERROR,
+                kind=AttentionKind.INFERENCE_ERROR,
                 severity=RuntimeDiagnosticSeverity.ERROR,
-                context_id=context_id,
-                run_id=step.run_id,
-                run_name=run_names.get(str(step.run_id)),
-                subject=summary,
-                summary=summary,
-                occurred_at=occurred_at,
-                step_seq=step_seq,
-                step_id=step.step_id,
-                error_category=None if error is None else error.category.value,
-                failure_code=None
-                if error is None or error.failure_code is None
-                else str(error.failure_code),
-                provider_code=None if model_failure is None else model_failure.code,
-                attempts=None if model_failure is None else model_failure.attempts,
+                context_id=admission.context_id,
+                inference_id=inference_id,
+                inference_name=inferences.name(inference_id),
+                subject=error.developer.summary,
+                summary=error.developer.summary,
+                occurred_at=lifecycle.settled_at,
+                code_run_number=None,
+                code_run_id=None,
+                error_category=error.category.value,
+                provider_code=None if failure is None else failure.code,
+                attempts=None if failure is None else failure.attempts,
             )
         )
     return found
 
 
-def _diagnostic_outstanding(
-    record: RuntimeDiagnosticRecord, *, run_phases: dict[RunId, RunPhase]
-) -> bool:
-    if record.severity is not RuntimeDiagnosticSeverity.ERROR:
-        return True
-    if record.run_id is None:
-        return True
-    return run_phases.get(record.run_id) is not RunPhase.SUCCEEDED
+def _why_it_waits(rows: RowReader, entry: InboxEntry, damage: StoredRowInvalid) -> str:
+    if damage.kind == DELEGATION.name:
+        return "What a delegated task sent back is not used"
+    if waits_for_new_work(rows, entry):
+        return (
+            "An input waits until the Agent works again: write it a new message, "
+            "and it reads both"
+        )
+    return "An input of the Agent is not answered, for its permissions are unknown"
+
+
+def _waiting_occurrences(rows: RowReader) -> list[_Occurrence]:
+    """What starts nothing until a damaged record reads again, by that record."""
+
+    waits: list[tuple[StoredRowInvalid, float | None, str]] = [
+        (damage, float(entry.at), _why_it_waits(rows, entry, damage))
+        for entry, damage in refused_inputs(rows)
+    ]
+    waits += [
+        (damage, None, "An input of the Agent is not answered")
+        for damage in lost_inputs(rows)
+    ]
+    held = {damage.key for damage, _at, _what in waits}
+    waits += [
+        (damage, None, "What this inference took and did not answer was asked again")
+        for damage in damaged_inferences(rows)
+        if damage.key not in held
+    ]
+    waits += [
+        (record, None, "What a delegated task sends back will not be used")
+        for _number, record in rows.readable(
+            DELEGATION, RowPage(lookup=DELEGATION.unfinished)
+        )
+        if isinstance(record, StoredRowInvalid) and record.key not in held
+    ]
+    return [
+        _Occurrence(
+            kind=AttentionKind.INPUT_WAITS,
+            severity=RuntimeDiagnosticSeverity.ERROR,
+            context_id=context_of(rows).context_id,
+            inference_id=None,
+            inference_name=None,
+            subject=damage.key,
+            summary=f"{what}: the stored {damage.kind} {damage.key} is damaged",
+            occurred_at=at,
+            code_run_number=None,
+            code_run_id=None,
+        )
+        for damage, at, what in waits
+    ]
 
 
 def _diagnostic_occurrences(
+    rows: RowReader,
+    inferences: _Inferences,
     diagnostics: tuple[RuntimeDiagnosticRecord, ...],
-    *,
-    context_id: ContextId,
-    run_names: dict[str, str],
-    run_phases: dict[RunId, RunPhase],
-    step_index: dict[StepId, int],
 ) -> list[_Occurrence]:
-    return [
-        _Occurrence(
-            kind=AttentionKind.DIAGNOSTIC,
-            severity=record.severity,
-            context_id=context_id,
-            run_id=record.run_id,
-            run_name=run_names.get(str(record.run_id)),
-            subject=record.code.value,
-            summary=record.summary,
-            occurred_at=record.occurred_at,
-            step_seq=None if record.step_id is None else step_index.get(record.step_id),
-            step_id=record.step_id,
-            diagnostic_code=record.code,
-            provider_code=_provider_code(record),
+    context_id = context_of(rows).context_id
+    found: list[_Occurrence] = []
+    for record in diagnostics:
+        if record.context_id != context_id:
+            continue
+        # An Inference's Operation names it under its public address.
+        ran = (
+            None
+            if record.operation_id is None
+            else rows.sound_row(INFERENCE, str(record.operation_id))
         )
-        for record in diagnostics
-        if record.context_id == context_id
-        and _diagnostic_outstanding(record, run_phases=run_phases)
-    ]
+        inference_id = (
+            record.inference_id if ran is None else inference_public_id(ran.origin)
+        )
+        if (
+            record.severity is RuntimeDiagnosticSeverity.ERROR
+            and inferences.phase(inference_id) is InferencePhase.SUCCEEDED
+        ):
+            continue
+        code_run = (
+            None
+            if record.code_run_id is None
+            else rows.get(CODE_RUN_RECORD, str(record.code_run_id))
+        )
+        found.append(
+            _Occurrence(
+                kind=AttentionKind.DIAGNOSTIC,
+                severity=record.severity,
+                context_id=context_id,
+                inference_id=inference_id,
+                inference_name=inferences.name(inference_id),
+                subject=record.code.value,
+                summary=record.summary,
+                occurred_at=record.occurred_at,
+                code_run_number=None if code_run is None else code_run.seq,
+                code_run_id=record.code_run_id,
+                diagnostic_code=record.code,
+                provider_code=_provider_code(record),
+            )
+        )
+    return found
 
 
 def _unclaimed_diagnostics(
@@ -481,13 +710,13 @@ def _unclaimed_diagnostics(
             kind=AttentionKind.DIAGNOSTIC,
             severity=record.severity,
             context_id=record.context_id,
-            run_id=record.run_id,
-            run_name=None,
+            inference_id=record.inference_id,
+            inference_name=None,
             subject=record.code.value,
             summary=record.summary,
             occurred_at=record.occurred_at,
-            step_seq=None,
-            step_id=record.step_id,
+            code_run_number=None,
+            code_run_id=record.code_run_id,
             diagnostic_code=record.code,
             provider_code=_provider_code(record),
         )
@@ -506,15 +735,4 @@ def _provider_code(record: RuntimeDiagnosticRecord) -> ProviderErrorCode | None:
         return None
 
 
-def _last_terminal_clock(operations: tuple[OperationRecord, ...]) -> float | None:
-    clocks = [
-        float(operation.terminal_at)
-        for operation in operations
-        if operation.terminal_at is not None
-    ]
-    if not clocks:
-        return None
-    return max(clocks)
-
-
-__all__ = ["ContextOpenedAt", "build_attention_view"]
+__all__ = ["AttentionReadPort", "ContextOpenedAt", "build_attention_view"]

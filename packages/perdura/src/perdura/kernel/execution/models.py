@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from enum import StrEnum, unique
 from hashlib import sha256
-from typing import Annotated, Literal, NewType, Self
+from typing import Annotated, NewType, Self
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
@@ -34,7 +33,6 @@ from perdura.kernel.execution.step_sentences import AgentSentence
 from perdura.kernel.run.boundary_refusal import RunBoundaryRefusal
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -93,9 +91,7 @@ class CancellationModeOrigin(StrEnum):
 class StepTerminalKind(StrEnum):
     """How one durable Step ended, as its materialized record states it.
 
-    The same distinction `StepExitKind` draws at the Command boundary, at the
-    boundary that reads the settled Step. `FAILED` is the Agent-correctable
-    terminal: the Run stays alive and takes another Step unless the
+    `FAILED` is the Agent-correctable terminal: the Run stays alive and takes another Step unless the
     no-progress limit ends it through that Step's own transition. `ERROR` is
     the terminal that ends the Task -- with `task.failed`, or with
     `task.cancelled` when the Task had already entered `CANCELLING` -- so no
@@ -169,25 +165,18 @@ class StepError(BaseModel):
     # None for an ordinary Python bug that names no tracked call, and for
     # every kernel-refusal location that carries no Agent code line at all.
     invoked_name: str | None = None
-    # REJECTION-CONTRACT-004: the reference set of this Step's own code -- the
-    # literal dotted attribute-call targets a static walk of its canonical_code
-    # named, in source order, deduplicated
-    # (perdura.abi.tool.documentation_snapshot.canonical_code_attribute_call_targets).
-    # Derived at the same boundary and for the same reason as invoked_name
-    # above: canonical_code is in hand there, and carrying the bounded names it
-    # yields lets the pure guide layer render each undisclosed contract without
-    # reaching across to another Message. The code itself is deliberately not
-    # carried -- StepExecutionRecord.canonical_code is its one authority, and an
-    # unbounded string has no business on every failure fact. Empty for a
-    # kernel refusal, and for any failure whose Step code could not be walked.
+    # The literal dotted attribute-call targets a recorded Step's code named,
+    # in source order. Only Step-era failures carry them; kept so those
+    # records decode. Empty for a kernel refusal.
     referenced_call_targets: tuple[str, ...] = ()
     # HOLD-001/HOLD-003: for a refused Task boundary, every WorkItem
     # holding it, why each one does, and the action class each admits.
     # Both texts above are rendered from this value by the refusing admission
     # point; nothing reads it back out of that prose. None for every other
     boundary_refusal: RunBoundaryRefusal | None = None
-    # The Step's `return` was not taken (`return_not_taken`): the block ran and
-    # the return failed at its own line. Read instead of either text.
+    # The Step's `return` was not taken because the Step printed or showed
+    # output its Agent has not read: the block ran and the return failed at its
+    # own line. Read instead of either text.
     return_not_taken: bool = False
     # EXPFAIL-AUTH-001: the producer stated `agent_sentence` from typed fields (a
     # domain outcome, not a bug); the report words the failure as that sentence.
@@ -263,23 +252,8 @@ class StepTextOutput(BaseModel):
     total_characters: Annotated[int, Field(ge=0)] = 0
     body_ref: PythonValueRef | None = None
     # The content digest of the whole printed text, set by the one constructor
-    # of a folded output. A display that omitted nothing is the whole text, so
-    # `whole_text_sha256` derives it from the display; absent on a folded
-    # record written before this field.
+    # of a folded output; absent on a folded record written before this field.
     content_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
-
-    def whole_text_sha256(self) -> str:
-        """The content identity of everything the Step printed.
-
-        A folded record written before `content_sha256` has none; its body
-        reference stands in, which no other Step's output shares.
-        """
-
-        if self.content_sha256 is not None:
-            return self.content_sha256
-        if self.body_ref is None:
-            return text_sha256(self.display)
-        return text_sha256(f"body:{self.body_ref.python_value_id}")
 
     @model_validator(mode="before")
     @classmethod
@@ -352,9 +326,8 @@ class StepExecutionFacts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     canonical_code: str = Field(min_length=1)
-    # ParsedAgentCompletion.summary for the completion that produced
-    # canonical_code, from the same parse. None means the completion carried
-    # no intent line, which parse_agent_completion permits; it is not unknown.
+    # The text beside the call that produced canonical_code. None means the
+    # completion carried no intent line; it is not unknown.
     # Non-empty and may span lines; a one-line surface escapes and bounds it.
     intent_summary: str | None = None
     # ModelCompletion.reasoning_content verbatim, from the same completion
@@ -499,76 +472,3 @@ class StepTerminal(BaseModel):
             and interruption is not None
             and not interruption.execution.code_began
         )
-
-
-def sorted_handle_types(handle_types: Iterable[str]) -> tuple[str, ...]:
-    """A set of Handle type names in the one order every process agrees on."""
-
-    return tuple(sorted(set(handle_types)))
-
-
-HandleTypeNames = Annotated[tuple[str, ...], AfterValidator(sorted_handle_types)]
-
-
-@unique
-class StepExitKind(StrEnum):
-    """How one Step's execution ended, as the exit Command states it.
-
-    The two failure members are not degrees of the same thing. `FAILED` is the
-    Agent-correctable terminal: the Task stays alive and takes another Step
-    unless the no-progress limit ends it through that Step's own transition.
-    `ERROR` is the terminal that ends the Task -- with `task.failed`, or with
-    `task.cancelled` when the Task had already entered `CANCELLING` -- so no
-    later Step of that Task exists to read it.
-    `RecordStepExit._validate_task_message_id` refuses a `StepErroredExit`
-    whose transition is not `TaskFailAfterStep`.
-    """
-
-    COMPLETED = "completed"
-    FAILED = "failed"
-    ERROR = "error"
-    CANCELLED = "cancelled"
-
-
-class StepCompletedExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.COMPLETED]
-    output: StepOutput
-
-
-class StepFailedExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.FAILED]
-    error: StepError
-    origin: StepFailureOrigin = StepFailureOrigin.LIVE
-    interruption: StepInterruptionEvidence | None = None
-
-    @model_validator(mode="after")
-    def _validate_interruption(self) -> StepFailedExit:
-        interruption_expected = self.origin is StepFailureOrigin.RUNTIME_INTERRUPTED
-        if interruption_expected != (self.interruption is not None):
-            raise ValueError(
-                "StepFailedExit.interruption must be present exactly for "
-                "runtime_interrupted origin"
-            )
-        return self
-
-
-class StepErroredExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.ERROR]
-    error: StepError
-
-
-class StepCancelledExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.CANCELLED]
-    reason: CancellationReason
-    mode: CancellationMode
-    mode_origin: CancellationModeOrigin | None = None
-
-
-StepExit = Annotated[
-    StepCompletedExit | StepFailedExit | StepErroredExit | StepCancelledExit,
-    Field(discriminator="kind"),
-]

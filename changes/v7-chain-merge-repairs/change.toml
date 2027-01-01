@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-chain-merge-repairs"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member repairs names that sibling members of the Inference chain changed independently, so the integrated test branch type-checks."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "fa97554f35978a8d9b1ed0c7273d4ef36274ba80" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Code merged from the Inference lifecycle uses the execution settings names the configuration keys member introduced."
+acceptance = ["ty reports no error on the integrated test branch."]
+
+[change.contract.autonomy]
+allowed = ["Rename uses of renamed settings"]
+requires_confirmation = ["Changing behaviour"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use max_code_runs_without_progress where lifecycle code still reads the old name."

@@ -9,9 +9,9 @@ from unittest.mock import MagicMock
 from perdura.abi.execution.context import FilesystemCreationPort, FilesystemTargetPort
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     FilesystemRefusalAliases,
     ObjectPermissionRule,
@@ -77,7 +77,7 @@ def file_service_fixture(context: MagicMock, workdir: Path) -> Iterator[None]:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="File component fixture",
-        goal="Read actual allocated sources",
+        instructions="Read actual allocated sources",
     )
 
     @asynccontextmanager

@@ -9,10 +9,16 @@ import os
 import signal
 import socket
 import threading
-from collections.abc import AsyncGenerator, Callable, Iterator
-from contextlib import ExitStack, asynccontextmanager, closing
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from contextlib import (
+    AbstractAsyncContextManager,
+    ExitStack,
+    asynccontextmanager,
+    closing,
+)
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 import anyio
 import uvicorn
@@ -45,6 +51,10 @@ from perdura.infra.diagnostics.loop_watchdog import (
     install_task_dump_signal,
 )
 from perdura.infra.diagnostics.net_port import port_owner
+from perdura.infra.persistence.instance.store_layout import (
+    instance_remote_access_path,
+)
+from perdura.infra.persistence.instance.upgrade_backup import UpgradeStartRefused
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.resource.dashboard_assets import (
@@ -52,8 +62,8 @@ from perdura.infra.resource.dashboard_assets import (
     dashboard_bundle_issue,
 )
 from perdura.infra.runtime.execution.network_routes import (
-    RunSessionNetworkRouteResolver,
-    no_run_session_network_routes,
+    SessionNetworkRouteResolver,
+    no_session_network_routes,
 )
 from perdura.infra.runtime.host_restart import HostRestart, record_host_restart
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
@@ -76,6 +86,7 @@ from perdura.kernel.operation.task_group_support import (
     unwrap_lone_task_group_failure,
 )
 from perdura.primitive.startup_collection import settle_process_startup
+from starlette.applications import Starlette
 from uvicorn.server import HANDLED_SIGNALS
 
 _LISTEN_BACKLOG = 2048
@@ -103,9 +114,10 @@ async def open_host_server_state(
     plugin_package_roots: PluginPackageRootStore | None = None,
     shutdown_clock: ShutdownClock | None = None,
     app_shell_invocation: RunAppShellInvocation | None = None,
-    task_session_network_route_resolver: RunSessionNetworkRouteResolver = (
-        no_run_session_network_routes
+    task_session_network_route_resolver: SessionNetworkRouteResolver = (
+        no_session_network_routes
     ),
+    auto_install_dependencies: bool = True,
 ) -> AsyncGenerator[HostServerState]:
     """Acquire the resident services and remote-access resources atomically."""
 
@@ -156,13 +168,17 @@ async def open_host_server_state(
             watchdog.start()
             task_group.start_soon(watchdog.heartbeat)
             install_task_dump_signal(asyncio.get_running_loop())
-            async with factory.open_http(
-                config=None,
-                store_root=paths.instance_dir,
-                shutdown_deadline=shutdown_deadline,
-                shutdown_clock=shutdown_clock,
-                backend_server_state=backend_server_state,
-            ) as opened:
+            async with (
+                factory.open_http(
+                    config=None,
+                    store_root=paths.instance_dir,
+                    shutdown_deadline=shutdown_deadline,
+                    shutdown_clock=shutdown_clock,
+                    backend_server_state=backend_server_state,
+                    auto_install_dependencies=auto_install_dependencies,
+                ) as opened,
+                anyio.create_task_group() as closing_tasks,
+            ):
                 http_ready = active_startup().start(RuntimeStartupPhaseName.HTTP_READY)
                 try:
                     with anyio.CancelScope(shield=True):
@@ -173,9 +189,20 @@ async def open_host_server_state(
                     async with login_state_receiver:
                         login_state = await login_state_receiver.receive()
                     log_remote_access_prerequisite(login_state)
+                    # Only the Host that holds the Instance takes this over.
+                    await remote_listener.take_over(
+                        instance_remote_access_path(paths.instance_dir),
+                        opened.process_registry,
+                    )
+                    closing_tasks.start_soon(remote_listener.finish_closing)
                     http_ready.stop()
                     settle_process_startup()
                     active_startup().emit_host_spans()
+                    # It starts at the next turn of the loop, when the Host
+                    # has said that it is ready.
+                    task_group.start_soon(
+                        _load_beside_the_host, opened.provider_implementations
+                    )
                     yield HostServerState(
                         services=opened.services,
                         webhook_authenticator=opened.webhook_authenticator,
@@ -193,6 +220,8 @@ async def open_host_server_state(
                         await run_sync(watchdog.stop)
                         if opened.root_lease.available():
                             await run_sync(api_token.flush_devices)
+                    # Join the retry before the services close its process broker.
+                    closing_tasks.cancel_scope.cancel()
         finally:
             with anyio.CancelScope(shield=True):
                 await run_sync(watchdog.stop)
@@ -203,6 +232,22 @@ async def open_host_server_state(
             # its own cancellation.
             task_group.cancel_scope.cancel()
             logger.info("[api] host resources released")
+
+
+async def _load_beside_the_host(loads: tuple[Callable[[], object], ...]) -> None:
+    """Load what the first message needs on a thread no stop waits for."""
+
+    def run() -> None:
+        for load in loads:
+            try:
+                load()
+            except Exception:
+                logger.exception(
+                    "[api] a provider implementation did not load; the first "
+                    "request that needs it tries again"
+                )
+
+    threading.Thread(target=run, name="provider-implementations", daemon=True).start()
 
 
 def installed_dashboard_issue() -> str | None:
@@ -262,8 +307,8 @@ def _bind_failure(host: str, port: int, cause: OSError) -> RuntimeError:
         if occupant is None:
             return RuntimeError(
                 f"[api] location={location}; "
-                f"reason={host}:{port} is already in use by a process owned by "
-                f"another user; "
+                f"reason={host}:{port} is already in use by a process that could not "
+                f"be identified and may belong to another user; "
                 f"context=name it with "
                 f"'sudo lsof -nP -iTCP:{port} -sTCP:LISTEN', then stop it "
                 f"or {override}"
@@ -391,14 +436,15 @@ class HostServed:
 class _InstanceOpenCheck:
     """Open every ready Context once before readiness, then stop the server."""
 
-    def __init__(self) -> None:
+    def __init__(self, instance_root: Path) -> None:
+        self._instance_root = instance_root
         self.report: InstanceOpenReport | None = None
         self.finished = anyio.Event()
 
     async def run(self, server_state: HostServerState) -> None:
         try:
             self.report = await open_every_context(
-                server_state.services.plugin_library_runtime
+                server_state.services.plugin_library_runtime, self._instance_root
             )
         finally:
             self.finished.set()
@@ -407,6 +453,23 @@ class _InstanceOpenCheck:
         await self.finished.wait()
         logger.info("[api] Instance open check finished; stopping")
         server.should_exit = True
+
+
+@asynccontextmanager
+async def _open_or_refuse(
+    app: Starlette,
+    *,
+    lifespan: Callable[[Starlette], AbstractAsyncContextManager[None]],
+    refuse: Callable[[UpgradeStartRefused], None],
+) -> AsyncIterator[None]:
+    """Hand a refusal a person can act on to `refuse`, not to the server's log."""
+
+    async with contextlib.AsyncExitStack() as opened:
+        try:
+            await opened.enter_async_context(lifespan(app))
+        except UpgradeStartRefused as error:
+            refuse(error)
+        yield
 
 
 async def serve_bound_sockets(
@@ -422,21 +485,33 @@ async def serve_bound_sockets(
         raise ValueError("HTTP serving requires at least one bound listener")
     dashboard_port = sockets[0].getsockname()[1]
     shutdown_clock = ShutdownClock()
-    open_check = _InstanceOpenCheck() if check_and_stop else None
+    open_check = _InstanceOpenCheck(paths.instance_dir) if check_and_stop else None
+    refused: UpgradeStartRefused | None = None
+
+    def refuse(error: UpgradeStartRefused) -> None:
+        nonlocal refused
+        refused = error
+        server.should_exit = True
+
     app = await run_sync(
         partial(
             create_app,
             lifespan_context=partial(
-                host_http_lifespan,
-                open_server_state=partial(
-                    open_host_server_state,
-                    paths=paths,
-                    shutdown_deadline=shutdown_deadline,
-                    dashboard_port=dashboard_port,
-                    shutdown_clock=shutdown_clock,
+                _open_or_refuse,
+                lifespan=partial(
+                    host_http_lifespan,
+                    open_server_state=partial(
+                        open_host_server_state,
+                        paths=paths,
+                        shutdown_deadline=shutdown_deadline,
+                        dashboard_port=dashboard_port,
+                        shutdown_clock=shutdown_clock,
+                        auto_install_dependencies=not check_and_stop,
+                    ),
+                    after_open=None if open_check is None else open_check.run,
+                    on_ready=on_ready,
                 ),
-                after_open=None if open_check is None else open_check.run,
-                on_ready=on_ready,
+                refuse=refuse,
             ),
         )
     )
@@ -469,6 +544,8 @@ async def serve_bound_sockets(
             )
             await server.serve(sockets=sockets)
             lifeline_group.cancel_scope.cancel()
+    if refused is not None:
+        raise refused
     return HostServed(
         report=None if open_check is None else open_check.report,
         restart=shutdown_clock.restart,
@@ -484,14 +561,15 @@ def run_server_on_hosts(
     stop_on_stdin_eof: bool,
     check_and_stop: bool = False,
     on_bound: Callable[[int], None] | None = None,
-    on_ready: Callable[[], None] | None = None,
+    on_ready: Callable[[int], None] | None = None,
 ) -> HostServed:
     """Serve until stopped; return the open-check report and any restart reason."""
 
     sockets = bind_listen_sockets(hosts, port=port)
     try:
+        port = sockets[0].getsockname()[1]
         if on_bound is not None:
-            on_bound(sockets[0].getsockname()[1])
+            on_bound(port)
         return anyio.run(
             serve_bound_sockets,
             sockets,
@@ -499,7 +577,7 @@ def run_server_on_hosts(
             shutdown_deadline,
             stop_on_stdin_eof,
             check_and_stop,
-            on_ready,
+            None if on_ready is None else partial(on_ready, port),
         )
     finally:
         for listen_socket in sockets:

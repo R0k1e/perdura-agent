@@ -1,7 +1,7 @@
 """Operator sharing over explicit Context exports and shallow references."""
 
 from fastapi import APIRouter, Request
-from perdura.abi.context_reference import ExportedResource, ReferenceRecord
+from perdura.abi.context_reference import ExportedResource
 from perdura.api.http.boundary import invoke_application, request_call_context
 from perdura.api.http.deps import ApplicationServicesDep, DashboardMutationContextDep
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
@@ -9,6 +9,7 @@ from perdura.app.application_boundary import BoundarySourcePlane
 from perdura.contracts.dashboard.context_exports import (
     AttachContextReferenceRequest,
     DashboardContextExportsView,
+    DashboardContextReferenceView,
     PublishContextExportRequest,
 )
 from perdura.primitive.identities import ContextId, MessageId
@@ -51,7 +52,7 @@ async def publish_context_export(
 
 @router.post(
     "/{context_id}/references",
-    response_model=ReferenceRecord,
+    response_model=DashboardContextReferenceView,
     operation_id="dashboard.attach_context_reference",
 )
 async def attach_context_reference(
@@ -60,7 +61,7 @@ async def attach_context_reference(
     body: AttachContextReferenceRequest,
     services: ApplicationServicesDep,
     call: DashboardMutationContextDep,
-) -> ReferenceRecord:
+) -> DashboardContextReferenceView:
     return await invoke_application(
         request, services.context_exports.attach(call, ContextId(context_id), body)
     )

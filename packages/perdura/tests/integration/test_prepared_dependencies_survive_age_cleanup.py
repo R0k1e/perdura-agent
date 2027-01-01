@@ -18,8 +18,6 @@ from tools.perdura_development.scripts.validation.prepared_environment import (
     prepared_runtime_cache_lease,
 )
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 
 @pytest.mark.anyio
 async def test_old_prepared_bytes_are_new_to_their_consumer(tmp_path: Path) -> None:

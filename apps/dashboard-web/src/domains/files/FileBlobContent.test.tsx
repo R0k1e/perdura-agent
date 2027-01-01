@@ -75,7 +75,7 @@ it.each([["report.csv", "text/csv", "name,value\nalpha,1"], ["report.md", "text/
   await act(async () => root.unmount());
 });
 
-it("shows a JSON file in the Step code view with line numbers, colour and a wrap toggle", async () => {
+it("shows a JSON file in the CodeRun code view with line numbers, colour and a wrap toggle", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("Blob", NodeBlob);
   class BlobUrl extends URL { static createObjectURL = () => "blob:json"; static revokeObjectURL = vi.fn(); }

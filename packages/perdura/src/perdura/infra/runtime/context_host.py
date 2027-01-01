@@ -10,6 +10,7 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.app.context_actor_access import (
     ContextChangeSubscription,
     ContextLogAdvanceSubscription,
+    ready_context_entry,
 )
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
@@ -17,14 +18,11 @@ from perdura.app.context_transport_preparation import ContextTransportPreparatio
 from perdura.app.plugin.catalog import PluginInstanceRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.context.change_coverage import (
-    ContextChangeCursor,
-    ContextReadSnapshot,
-)
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.webhooks import InstanceWebhookState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
@@ -58,7 +56,7 @@ class ContextHostRuntime:
     conversations: ContextConversationDispatcher
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance.state
 
     def command_time(self) -> OccurredAt:
@@ -102,22 +100,24 @@ class ContextHostRuntime:
             if entry.phase is ContextProvisioningPhase.READY
         )
 
-    async def context_snapshot(self, context_id: ContextId) -> ContextState:
-        return await self.contexts.snapshot(context_id)
+    async def require_owner(self, context_id: ContextId) -> None:
+        await self.contexts.ensure_context(
+            ready_context_entry(self.state.contexts, context_id)
+        )
 
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        return await self.contexts.snapshot(context_id)
+    def require_available(self, context_id: ContextId) -> None:
+        self.contexts.require_available(context_id)
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return await self.contexts.current(context_id)
+    async def now(self, context_id: ContextId) -> ContextNow:
+        return await self.contexts.now(context_id)
 
-    async def read_snapshot(
-        self, context_id: ContextId, after: ContextChangeCursor | None
-    ) -> ContextReadSnapshot:
-        return await self.contexts.read_snapshot(context_id, after)
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self.contexts.read(context_id, question)
 
-    def resident_state(self, context_id: ContextId) -> ContextState:
-        return self.contexts.resident_state(context_id)
+    def now_at_once(self, context_id: ContextId) -> ContextNow:
+        return self.contexts.now_at_once(context_id)
 
     async def submit(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
@@ -172,13 +172,6 @@ class ContextHostRuntime:
         self, context_id: ContextId, position: LogPosition, *, limit: int
     ) -> MessageLogPage:
         return await self.contexts.read_after(context_id, position, limit=limit)
-
-    async def read_run_stream_after(
-        self, context_id: ContextId, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        return await self.contexts.read_run_stream_after(
-            context_id, position, limit=limit
-        )
 
     async def read_by_name(
         self,

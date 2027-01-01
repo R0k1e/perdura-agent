@@ -8,28 +8,16 @@ import pytest
 from fastapi import FastAPI, Request
 from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _harness
-from helpers.native_run_communication import families, prepared_interaction
 from helpers.workspace_folders import workspace_folder_policy
-from perdura.abi.execution.run_owned_operations import InteractionOperation
-from perdura.abi.execution.sandbox_policy import (
-    AlwaysAllowEntry,
-    ApprovalPolicy,
-    EscalationKind,
-)
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
-from perdura.abi.plugin.interaction_protocol import (
-    ApprovalDecision,
-    ApprovalResponse,
-    InteractionIntent,
-)
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
+    ExecutionEnvironmentBoundary,
+    ExecutionEnvironmentPermissionObject,
+    FilesystemPermissionObject,
     NetworkEndpointPermissionObject,
     NetworkNamespace,
-    PermissionConfiguration,
     PermissionLevel,
-    PermissionRequest,
-    PermissionRequiredError,
     PermissionRequirement,
     PluginBindingPermissionObject,
     PluginCatalogPermissionObject,
@@ -43,20 +31,12 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    normalize_vfs_error,
+from perdura.kernel.context.permissions import (
+    resolve_context_permissions,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.communication.interaction_commands import (
-    RESOLVE_INTERACTION,
-    ResolveInteraction,
-)
-from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId
 
 
 def _boundary(tmp_path, *, principal="operator"):
@@ -73,7 +53,11 @@ def _boundary(tmp_path, *, principal="operator"):
             provisioning=MagicMock(spec=ContextProvisioningService),
             folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
         )
-        context_settings = ContextSettingsUseCases(runtime, config, settings=settings)
+        context_settings = ContextSettingsUseCases(
+            runtime,
+            config,
+            settings=settings,
+        )
 
     app = FastAPI()
     app.include_router(router)
@@ -119,43 +103,73 @@ def _leaf_lineage(runtime):
     )
 
 
+_COMMAND = ExecutionEnvironmentPermissionObject(
+    instance_id=LOCAL_INSTANCE_ID,
+    context_id=ContextId("leaf"),
+    boundary=ExecutionEnvironmentBoundary.HOST,
+    principal_identity="501",
+)
+_ADDRESS = NetworkEndpointPermissionObject(
+    instance_id=LOCAL_INSTANCE_ID,
+    namespace=NetworkNamespace.HOST,
+    host="api.example.com",
+    port=443,
+)
+_FILE = FilesystemPermissionObject(
+    instance_id=LOCAL_INSTANCE_ID,
+    namespace=FilesystemNamespace.HOST,
+    owner_context_id=None,
+    path="/srv/notes.txt",
+)
+_EVERYTHING = AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID)
+
+
 @pytest.mark.anyio
-async def test_authored_object_read_does_not_authorize_another_target_or_mutation(
-    tmp_path,
+@pytest.mark.parametrize(
+    ("target", "level", "refusal"),
+    [
+        (_FILE, "none", "allow this: Host path '/srv/notes.txt'. Set the sandbox mode"),
+        (_ADDRESS, "none", "host endpoint api.example.com:443. Set the sandbox mode"),
+        (
+            _binding_requirement().object,
+            "read_write",
+            "Plugin 'email' in Context leaf. Set",
+        ),
+        (
+            _COMMAND,
+            "read_write",
+            "host execution as '501' in Context leaf. Set the sandbox",
+        ),
+        (_EVERYTHING, "read_write", "A rule cannot allow everything."),
+    ],
+    ids=["file", "address", "plugin", "command", "everything"],
+)
+async def test_a_rule_that_would_decide_nothing_is_refused_with_what_decides(
+    tmp_path, target, level, refusal
 ):
     app, runtime = _boundary(tmp_path)
-    requirement = _binding_requirement()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://native.test"
     ) as client:
         response = await client.patch(
             "/ui-api/v1/contexts/leaf/permissions",
-            headers={"Idempotency-Key": "exact-object"},
+            headers={"Idempotency-Key": "without-effect"},
             json={
                 "expected_revision": 0,
-                "permissions": {"rules": [_draft(requirement)]},
+                "permissions": {
+                    "rules": [
+                        {
+                            "object": target.model_dump(mode="json"),
+                            "level": level,
+                            "lifetime": "continuing",
+                        }
+                    ]
+                },
             },
         )
-    assert response.status_code == 200, response.text
-    leaf = runtime.states[ContextId("leaf")].record
-    assert len(runtime.commands) == 1
-    assert resolve_context_permissions(
-        _leaf_lineage(runtime), (requirement,), goal_epoch=leaf.permission_goal_epoch
-    ).permits_effect
-    stronger = requirement.model_copy(update={"level": PermissionLevel.READ_WRITE})
-    another = _binding_requirement(package="another-package")
-    decision = resolve_context_permissions(
-        _leaf_lineage(runtime),
-        (stronger, another),
-        goal_epoch=leaf.permission_goal_epoch,
-    )
-    assert decision.missing == (stronger,)
-    assert decision.denied == ()
-    assert not decision.permits_effect
-    assert all(
-        rule.owner_context_id == leaf.context_id
-        for rule in leaf.declarations.permissions.rules
-    )
+    assert response.status_code == 400, response.text
+    assert refusal in response.text
+    assert runtime.commands == []
 
 
 @pytest.mark.anyio
@@ -171,22 +185,21 @@ async def test_operator_replaces_an_existing_context_goal_through_metadata(tmp_p
             json={
                 "expected_revision": 0,
                 "title": "Leaf",
-                "goal": "Investigate the incident",
+                "instructions": "Investigate the incident",
             },
         )
     assert response.status_code == 200, response.text
-    assert response.json()["goal"] == "Investigate the incident"
+    assert response.json()["instructions"] == "Investigate the incident"
     assert response.json()["title"] == "Leaf"
     after = runtime.states[ContextId("leaf")].record
-    assert after.goal == "Investigate the incident"
+    assert after.instructions == "Investigate the incident"
     assert after.title == "Leaf"
     assert after.revision == before.revision + 1
-    assert after.goal_signature == before.goal_signature
     assert runtime.commands != []
 
 
 @pytest.mark.anyio
-async def test_full_configuration_preserves_the_operator_all_object_rule(tmp_path):
+async def test_a_block_of_everything_is_stored(tmp_path):
     app, runtime = _boundary(tmp_path)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://native.test"
@@ -202,7 +215,7 @@ async def test_full_configuration_preserves_the_operator_all_object_rule(tmp_pat
                             "object": AllPermissionObjects(
                                 instance_id=LOCAL_INSTANCE_ID
                             ).model_dump(mode="json"),
-                            "level": "read_write",
+                            "level": "none",
                             "lifetime": "continuing",
                         }
                     ]
@@ -211,30 +224,8 @@ async def test_full_configuration_preserves_the_operator_all_object_rule(tmp_pat
         )
     assert response.status_code == 200, response.text
     leaf = runtime.states[ContextId("leaf")].record
-    retained = PermissionConfiguration.model_validate(
-        leaf.declarations.permissions.model_dump(mode="json")
-    )
-    restored_leaf = leaf.model_copy(
-        update={
-            "declarations": leaf.declarations.model_copy(
-                update={"permissions": retained}
-            )
-        }
-    )
-    requirement = _binding_requirement(
-        package="another-package", level=PermissionLevel.READ_WRITE
-    )
-    decision = resolve_context_permissions(
-        ContextLineage(
-            nodes=(runtime.states[ContextId("parent")].record, restored_leaf)
-        ),
-        (requirement,),
-        goal_epoch=restored_leaf.permission_goal_epoch,
-    )
-    assert retained.rules
-    assert not decision.permits_effect
-    assert decision.missing == (requirement,)
-    assert decision.denied == ()
+    [rule] = leaf.declarations.permissions.rules
+    assert (rule.object, rule.level) == (_EVERYTHING, PermissionLevel.NONE)
 
 
 @pytest.mark.anyio
@@ -267,209 +258,38 @@ async def test_permission_authoring_cannot_forge_a_rule_owner_or_approval_origin
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "decision",
-    (ApprovalDecision.APPROVE, ApprovalDecision.ALWAYS, ApprovalDecision.DENY),
-)
-async def test_a_refusal_and_its_answer_keep_the_exact_object_and_level(
-    tmp_path, decision
-):
-    family, _communication, interactions = families(tmp_path)
-    requirement = _binding_requirement(
-        owner=family.context_id, level=PermissionLevel.READ_WRITE
-    )
-    with pytest.raises(PermissionRequiredError) as missing:
-        await interactions.require_permissions(
-            (requirement,), reason="Use this exact binding"
-        )
-    refused = normalize_vfs_error(
-        missing.value, "native-catalog", operation_id=OperationId("refused")
-    )
-    raw = refused.details["requestable_permissions"]
-    assert isinstance(raw, list) and len(raw) == 1
-    request = PermissionRequest.model_validate(raw[0])
-    assert request.requirements == (requirement,)
-    posted = await prepared_interaction(
-        interactions,
-        InteractionOperation.REQUEST_APPROVAL,
-        {
-            "channel_id": operator_channel_id(family.context_id),
-            "permissions": [request.model_dump(mode="json")],
-        },
-    )
-    assert (
-        MessageId(posted["request_message_id"]) == missing.value.request_message_ids[0]
-    )
-    command_id = CommandId("exact-object-answer")
-    await family.submit(
-        Command(
-            command_id=command_id,
-            name=RESOLVE_INTERACTION,
-            data=ResolveInteraction(
-                context_id=family.context_id,
-                run_id=family.run_id,
-                channel_id=operator_channel_id(family.context_id),
-                sender_endpoint_id=dashboard_endpoint_id(family.context_id),
-                request_message_id=MessageId(posted["request_message_id"]),
-                response_message_id=derive_message_id(command_id, 0),
-                response=ApprovalResponse(
-                    intent=InteractionIntent.APPROVAL, decision=decision
-                ),
-                policy_message_ids=()
-                if decision is ApprovalDecision.DENY
-                else (derive_message_id(command_id, 1),),
-                secret_bindings=(),
-                occurred_at=family.clock(),
-            ),
-        )
-    )
-    record = family.state.record
-    resolved = resolve_context_permissions(
-        ContextLineage(nodes=(record,)),
-        (requirement,),
-        goal_epoch=record.permission_goal_epoch,
-    )
-    assert record.declarations.permissions.rules == ()
-    assert not resolved.permits_effect
-    assert resolved.missing == (requirement,)
-    other = _binding_requirement(
-        package="another-package",
-        owner=family.context_id,
+async def test_a_catalog_rule_is_stored_and_the_catalog_needs_none(tmp_path):
+    app, runtime = _boundary(tmp_path)
+    requirement = PermissionRequirement(
+        object=PluginCatalogPermissionObject(
+            instance_id=LOCAL_INSTANCE_ID, catalog_identity="plugins"
+        ),
         level=PermissionLevel.READ_WRITE,
     )
-    assert resolve_context_permissions(
-        ContextLineage(nodes=(record,)),
-        (other,),
-        goal_epoch=record.permission_goal_epoch,
-    ).missing == (other,)
-
-
-@pytest.mark.anyio
-async def test_a_binding_rule_does_not_reach_another_enabling_context(tmp_path):
-    app, runtime = _boundary(tmp_path)
-    requirement = _binding_requirement(level=PermissionLevel.READ_WRITE)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://native.test"
     ) as client:
         response = await client.patch(
             "/ui-api/v1/contexts/leaf/permissions",
-            headers={"Idempotency-Key": "binding-owner"},
+            headers={"Idempotency-Key": "catalog"},
             json={
                 "expected_revision": 0,
                 "permissions": {"rules": [_draft(requirement)]},
             },
         )
     assert response.status_code == 200, response.text
-    another = _binding_requirement(
-        owner=ContextId("parent"), level=PermissionLevel.READ_WRITE
-    )
-    assert resolve_context_permissions(
-        _leaf_lineage(runtime),
-        (another,),
-        goal_epoch=runtime.states[ContextId("leaf")].record.permission_goal_epoch,
-    ).missing == (another,)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "requirement",
-    (
-        PermissionRequirement(
-            object=NetworkEndpointPermissionObject(
-                instance_id=LOCAL_INSTANCE_ID,
-                namespace=NetworkNamespace.HOST,
-                host="api.example.com",
-                port=443,
-            ),
-            level=PermissionLevel.READ_WRITE,
-        ),
-        PermissionRequirement(
-            object=PluginCatalogPermissionObject(
-                instance_id=LOCAL_INSTANCE_ID, catalog_identity="plugins"
-            ),
-            level=PermissionLevel.READ_WRITE,
-        ),
-    ),
-)
-async def test_stored_rule_does_not_decide_network_or_catalog_authority(
-    tmp_path, requirement
-):
-    app, runtime = _boundary(tmp_path)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://native.test"
-    ) as client:
-        response = await client.patch(
-            "/ui-api/v1/contexts/leaf/permissions",
-            headers={"Idempotency-Key": "authored-parity"},
-            json={
-                "expected_revision": 0,
-                "permissions": {"rules": [_draft(requirement)]},
-            },
-        )
-    assert response.status_code == 200, response.text
-    operator = runtime.states[ContextId("leaf")].record
-    available = resolve_context_permissions(
-        _leaf_lineage(runtime),
-        (requirement,),
-        goal_epoch=operator.permission_goal_epoch,
-    )
-    assert available.permits_effect
-    assert available.missing == ()
-    assert available.denied == ()
-    if isinstance(requirement.object, NetworkEndpointPermissionObject):
-        confined = _leaf_lineage(runtime).model_copy(
-            update={"network": False, "approval": ApprovalPolicy.NEVER}
-        )
-        denied = resolve_context_permissions(
-            confined,
-            (requirement,),
-            goal_epoch=operator.permission_goal_epoch,
-        )
-        assert denied.denied == (requirement,)
-        assert denied.missing == ()
-        other = requirement.model_copy(
+    goal_epoch = runtime.states[ContextId("leaf")].record.permission_goal_epoch
+    for identity in ("plugins", "another-catalog"):
+        asked = requirement.model_copy(
             update={
                 "object": requirement.object.model_copy(
-                    update={"host": "other.example.com"}
+                    update={"catalog_identity": identity}
                 )
             }
         )
         assert resolve_context_permissions(
-            confined, (other,), goal_epoch=operator.permission_goal_epoch
-        ).denied == (other,)
-        allowed = confined.model_copy(
-            update={
-                "always_allow": (
-                    AlwaysAllowEntry(
-                        kind=EscalationKind.NETWORK,
-                        target=f"{requirement.object.host}:{requirement.object.port}",
-                    ),
-                )
-            }
-        )
-        assert resolve_context_permissions(
-            allowed,
-            (requirement,),
-            goal_epoch=operator.permission_goal_epoch,
+            _leaf_lineage(runtime), (asked,), goal_epoch=goal_epoch
         ).permits_effect
-        assert resolve_context_permissions(
-            allowed, (other,), goal_epoch=operator.permission_goal_epoch
-        ).denied == (other,)
-        return
-    other = requirement.model_copy(
-        update={
-            "object": requirement.object.model_copy(
-                update={"catalog_identity": "another-catalog"}
-            )
-        }
-    )
-    catalog = resolve_context_permissions(
-        _leaf_lineage(runtime),
-        (other,),
-        goal_epoch=operator.permission_goal_epoch,
-    )
-    assert catalog.permits_effect
-    assert catalog.missing == ()
 
 
 @pytest.mark.anyio
@@ -499,9 +319,9 @@ async def test_native_configuration_rejects_a_retired_task_scope_without_writing
     [
         {},
         {"title": None},
-        {"goal": None},
+        {"instructions": None},
         {"title": " "},
-        {"goal": " "},
+        {"instructions": " "},
         {"args": {"source": "foreign"}},
         {"parent_context_id": "foreign"},
     ],

@@ -107,7 +107,7 @@ const setupConfigData: DashboardSetupConfigView = {
         api_base: "",
         api_key_ref: "CODEX_SUBSCRIPTION",
         stream: true,
-        context_window: 0,
+        context_window: 128000,
         input_price_per_1m: 0,
         output_price_per_1m: 0,
         args: {},
@@ -159,7 +159,7 @@ const writeSetupConfigMock = vi.fn(
         api_base: model.api_base ?? "",
         api_key_ref: `PERDURA_MODEL_${model.model_id.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()}_API_KEY`,
         stream: true,
-        context_window: 0,
+        context_window: 128000,
         input_price_per_1m: 0,
         output_price_per_1m: 0,
         args: model.args ?? {},
@@ -474,7 +474,7 @@ describe("SetupDemoPage", () => {
           api_base: "",
           api_key_ref: "CODEX_SUBSCRIPTION",
           stream: true,
-          context_window: 0,
+          context_window: 128000,
           input_price_per_1m: 0,
           output_price_per_1m: 0,
           args: {},
@@ -656,7 +656,7 @@ describe("SetupDemoPage", () => {
       default_model_id: first.models.default_model_id,
       models: first.models.models.map((model) => ({
         model_id: model.model_id, model_name: model.model_name, protocol: model.protocol, api_base: "", api_key_ref: "",
-        stream: true, context_window: 0, input_price_per_1m: 0, output_price_per_1m: 0, args: {}, reasoning_effort: null,
+        stream: true, context_window: 128000, input_price_per_1m: 0, output_price_per_1m: 0, args: {}, reasoning_effort: null,
       })),
     };
     await click(startButton(container));

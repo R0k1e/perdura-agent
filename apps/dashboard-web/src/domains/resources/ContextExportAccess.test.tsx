@@ -21,7 +21,7 @@ afterEach(async () => {
   connection.available = true;
 });
 
-async function render(runId: string | null = null, resourceId = "report-file") {
+async function render(inferenceId: string | null = null, resourceId = "report-file") {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const entry = { context_id: "source", export_id: "quarterly-report", resource_id: "report-file", version: "version-1", content_digest: "a".repeat(64), label: "Quarterly report" };
   const fetch = vi.fn(async (_input: RequestInfo | URL) => Response.json({ context_id: "source", exports: [entry], references: [] }));
@@ -32,7 +32,7 @@ async function render(runId: string | null = null, resourceId = "report-file") {
   document.body.append(container);
   root = createRoot(container);
   const open = vi.fn();
-  await act(async () => root?.render(<QueryClientProvider client={queryClient}><ContextExportAccess target={{ connectionId: "remote", contextId: "source", runId }} resourceId={resourceId} /></QueryClientProvider>));
+  await act(async () => root?.render(<QueryClientProvider client={queryClient}><ContextExportAccess target={{ connectionId: "remote", contextId: "source", inferenceId }} resourceId={resourceId} /></QueryClientProvider>));
   await untilSettled(queryClient);
   return { container, fetch, open };
 }

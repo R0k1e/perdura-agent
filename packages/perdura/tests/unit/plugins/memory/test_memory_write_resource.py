@@ -17,10 +17,11 @@ from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.memory_records import MemoryConceptType
 from perdura.plugins.builtin.llm_wiki.memory_driver import MemoryDriver, WriteMemoryTool
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 
 _CONTEXT_ID = ContextId("memory-resource")
 _RUN_ID = RunId("5108f9d23165f7c82ef400de")
+_OPERATION_ID = OperationId("memory-call")
 _VANISHED = "/path/to/deleted/transcript.md"
 
 
@@ -37,6 +38,7 @@ class _KernelCtx:
     memory_runtime: MemoryRuntime | None
     context_id: ContextId = _CONTEXT_ID
     run_id: RunId = _RUN_ID
+    operation_id: OperationId = _OPERATION_ID
     context_lineage: tuple[ContextId, ...] = (_CONTEXT_ID,)
     workspace_context_id: ContextId | None = None
 

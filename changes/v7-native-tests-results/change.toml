@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-tests-results"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. M2 migrates script return expressions and directly read execution records outside the suspend, Mailbox, old-record fixture and Step-only behavior groups."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "37c93fdccc2feb943123c57be98b496548e2919c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Tests of Python execution and persistent bindings use the native terminal expression and still run with the legacy path selected."
+acceptance = ["The migrated tests pass on both paths, retaining their assertions about returned values, recorded calls, namespace bindings and Host isolation.", "The scripted server ends a native inference explicitly after its final result, without consuming a later scripted turn."]
+
+[change.contract.autonomy]
+allowed = ["Migrate the affected test scripts and shared scripted inference helpers."]
+requires_confirmation = ["Changing product code or a decision listed in the v7 plan."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Migrate an initial coherent cohort of execution tests using the explicit terminal expression helper. Verify both execution paths and preserve observable evidence."

@@ -13,11 +13,11 @@ vi.mock("./contextQueries", () => ({ useContextDetailQuery: () => ({ data: undef
 
 it("keeps the feed's filters and item scope addressable in the Records page", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const target = { connectionId: "local", contextId: "research", runId: null };
+  const target = { connectionId: "local", contextId: "research", inferenceId: null };
   const navigate = vi.fn(); const container = document.createElement("div"); const root = createRoot(container);
   const client = new QueryClient();
-  await act(async () => root.render(<QueryClientProvider client={client}><WorkHistoryRoute target={target} focus={{ kind: "history", filter: "steps", range: "week", workItemId: "review", eventId: null }} onNavigate={navigate} /></QueryClientProvider>));
-  expect(records.selection).toMatchObject({ filter: "steps", range: "week", workItemId: "review" });
+  await act(async () => root.render(<QueryClientProvider client={client}><WorkHistoryRoute target={target} focus={{ kind: "history", filter: "code_runs", range: "week", workItemId: "review", eventId: null }} onNavigate={navigate} /></QueryClientProvider>));
+  expect(records.selection).toMatchObject({ filter: "code_runs", range: "week", workItemId: "review" });
   await act(async () => records.onSelection?.({ filter: "results", range: "today", workItemId: "review", eventId: null }));
   expect(navigate).toHaveBeenLastCalledWith(target, "records", { kind: "history", filter: "results", range: "today", workItemId: "review", eventId: null });
   const parent = container.querySelector<HTMLAnchorElement>(".personal-history-scope a:last-of-type");

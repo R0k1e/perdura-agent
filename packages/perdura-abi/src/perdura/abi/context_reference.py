@@ -15,21 +15,6 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-class ContextReferenceView(BaseModel):
-    """An authorized resource link with Context-level creation provenance."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    reference_id: MessageId
-    owner_context_id: ContextId
-    source_context_id: ContextId
-    export_id: ExportId
-    mode: ReferenceMode
-    version: MessageId | None
-    label: str = Field(min_length=1)
-    origin_context_id: ContextId | None = None
-
-
 class ReferenceRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

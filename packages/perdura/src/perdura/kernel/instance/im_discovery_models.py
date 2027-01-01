@@ -1,4 +1,8 @@
-"""Bounded Instance-owned references for the first unbound IM message."""
+"""Bounded Instance-owned references for IM messages that wait to be delivered.
+
+A conversation without a destination keeps its first message only. A bound one
+keeps those that wait for the end of a send there, in the order they came.
+"""
 
 from __future__ import annotations
 
@@ -74,6 +78,7 @@ class IMDiscoveryHeader(BaseModel):
     reserved_bytes: int = Field(strict=True, gt=0)
     packet_digest: ResourceDigest
     attachment_digests: tuple[ResourceDigest, ...] = ()
+    behind_a_send: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _validate_source_identity(self) -> Self:
@@ -94,7 +99,8 @@ class IMDiscoveryHeader(BaseModel):
 
     def same_slot(self, other: IMDiscoveryHeader) -> bool:
         return (
-            self.account == other.account
+            not (self.behind_a_send or other.behind_a_send)
+            and self.account == other.account
             and self.profile_id == other.profile_id
             and self.chat_id == other.chat_id
         )

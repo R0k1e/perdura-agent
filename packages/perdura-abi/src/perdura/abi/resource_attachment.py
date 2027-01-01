@@ -36,13 +36,3 @@ class SubmittedResource(ResourceAttachment):
     """A result's immutable resource and the location it was submitted from."""
 
     location: ResourceLocation | None = None
-
-
-def context_input_attachments(
-    resource_ids: tuple[ResourceId, ...],
-) -> tuple[ResourceAttachment, ...]:
-    """Project creation inputs onto the existing private attachment capability."""
-    return tuple(
-        ResourceAttachment(resource_id=resource_id, name="content")
-        for resource_id in resource_ids
-    )

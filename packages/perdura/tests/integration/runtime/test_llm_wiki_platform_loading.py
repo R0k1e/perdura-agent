@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 from helpers.builtin_plugins import register_builtin_plugin
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -26,6 +25,3 @@ def test_llm_wiki_loads_through_the_builtin_plugin_boundary() -> None:
     assert len(statuses) == 1
     assert statuses[0].status is PluginLoadStatus.LOADED, statuses[0].diagnostics
     assert sorted(registry.memory_providers) == ["llm-wiki"]
-
-
-pytestmark = pytest.mark.contract_family("runtime.memory")

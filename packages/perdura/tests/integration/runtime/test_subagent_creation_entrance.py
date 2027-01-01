@@ -8,44 +8,28 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import yaml
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import wait_for_context_state, wait_for_parked
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
+    NATIVE_REPORT_FILE_NAME,
     SCRIPTED_MODEL_ID,
-    STEP_REPORT_FILE_PREFIX,
     configure_local_provider,
     execute_python_turn,
-    written_report_return,
-    written_report_turn,
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.ablation import AblationLevel
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
-from perdura.sdk import ContextId as SDKContextId
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
-
-pytestmark = pytest.mark.contract_family("public.api")
 
 _RUNTIME_MODE = {"surface_kind": "web-browser"}
 _MANAGEMENT = {
     "AgentHandle.send",
-    "AgentHandle.result",
     "AgentHandle.cancel",
-    "AgentHandle.pause",
-    "AgentHandle.resume",
-    "AgentHandle.close",
+    "AgentHandle.reopen",
     "AgentHandle.history",
 }
 _COLLECT = """
@@ -59,7 +43,7 @@ def _items(value, key):
         return value[key]
     return getattr(value, key)
 
-catalog = await me.context.capabilities()
+catalog = await me.capabilities()
 tools = catalog["tools"]
 tool_names = sorted(
     (str(row["module"]) + "." + str(row["name"])) if row.get("module") else str(row["name"])
@@ -82,11 +66,11 @@ agents_handle_methods = sorted(_name(method) for method in _items(agent_handle, 
 modules = sorted(str(name) for name in tools["module_nodes"])
 enabled = (await workspace.settings.read())["subagents_enabled"]
 """
-_CHILD_GOAL = "Return the ready token."
-# The rendered binding, as it appears inside a JSON inference payload. The
-# parent's own code does not contain this line, so the child's turn stays on
-# the child.
-_CHILD_MARKER = json.dumps(f'me.goal = "{_CHILD_GOAL}"')[1:-1]
+_CHILD_INSTRUCTIONS = "Tell the parent the ready token."
+# The child's instructions section, as it appears inside a JSON inference
+# payload. The parent's own code does not contain this heading, so the child's
+# turns stay on the child.
+_CHILD_MARKER = json.dumps(f"instructions]\n{_CHILD_INSTRUCTIONS}")[1:-1]
 _REPORT = """
 report = {
     "tool_names": tool_names,
@@ -101,38 +85,34 @@ report = {
     "outcome": outcome,
 }
 """
-# man() writes the page as this Step's output, so the report file belongs to
-# the following Step. A returned goal lets Perdura close the workspace, and a
-# settings patch requires it to stay open, so the runs we still patch park.
-_PARK = execute_python_turn(
-    "Recording the report and parking.",
+# man() writes the page as this CodeRun's output, so a following CodeRun of
+# the same inference writes the report. The inference then ends with a reply
+# that calls no tool, so the Context parks and stays open for the settings
+# patches below.
+_WRITE = execute_python_turn(
+    "Recording the report.",
     "import json\n"
     "from pathlib import Path\n"
-    f'(Path(me.agentdir) / f"{STEP_REPORT_FILE_PREFIX}{{me.step}}.json")'
-    '.write_text(json.dumps(report), encoding="utf-8")\n'
-    "await suspend()\n",
+    f'(Path(me.agentdir) / "{NATIVE_REPORT_FILE_NAME}")'
+    '.write_text(json.dumps(report), encoding="utf-8")\n',
 )
+_WRITTEN = "The report is written."
 # The child needs its own sandbox and a model turn, so how long it takes is the
-# machine's, not the Step's. Wait for it the documented way: register the wait
-# and park, then read the settled result in the Run its readiness wakes. That
-# wake is the one admission the turns below reserve for it.
+# machine's. The parent's code ends after creating it, and the test reads the
+# child through a later inference once the child's own inference returned.
 _START = execute_python_turn(
-    "Starting one child and waiting for its result.",
+    "Starting one child.",
     f"""
-child = await agents.create({_CHILD_GOAL!r}, returns=str)
+child = await agents.create({_CHILD_INSTRUCTIONS!r})
 child_id = str(child.context_id)
-item = await work.create("Read the child result", done_when="the child result was read")
-await item.start()
-await item.wait(child)
-await suspend()
 """,
 )
+_STARTED = "The child is starting."
 _BEFORE = execute_python_turn(
     "Reading the settled child and recording the creation entrance.",
     """
 entrance = None
-outcome = await child.result()
-await item.cancel()
+outcome = (await child.state())["instructions"]
 """
     + _COLLECT
     + _REPORT,
@@ -145,7 +125,7 @@ try:
     await agents.create("unused")
 except Exception as error:
     entrance = type(error).__name__
-outcome = await child.result()
+outcome = (await child.state())["instructions"]
 child_id = None
 """
     + _COLLECT
@@ -171,22 +151,23 @@ outcome = None
     + _COLLECT
     + _REPORT,
 )
-_CHILD = execute_python_turn("Returning the requested value.", 'return "ready"')
-# Personal declares no return shape, so its report Step ends with a bare return.
-_PERSONAL_REPORT = execute_python_turn(
-    "Recording the report and returning.",
-    written_report_return("report", return_value=None),
-)
+_CHILD = execute_python_turn("Recording the ready token.", '"ready"')
+_CHILD_DONE = "The ready token is recorded."
 _PARENT_TURNS = (
     _START,
+    _STARTED,
     _BEFORE,
-    _PARK,
+    _WRITE,
+    _WRITTEN,
     _HIDDEN,
-    _PARK,
+    _WRITE,
+    _WRITTEN,
     _RESTORED,
-    written_report_turn(),
+    _WRITE,
+    _WRITTEN,
     _PERSONAL,
-    _PERSONAL_REPORT,
+    _WRITE,
+    _WRITTEN,
 )
 
 
@@ -201,13 +182,45 @@ def _strings(value: object) -> Iterator[str]:
             yield from _strings(item)
 
 
+def _blocks(text: str) -> dict[str, str]:
+    """The entries of a catalog text by name, each with all that stands inside it."""
+
+    named = re.compile(r"(?m)^(?:module |primitive )?(\w[^:(\n]*\b).*(?:\n[ ].*)*")
+    return {block[1]: block[0] for block in named.finditer(text)}
+
+
+def _updates(payload: object) -> list[str]:
+    """What the catalog updates of a request say, in reading order."""
+
+    return [
+        change
+        for text in _strings(payload)
+        for update in re.findall(r"(?ms)^\[e_\w+ update\]\n(.*?)(?=\n\n\[e_|\Z)", text)
+        for change in update.split("\n\n")
+        if change.startswith("[Capabilities]")
+    ]
+
+
+def _catalog(payload: object) -> dict[str, str]:
+    """The catalog as the Agent reads it: what was sent first, then each update.
+
+    An update replaces the earlier text of its name, and a withdrawal ends it.
+    """
+
+    sent = next(text for text in _strings(payload) if "[Capabilities]\n" in text)
+    body = sent.partition("[Capabilities]\n")[2]
+    catalog = _blocks(re.split(r"\n\[", body, maxsplit=1)[0])
+    for change in _updates(payload):
+        withdrawn = re.fullmatch(r"\[Capabilities\] (.+) withdrawn", change)
+        if withdrawn:
+            del catalog[withdrawn[1]]
+        else:
+            catalog |= _blocks(change.removeprefix("[Capabilities]\n"))
+    return catalog
+
+
 def _catalog_body(payload: object) -> str:
-    sections = [text for text in _strings(payload) if "[Capabilities]\n" in text]
-    assert sections, payload
-    # Later turns keep one catalog and then quote earlier code. Read the
-    # catalog only, so a hidden entrance is not counted from that quotation.
-    body = sections[-1].partition("[Capabilities]\n")[2]
-    return re.split(r"\n\[", body, maxsplit=1)[0]
+    return "\n".join(_catalog(payload).values())
 
 
 def _calls(payload: object) -> set[str]:
@@ -263,62 +276,52 @@ def _field(document: dict[str, object], key: str) -> dict[str, object]:
     return found
 
 
-def _configure(root: Path, level: AblationLevel) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    instance_config_path(root).write_text(
-        yaml.safe_dump({"runtime": {"ablation": {"level": level.value}}}),
-        encoding="utf-8",
-    )
-
-
 @pytest.mark.anyio
-@pytest.mark.parametrize("level", [AblationLevel.FULL, AblationLevel.MINUS_PI], ids=str)
 async def test_hiding_the_creation_entrance_keeps_existing_child_management(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
     isolated_home = tmp_path / "home"
     isolated_home.mkdir()
     monkeypatch.setenv("HOME", str(isolated_home))
-    _configure(store_root, level)
+    store_root.mkdir(parents=True, exist_ok=True)
     with GoalRoutedInferenceServer(_PARENT_TURNS) as inference:
-        inference.enqueue_for(_CHILD_MARKER, _CHILD)
+        inference.enqueue_for(_CHILD_INSTRUCTIONS, _CHILD)
+        inference.enqueue_for(_CHILD_INSTRUCTIONS, _CHILD_DONE)
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Inspect the creation entrance.",
+                    instructions="Inspect the creation entrance.",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("subagents-entrance-worker"),
             )
             assert isinstance(created, Success), created
             parent_id = str(created.unwrap().context_id)
-            # The first Run parks waiting for the child. Its readiness wakes the
-            # second Run, which records the report and parks again.
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=parent_id,
-                predicate=lambda snapshot: len(snapshot.runs) >= 2
-                and snapshot.runs[-1].phase is RunPhase.WAITING,
-                what="the Run the child's result wakes to park",
+            # The parent's opening inference creates the child and parks.
+            await wait_for_parked(host_server_state(host.app), context_id=parent_id)
+            (child_id,) = host_server_state(
+                host.app
+            ).services.runtime.state.contexts.descendant_context_ids(
+                ContextId(parent_id)
             )
+            child = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(child_id),
+                predicate=lambda snapshot: run_outcome(snapshot).status
+                is not RunOutcomeStatus.PENDING,
+                what="the child's inference",
+            )
+            assert run_outcome(child).status is RunOutcomeStatus.RETURNED
+            assert run_outcome(child).output == "ready"
+            await converse(host, parent_id, "Read the settled child.")
             before = await host.read(
                 read_written_json_object,
                 ContextId(parent_id),
                 context="creation entrance before",
             )
-            child_id = str(before["child_id"])
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=child_id,
-                predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
-                what="the child's goal",
-            )
-            child = await host.sdk.contexts.completion(SDKContextId(child_id))
-            assert isinstance(child, Success), child
-            assert child.unwrap().status is ContextGoalStatus.RETURNED
-            assert child.unwrap().output == "ready"
+            assert before["child_id"] == str(child_id)
 
             default_document = await host.http.get(
                 "/ui-api/v1/settings/instance",
@@ -414,7 +417,8 @@ async def test_hiding_the_creation_entrance_keeps_existing_child_management(
     assert "agents" in _names(before, "modules")
     assert "agents" in _names(hidden, "modules")
     assert hidden["entrance"] in {"NameError", "AttributeError"}
-    assert hidden["outcome"] == "ready"
+    assert before["outcome"] == _CHILD_INSTRUCTIONS
+    assert hidden["outcome"] == _CHILD_INSTRUCTIONS
     assert before["enabled"] is True
     assert hidden["enabled"] is False
     assert restored["enabled"] is True
@@ -429,7 +433,12 @@ async def test_hiding_the_creation_entrance_keeps_existing_child_management(
     shown_calls = _calls(shown)
     assert "agents.create" in shown_calls
     assert _calls(concealed) == shown_calls - {"agents.create"}
-    assert _calls(shown_again) == shown_calls
+    assert _catalog(shown_again) == _catalog(shown)
+    (hiding,) = _updates(concealed)
+    (_, showing) = _updates(shown_again)
+    assert list(_blocks(hiding.removeprefix("[Capabilities]\n"))) == ["agents"]
+    assert "AgentHandle" in hiding
+    assert showing == f"[Capabilities]\n{_catalog(shown)['agents']}"
     personal_calls = _calls(personal_prompt)
     assert "open" in _unsigned_module_tools(personal_prompt, "workspace")
     assert "agents.create" not in personal_calls

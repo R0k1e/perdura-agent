@@ -15,6 +15,7 @@ import subprocess
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from enum import StrEnum
+from functools import partial
 from typing import Protocol
 
 import anyio
@@ -29,10 +30,16 @@ from perdura.contracts.dashboard.backend import (
 from pydantic import BaseModel, ConfigDict
 
 from .command import (
+    TailscaleCommandRunner,
+    end_process,
     extract_tailscale_authorization_url,
     run_tailscale_command,
 )
-from .tailscale_funnel import TailscaleFunnelController, TailscaleFunnelTarget
+from .tailscale_funnel import (
+    TailscaleFunnelController,
+    TailscaleFunnelState,
+    TailscaleFunnelTarget,
+)
 
 TAILSCALE_UP_ARGV: tuple[str, ...] = ("tailscale", "up")
 
@@ -44,8 +51,8 @@ class TailscaleAuthenticationState(StrEnum):
     AUTHENTICATED = "authenticated"
     NEEDS_LOGIN = "needs-login"
     NOT_RUNNING = "not-running"
-    UNAVAILABLE = "unavailable"
     MALFORMED = "malformed"
+    UNAVAILABLE = "unavailable"
 
 
 class RemoteLoginState(BaseModel):
@@ -55,6 +62,7 @@ class RemoteLoginState(BaseModel):
     login_url: str | None = None
     failure: RemoteAccessReason | None = None
     login_name: str | None = None
+    enable_failure: RemoteAccessReason | None = None
 
 
 class TailscaleAuthenticationObservation(BaseModel):
@@ -62,10 +70,8 @@ class TailscaleAuthenticationObservation(BaseModel):
     signed-in account, when authenticated. `login_name` is always the account
     for the current authentication state, not a leftover from a prior read.
 
-    `detail` carries the CLI's own output for a failed read, unchanged,
-    because that text is the evidence an operator needs and translating or
-    summarizing it destroys it. It is empty for every other state, whose
-    conclusion needs no evidence beyond itself.
+    `detail` carries the CLI's diagnostic or the reason its output could
+    not be read. It is empty when the reported state speaks for itself.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -146,21 +152,21 @@ def parse_tailscale_login_name(payload: Mapping[str, object]) -> str | None:
     return login_name
 
 
-async def read_tailscale_authentication_state() -> TailscaleAuthenticationObservation:
-    """Read the daemon's verdict only after the command has finished."""
-    try:
-        returncode, stdout, stderr = await run_tailscale_command(
-            ("tailscale", "status", "--json"), raise_on_timeout=True
-        )
-    except TimeoutError as exc:
-        return TailscaleAuthenticationObservation(
-            state=TailscaleAuthenticationState.UNAVAILABLE,
-            detail=str(exc),
-        )
-    if returncode != 0 and not stdout.strip():
+async def read_tailscale_authentication_state(
+    command_runner: TailscaleCommandRunner = run_tailscale_command,
+) -> TailscaleAuthenticationObservation:
+    """The single authority on whether the Tailscale daemon is answering.
+
+    A stopped daemon is distinct from an observation that cannot establish
+    whether access is open. Keep the CLI evidence for both.
+    """
+
+    returncode, stdout, stderr = await command_runner(("tailscale", "status", "--json"))
+    if returncode == 124 or (returncode != 0 and not stdout.strip()):
         diagnostic = stderr.strip().casefold()
         no_daemon = (
-            diagnostic.startswith("failed to connect to local tailscale")
+            returncode != 124
+            and diagnostic.startswith("failed to connect to local tailscale")
             and "appears to be running" not in diagnostic
         )
         return TailscaleAuthenticationObservation(
@@ -187,10 +193,7 @@ async def read_tailscale_authentication_state() -> TailscaleAuthenticationObserv
         if state is TailscaleAuthenticationState.AUTHENTICATED
         else None
     )
-    detail = stderr.strip() or None if returncode else None
-    return TailscaleAuthenticationObservation(
-        state=state, login_name=login_name, detail=detail
-    )
+    return TailscaleAuthenticationObservation(state=state, login_name=login_name)
 
 
 def login_state_from_observation(
@@ -210,20 +213,28 @@ def login_state_from_observation(
         return RemoteLoginState(
             phase=RemoteLoginPhase.READY,
             login_name=observation.login_name,
+            enable_failure=(
+                current.enable_failure
+                if current.phase is RemoteLoginPhase.READY
+                else None
+            ),
         )
-    if current.phase is RemoteLoginPhase.WAITING:
+    if current.phase in (RemoteLoginPhase.WAITING, RemoteLoginPhase.FAILED):
         return current
-    if observation.state is TailscaleAuthenticationState.NEEDS_LOGIN:
-        return RemoteLoginState()
-    reason = {
-        TailscaleAuthenticationState.NOT_RUNNING: RemoteAccessReasonKind.DAEMON_NOT_RUNNING,
-        TailscaleAuthenticationState.UNAVAILABLE: RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
-        TailscaleAuthenticationState.MALFORMED: RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
-    }[observation.state]
-    return RemoteLoginState(
-        phase=RemoteLoginPhase.UNAVAILABLE,
-        failure=RemoteAccessReason(kind=reason, detail=observation.detail),
-    )
+    if observation.state is not TailscaleAuthenticationState.NEEDS_LOGIN:
+        reason = {
+            TailscaleAuthenticationState.NOT_RUNNING: RemoteAccessReasonKind.DAEMON_NOT_RUNNING,
+            TailscaleAuthenticationState.UNAVAILABLE: RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
+            TailscaleAuthenticationState.MALFORMED: RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
+        }[observation.state]
+        return RemoteLoginState(
+            phase=RemoteLoginPhase.UNAVAILABLE,
+            failure=RemoteAccessReason(
+                kind=reason,
+                detail=observation.detail,
+            ),
+        )
+    return RemoteLoginState()
 
 
 class _AnyioLoginProcess:
@@ -258,11 +269,14 @@ class _AnyioLoginProcess:
 
     async def aclose(self) -> None:
         with anyio.CancelScope(shield=True):
-            if self._process.returncode is None:
-                with anyio.move_on_after(2):
-                    self._process.terminate()
-                    await self._process.wait()
-            await self._process.aclose()
+            if await end_process(self._process):
+                await self._process.aclose()
+            else:
+                logger.warning(
+                    "[remote-access] the sign-in command could not be stopped and "
+                    "is still running, pid {}",
+                    self._process.pid,
+                )
 
 
 async def _spawn_tailscale_up() -> LoginProcess:
@@ -296,7 +310,13 @@ def build_remote_access_runtime(
     remote_listener = TailscaleFunnelController(
         target=TailscaleFunnelTarget(port=port),
     )
-    remote_login = RemoteLoginController(task_group=task_group)
+    remote_login = RemoteLoginController(
+        task_group=task_group,
+        status_reader=partial(
+            read_tailscale_authentication_state, remote_listener.run_command
+        ),
+        on_signed_in=remote_listener.open_if_wanted,
+    )
     return remote_listener, remote_login
 
 
@@ -316,17 +336,61 @@ class RemoteLoginController:
         process_factory: LoginProcessFactory = _spawn_tailscale_up,
         status_reader: AuthenticationStateReader = read_tailscale_authentication_state,
         timeout_seconds: float = LOGIN_CAPTURE_TIMEOUT_SECONDS,
+        on_signed_in: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._task_group = task_group
+        self._on_signed_in = on_signed_in
         self._process_factory = process_factory
         self._status_reader = status_reader
         self._timeout_seconds = timeout_seconds
         self._lock = anyio.Lock()
         self._state = RemoteLoginState()
         self._completion_event = anyio.Event()
+        self._login_generation = 0
+        self._open_on_ready_generation: int | None = None
 
     def state(self) -> RemoteLoginState:
         return self._state
+
+    async def withdraw_open_wish(self) -> None:
+        """Forget a wish to open access after sign-in, and an earlier failure to.
+
+        It waits for nothing: whoever holds the lock may be about to open access.
+        """
+
+        self._open_on_ready_generation = None
+        if self._state.enable_failure is not None:
+            self._state = self._state.model_copy(update={"enable_failure": None})
+
+    async def _open_if_wanted(self, generation: int) -> RemoteAccessReason | None:
+        if self._on_signed_in is None or self._open_on_ready_generation != generation:
+            return None
+        # The wish ends with the opening. A reader that leaves in the middle
+        # leaves it to the next one, or to the end of the sign-in.
+        try:
+            result = await self._on_signed_in()
+            self._open_on_ready_generation = None
+        except Exception as exc:
+            self._open_on_ready_generation = None
+            logger.warning(
+                "[remote-access] enabling remote access after sign-in failed: {}",
+                exc,
+            )
+            return RemoteAccessReason(
+                kind=RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED,
+                detail=str(exc) or type(exc).__name__,
+            )
+        if (
+            isinstance(result, TailscaleFunnelState)
+            and result.failure is not None
+            and result.failure.kind
+            not in {
+                RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY,
+                RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED,
+            }
+        ):
+            return result.failure
+        return None
 
     async def refresh(self) -> RemoteLoginState:
         """Reconstruct the session from one bounded observation."""
@@ -334,19 +398,35 @@ class RemoteLoginController:
         async with self._lock:
             observation = await self._status_reader()
             was_waiting = self._state.phase is RemoteLoginPhase.WAITING
-            self._state = login_state_from_observation(observation, self._state)
-            if was_waiting and self._state.phase is RemoteLoginPhase.READY:
+            generation = self._login_generation
+            next_state = login_state_from_observation(observation, self._state)
+            if was_waiting and next_state.phase is RemoteLoginPhase.READY:
+                enable_failure = await self._open_if_wanted(generation)
+                self._state = next_state.model_copy(
+                    update={"enable_failure": enable_failure}
+                )
                 self._completion_event.set()
+                return self._state
+            if next_state.phase is not RemoteLoginPhase.WAITING:
+                self._open_on_ready_generation = None
+            self._state = next_state
             return self._state
 
-    async def start_login(self) -> RemoteLoginState:
+    async def start_login(self, *, open_on_ready: bool = False) -> RemoteLoginState:
         async with self._lock:
             if self._state.phase == RemoteLoginPhase.WAITING:
+                self._open_on_ready_generation = (
+                    self._login_generation if open_on_ready else None
+                )
                 return self._state
             self._completion_event = anyio.Event()
+            self._login_generation += 1
+            generation = self._login_generation
+            self._open_on_ready_generation = generation if open_on_ready else None
             try:
                 process = await self._process_factory()
             except OSError as exc:
+                self._open_on_ready_generation = None
                 self._state = RemoteLoginState(
                     phase=RemoteLoginPhase.FAILED,
                     failure=RemoteAccessReason(
@@ -371,6 +451,12 @@ class RemoteLoginController:
                         break
             if returncode is not None:
                 state = await self._finalize(returncode, captured_url, tail)
+                if state.phase is RemoteLoginPhase.READY:
+                    self._state = RemoteLoginState(phase=RemoteLoginPhase.WAITING)
+                    enable_failure = await self._open_if_wanted(generation)
+                    state = state.model_copy(update={"enable_failure": enable_failure})
+                else:
+                    self._open_on_ready_generation = None
                 self._state = state
                 self._completion_event.set()
                 return state
@@ -378,7 +464,7 @@ class RemoteLoginController:
                 phase=RemoteLoginPhase.WAITING, login_url=captured_url
             )
             self._task_group.start_soon(
-                self._run_to_completion, process, captured_url, tail
+                self._run_to_completion, process, captured_url, tail, generation
             )
             return self._state
 
@@ -390,7 +476,11 @@ class RemoteLoginController:
         return self._state
 
     async def _run_to_completion(
-        self, process: LoginProcess, login_url: str | None, tail: deque[str]
+        self,
+        process: LoginProcess,
+        login_url: str | None,
+        tail: deque[str],
+        generation: int,
     ) -> None:
         url = login_url
         try:
@@ -403,12 +493,30 @@ class RemoteLoginController:
                     found = extract_tailscale_authorization_url(line)
                     if found is not None:
                         url = found
-                        self._state = self._state.model_copy(update={"login_url": url})
+                        if self._login_generation == generation:
+                            self._state = self._state.model_copy(
+                                update={"login_url": url}
+                            )
             returncode = await process.wait()
         finally:
             await process.aclose()
-        self._state = await self._finalize(returncode, url, tail)
-        self._completion_event.set()
+        final = await self._finalize(returncode, url, tail)
+        async with self._lock:
+            if final.phase is RemoteLoginPhase.READY:
+                enable_failure = await self._open_if_wanted(generation)
+                if enable_failure is not None:
+                    final = final.model_copy(update={"enable_failure": enable_failure})
+            elif self._open_on_ready_generation == generation:
+                self._open_on_ready_generation = None
+            if self._login_generation == generation and (
+                self._state.phase is RemoteLoginPhase.WAITING
+                or (
+                    final.phase is RemoteLoginPhase.FAILED
+                    and self._state.phase is not RemoteLoginPhase.READY
+                )
+            ):
+                self._state = final
+            self._completion_event.set()
 
     async def _finalize(
         self, returncode: int, login_url: str | None, tail: deque[str]
@@ -426,7 +534,12 @@ class RemoteLoginController:
                     detail=detail or None,
                 ),
             )
-        return RemoteLoginState(phase=RemoteLoginPhase.READY)
+        # The process states no account, and a read made while it ran may have
+        # found one already: ask, so that the end of a sign-in never hides it.
+        observation = await self._status_reader()
+        return RemoteLoginState(
+            phase=RemoteLoginPhase.READY, login_name=observation.login_name
+        )
 
 
 __all__ = [

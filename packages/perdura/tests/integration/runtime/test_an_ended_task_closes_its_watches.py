@@ -12,28 +12,37 @@ from types import TracebackType
 import anyio
 import httpx
 import pytest
-from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
+from helpers.context_view import ContextView, view_context
+from helpers.host_context_observation import (
+    parked,
+    wait_for_context_state,
+    wait_for_run_phase,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.native_inference_inputs import native_input_facts
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    execute_python_turn,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_killing_inference import write_runtime_overlay
+from helpers.told_firing import ToldFiring
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
-    RegisterEventSubscription,
 )
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime import event_source_binding
-from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.native_notification import (
     NativeNotificationHint,
     NativeNotificationRoot,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.primitive.identities import ContextId, RunId
 from perdura.sdk import (
     Client,
@@ -144,20 +153,16 @@ class _Run:
     run_id: RunId
     watches: _HeldWatches
 
-    def snapshot(self) -> ContextState:
-        return self.host.services.runtime.resident_state(self.context_id)
+    async def snapshot(self) -> ContextView:
+        return await view_context(self.host.services.runtime, self.context_id)
 
-    def events(self):
+    async def events(self):
+        return (await self.snapshot()).subscriptions
+
+    async def agent_events(self):
         return tuple(
             record
-            for record in self.snapshot().events.subscriptions
-            if record.subscription.registered_by_run_id == self.run_id
-        )
-
-    def agent_events(self):
-        return tuple(
-            record
-            for record in self.events()
+            for record in await self.events()
             if record.subscription.origin is EventSubscriptionOrigin.AGENT
         )
 
@@ -167,12 +172,12 @@ class _Session:
     client: Client
     host: HostServerState
     watches: _HeldWatches
+    inference: QueuedInferenceServer
 
     async def start(self, key: str) -> _Run:
         started = await self.client.contexts.create(
             ContextCreateRequest(
-                args={"marker": "from the subscription"},
-                goal="observe file Events while the Run is active",
+                instructions="observe file Events while the Run is active",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -185,14 +190,14 @@ class _Session:
         snapshot = await wait_for_context_state(
             self.host,
             context_id=receipt.context_id,
-            predicate=lambda state: bool(state.runs),
+            predicate=lambda state: bool(state.inferences),
             what="the created Context's first execution",
         )
         return _Run(
             client=self.client,
             host=self.host,
             context_id=ContextId(receipt.context_id),
-            run_id=snapshot.runs[0].invocation.run_id,
+            run_id=RunId(str(inference_public_id(snapshot.inferences[0].origin))),
             watches=self.watches,
         )
 
@@ -212,9 +217,12 @@ async def _opened(
     if no_progress_limit is not None:
         write_runtime_overlay(
             store_root,
-            {"step_execution": {"max_steps_without_progress": no_progress_limit}},
+            {
+                "execution": {"max_code_runs_without_progress": no_progress_limit},
+                "residency": {"code_idle_reclaim_seconds": 0.5},
+            },
         )
-    async with scripted_inference(store_root, monkeypatch, programs):
+    async with scripted_inference(store_root, monkeypatch, programs) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             host = host_server_state(app)
@@ -224,7 +232,9 @@ async def _opened(
                 transport=transport,
                 token=http_app_token(app),
             ) as client:
-                yield _Session(client=client, host=host, watches=watches)
+                yield _Session(
+                    client=client, host=host, watches=watches, inference=inference
+                )
 
 
 async def _wait_for_phase(run: _Run, phase: RunPhase) -> None:
@@ -236,6 +246,17 @@ async def _wait_for_phase(run: _Run, phase: RunPhase) -> None:
     )
 
 
+async def _wait_for_parked(run: _Run) -> None:
+    """Wait until the Context's inference ended and nothing runs."""
+
+    await wait_for_context_state(
+        run.host,
+        context_id=str(run.context_id),
+        predicate=parked,
+        what="the Context to park",
+    )
+
+
 async def _assert_context_watcher_is_armed(run: _Run) -> None:
     await run.watches.wait_until(bool, what="an armed Context Event watcher")
 
@@ -244,32 +265,16 @@ async def _assert_no_watcher(watches: _HeldWatches) -> None:
     await watches.wait_until(lambda roots: not roots, what="no held watcher roots")
 
 
-_SUBSCRIBE_AND_SUSPEND = execute_python_turn(
-    "Subscribing to new text files in the Run workspace, then waiting.",
-    """await events.subscribe(
-    source=events.source.file.watch([\"*.txt\"], changes=[\"created\"]),
-    action=events.action.msg(text=\"a text file arrived\"),
-)
-await suspend()""",
-)
 _SUBSCRIBE_FOR_EVENT_EXECUTION = execute_python_turn(
     "Keep a Context Event that starts a Run when a file arrives.",
     """await events.subscribe(
     source=events.source.file.watch(["arrivals/*.txt"], changes=["created"]),
-    action=events.action.msg(text="Observe this file arrival"),
 )
-await suspend()""",
+None""",
 )
-_VERIFY_EVENT_RUN_ARGUMENTS = execute_python_turn(
-    "Verify the arguments delivered with this file Event.",
-    """assert me.context.args["marker"] == "from the subscription"
-firing = next(item.gist for item in me.mailbox[me.step] if item.meta["name"] == "event.fired")
-assert firing["event"]["kind"] == "file"
-assert firing["event"]["path"] == "arrivals/hit.txt"
-assert firing["event"]["change"] == "created"
-return True""",
-)
-_RETURN = execute_python_turn("Return after the Event is registered.", "return True")
+# The inference ends with this reply and the Context stays open, watching.
+_WATCHING = "Watching for arrivals."
+_ARRIVED = "The arrival woke this Context."
 _FAIL = execute_python_turn(
     "Trying the one approach available.",
     'raise RuntimeError("the only approach is unavailable")',
@@ -283,52 +288,16 @@ async def test_a_failed_run_releases_its_watchers(
     async with _opened(
         tmp_path,
         monkeypatch,
-        (_FAIL,) * 4,
+        # Three failures leave no code tool; the refused request then fails
+        # the inference.
+        (*(_FAIL,) * 3, 400),
         no_progress_limit=3,
     ) as session:
         run = await session.start("run:watch-fails")
         await _wait_for_phase(run, RunPhase.FAILED)
         await _assert_no_watcher(session.watches)
-
-
-@pytest.mark.anyio
-async def test_a_runtime_watch_registered_after_its_run_ended_is_not_opened(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    host: list[HostServerState] = []
-    submit = ContextHostRuntime.submit
-
-    async def register_after_run_ended(runtime, context_id, command, **arguments):
-        data = command.data
-        if (
-            isinstance(data, RegisterEventSubscription)
-            and data.subscription.origin is EventSubscriptionOrigin.RUNTIME
-        ):
-            await wait_for_run_phase(
-                host[0],
-                context_id=str(context_id),
-                run_id=str(data.subscription.registered_by_run_id),
-                phase=RunPhase.SUCCEEDED,
-            )
-        return await submit(runtime, context_id, command, **arguments)
-
-    monkeypatch.setattr(ContextHostRuntime, "submit", register_after_run_ended)
-    async with _opened(tmp_path, monkeypatch, (_RETURN,)) as session:
-        host.append(session.host)
-        run = await session.start("run:watch-late")
-        await _wait_for_phase(run, RunPhase.SUCCEEDED)
-        await wait_for_context_state(
-            session.host,
-            context_id=str(run.context_id),
-            predicate=lambda state: any(
-                record.subscription.origin is EventSubscriptionOrigin.RUNTIME
-                and record.subscription.registered_by_run_id == run.run_id
-                for record in state.events.subscriptions
-            ),
-            what="the late Runtime Event registration",
-            run_id=run.run_id,
-        )
-        await _assert_no_watcher(session.watches)
+        (watch,) = await run.events()
+        assert watch.subscription.origin is EventSubscriptionOrigin.RUNTIME
 
 
 @pytest.mark.anyio
@@ -338,12 +307,17 @@ async def test_separate_external_runs_keep_their_context_watchers(
     async with _opened(
         tmp_path,
         monkeypatch,
-        (_SUBSCRIBE_FOR_EVENT_EXECUTION, _SUBSCRIBE_FOR_EVENT_EXECUTION),
+        (
+            _SUBSCRIBE_FOR_EVENT_EXECUTION,
+            _WATCHING,
+            _SUBSCRIBE_FOR_EVENT_EXECUTION,
+            _WATCHING,
+        ),
     ) as session:
         first = await session.start("run:watch-first")
-        await _wait_for_phase(first, RunPhase.WAITING)
+        await _wait_for_parked(first)
         await _assert_context_watcher_is_armed(first)
-        [first_event] = first.agent_events()
+        [first_event] = await first.agent_events()
         assert first_event.status is EventSubscriptionStatus.ACTIVE
 
         cancelled_first = await first.client.contexts.cancel(
@@ -360,19 +334,19 @@ async def test_separate_external_runs_keep_their_context_watchers(
             idempotency_key=IdempotencyKey("run:watch-first-cancel"),
         )
         assert isinstance(cancelled_first, Success), cancelled_first
-        await _wait_for_phase(first, RunPhase.WAITING)
-        [first_event] = first.agent_events()
+        await _wait_for_parked(first)
+        [first_event] = await first.agent_events()
         assert first_event.status is EventSubscriptionStatus.ACTIVE
 
         current = await session.start("run:watch-next")
         assert current.context_id != first.context_id
         assert current.run_id != first.run_id
-        await _wait_for_phase(current, RunPhase.WAITING)
+        await _wait_for_parked(current)
         await current.watches.wait_until(
             lambda roots: len(roots) >= 2,
             what="Context watchers for both external Runs",
         )
-        [current_event] = current.agent_events()
+        [current_event] = await current.agent_events()
         assert current_event.status is EventSubscriptionStatus.ACTIVE
 
         cancelled = await current.client.contexts.cancel(
@@ -389,8 +363,8 @@ async def test_separate_external_runs_keep_their_context_watchers(
             idempotency_key=IdempotencyKey("run:watch-next-cancel"),
         )
         assert isinstance(cancelled, Success), cancelled
-        await _wait_for_phase(current, RunPhase.WAITING)
-        [current_event] = current.agent_events()
+        await _wait_for_parked(current)
+        [current_event] = await current.agent_events()
         assert current_event.status is EventSubscriptionStatus.ACTIVE
         await current.watches.wait_until(
             lambda roots: len(roots) >= 2,
@@ -405,24 +379,24 @@ async def test_closing_a_context_releases_its_native_watch_resources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with _opened(
-        tmp_path, monkeypatch, (_SUBSCRIBE_FOR_EVENT_EXECUTION,)
+        tmp_path, monkeypatch, (_SUBSCRIBE_FOR_EVENT_EXECUTION, _WATCHING)
     ) as session:
         run = await session.start("run:watch-context-close")
-        await _wait_for_phase(run, RunPhase.WAITING)
+        await _wait_for_parked(run)
         await _assert_context_watcher_is_armed(run)
-        [event] = run.agent_events()
+        [event] = await run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
 
         closed = await session.client.workspaces.archive(
             SDKContextId(str(run.context_id)),
             PublicWorkspaceArchiveRequest(
-                expected_revision=run.snapshot().record.revision
+                expected_revision=(await run.snapshot()).record.revision
             ),
             wait_for_archived=True,
             idempotency_key=IdempotencyKey("workspace:watch-context-close"),
         )
         assert isinstance(closed, Success), closed
-        assert run.snapshot().record.lifecycle is ContextLifecycle.CLOSED
+        assert (await run.snapshot()).record.lifecycle is ContextLifecycle.CLOSED
         await _assert_no_watcher(session.watches)
 
 
@@ -433,16 +407,12 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
     async with _opened(
         tmp_path,
         monkeypatch,
-        (_SUBSCRIBE_FOR_EVENT_EXECUTION, _VERIFY_EVENT_RUN_ARGUMENTS),
+        (_SUBSCRIBE_FOR_EVENT_EXECUTION, _WATCHING, _ARRIVED),
     ) as session:
         registering_run = await session.start("run:watch-event-run")
-        await _wait_for_phase(registering_run, RunPhase.WAITING)
-        pending = await session.client.contexts.result(
-            SDKContextId(str(registering_run.context_id))
-        )
-        assert pending.unwrap().status.value == "pending"
+        await _wait_for_parked(registering_run)
 
-        [event] = registering_run.agent_events()
+        [event] = await registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
         await _assert_context_watcher_is_armed(registering_run)
 
@@ -456,41 +426,38 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         fired_state = await wait_for_context_state(
             session.host,
             context_id=str(registering_run.context_id),
-            predicate=lambda state: state.events.require(
-                event.subscription.subscription_id
-            ).last_fired_message_id
+            predicate=lambda state: (
+                firing := state.last_firing(event.subscription.subscription_id)
+            )
             is not None
             and any(
-                run.invocation.wake_message_id
-                == state.events.require(
-                    event.subscription.subscription_id
-                ).last_fired_message_id
-                for run in state.runs
+                admission.origin.input_message_id == firing
+                for admission in state.inferences
             ),
             what="a same-Context execution admitted by the persistent event input",
         )
-        fire_id = fired_state.events.require(
-            event.subscription.subscription_id
-        ).last_fired_message_id
-        [event_run] = [
-            run for run in fired_state.runs if run.invocation.wake_message_id == fire_id
+        fire_id = fired_state.last_firing(event.subscription.subscription_id)
+        [event_inference] = [
+            admission
+            for admission in fired_state.inferences
+            if admission.origin.input_message_id == fire_id
         ]
-        assert event_run.invocation.context_id == registering_run.context_id
-        assert event_run.invocation.run_id != registering_run.run_id
+        assert event_inference.context_id == registering_run.context_id
+        event_run_id = str(inference_public_id(event_inference.origin))
+        assert event_run_id != registering_run.run_id
         await wait_for_run_phase(
             session.host,
             context_id=str(registering_run.context_id),
-            run_id=str(event_run.invocation.run_id),
+            run_id=event_run_id,
             phase=RunPhase.SUCCEEDED,
         )
-        goal = (
-            await session.client.contexts.result(
-                SDKContextId(str(registering_run.context_id))
-            )
-        ).unwrap()
-        assert goal.output is True
+        # The inference the Event woke was given what fired.
+        [fired] = native_input_facts(session.inference, kinds={"event.fired"})
+        event = ToldFiring.model_validate(fired["body"]).event
+        assert event["kind"] == "file"
+        assert (event["path"], event["change"]) == ("arrivals/hit.txt", "created")
 
-        [event] = registering_run.agent_events()
+        [event] = await registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
         await session.watches.wait_until(
             lambda roots: workspace.resolve() in roots,
@@ -500,7 +467,37 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
     await _assert_no_watcher(session.watches)
 
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.handles"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
+
+
+@pytest.mark.anyio
+async def test_archiving_a_native_workspace_releases_its_file_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribe = execute_python_turn(
+        "Watch for arrivals.",
+        'await events.subscribe(source=events.source.file.watch(["arrivals/*.txt"], changes=["created"]))',
+    )
+    async with _opened(tmp_path, monkeypatch, (subscribe, "Watching.")) as session:
+        run = await session.start("native:watch-context-close")
+        await wait_for_context_state(
+            session.host,
+            context_id=str(run.context_id),
+            predicate=lambda current: parked(current)
+            and any(
+                record.subscription.origin is EventSubscriptionOrigin.AGENT
+                and record.status is EventSubscriptionStatus.ACTIVE
+                for record in current.subscriptions
+            ),
+            what="the native workspace to settle with its watch active",
+        )
+        await _assert_context_watcher_is_armed(run)
+        revision = (await run.snapshot()).record.revision
+        closed = await session.client.workspaces.archive(
+            SDKContextId(str(run.context_id)),
+            PublicWorkspaceArchiveRequest(expected_revision=revision),
+            wait_for_archived=True,
+            idempotency_key=IdempotencyKey("native:watch-context-close"),
+        )
+        assert isinstance(closed, Success), closed
+        await _assert_no_watcher(session.watches)

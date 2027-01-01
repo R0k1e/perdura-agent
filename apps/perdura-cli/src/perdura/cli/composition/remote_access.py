@@ -1,8 +1,11 @@
-"""Private-network operator adapter."""
+"""`perdura remote-access`: inspect and configure private-network access."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import anyio
+import typer
 from perdura.contracts.dashboard.backend import (
     RemoteAccessReasonKind,
     RemoteLoginPhase,
@@ -17,6 +20,17 @@ from perdura.infra.transport.remote_access.login import (
     RemoteLoginController,
     RemoteLoginState,
     build_tailscale_login_process_factory,
+)
+
+REMOTE_ACCESS_NO_SUDO_OPTION = typer.Option(
+    False,
+    "--no-sudo",
+    help="Do not elevate with sudo for daemon startup or login commands.",
+)
+
+remote_access_app = typer.Typer(
+    add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
 )
 
 
@@ -112,9 +126,32 @@ def _login_failure_message(state: RemoteLoginState) -> str:
     )
 
 
-__all__ = [
-    "login_remote_access",
-    "print_remote_access_status",
-    "setup_remote_access",
-    "start_remote_access_daemon",
-]
+def _exit_with_refusal(operation: Callable[..., int], *, no_sudo: bool) -> int:
+    try:
+        return operation(no_sudo=no_sudo)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+@remote_access_app.command("status")
+def remote_access_status_command() -> int:
+    """Show the current private remote-access status."""
+    return print_remote_access_status()
+
+
+@remote_access_app.command("daemon")
+def remote_access_daemon_command(no_sudo: bool = REMOTE_ACCESS_NO_SUDO_OPTION) -> int:
+    """Start the remote-access daemon without authorizing this device."""
+    return _exit_with_refusal(start_remote_access_daemon, no_sudo=no_sudo)
+
+
+@remote_access_app.command("setup")
+def remote_access_setup_command(no_sudo: bool = REMOTE_ACCESS_NO_SUDO_OPTION) -> int:
+    """Start the remote-access daemon and authorize this device if needed."""
+    return _exit_with_refusal(setup_remote_access, no_sudo=no_sudo)
+
+
+@remote_access_app.command("login")
+def remote_access_login_command(no_sudo: bool = REMOTE_ACCESS_NO_SUDO_OPTION) -> int:
+    """Run the remote-access login flow without restarting the server."""
+    return _exit_with_refusal(login_remote_access, no_sudo=no_sudo)

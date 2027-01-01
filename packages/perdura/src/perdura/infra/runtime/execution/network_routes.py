@@ -1,17 +1,16 @@
-"""Explicit endpoint routes attached to one admitted Run residency."""
+"""Explicit endpoint routes the Host attaches to one Context's Task sessions."""
 
 from typing import Protocol
 
 from perdura.abi.execution.network import TaskSessionNetworkRoutes
-from perdura.kernel.execution.directives import RunActivation
+from perdura.primitive.identities import ContextId
 
 
-class RunSessionNetworkRouteResolver(Protocol):
-    def __call__(self, *, activation: RunActivation) -> TaskSessionNetworkRoutes: ...
+class SessionNetworkRouteResolver(Protocol):
+    def __call__(self, *, context_id: ContextId) -> TaskSessionNetworkRoutes: ...
 
 
-def no_run_session_network_routes(
-    *, activation: RunActivation
-) -> TaskSessionNetworkRoutes:
-    """The Host has not injected additional endpoints for this Run."""
+def no_session_network_routes(*, context_id: ContextId) -> TaskSessionNetworkRoutes:
+    """The Host has not injected additional endpoints for this Context."""
+    del context_id
     return TaskSessionNetworkRoutes()

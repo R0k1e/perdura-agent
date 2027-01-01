@@ -3,9 +3,9 @@
 from enum import StrEnum, unique
 from typing import Self
 
+from perdura.abi.execution.run_wait_reason import PendingHandleReference
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.tool.async_result import PendingHandleReference
 from perdura.kernel.execution.models import StepError
 from perdura.kernel.execution.step_sentences import AgentSentence
 from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq

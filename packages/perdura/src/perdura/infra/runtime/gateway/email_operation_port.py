@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
-from uuid import uuid4
+from weakref import WeakValueDictionary
 
 import anyio
 from loguru import logger
@@ -38,7 +39,6 @@ from perdura.abi.plugin.email_credentials import (
     resolve_email_credentials,
 )
 from perdura.abi.plugin.gateway import (
-    InboundEventRefused,
     IngressQueueConfig,
     ResolvedMessageAttachment,
 )
@@ -46,21 +46,26 @@ from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.im_profile import resolve_im_profile
 from perdura.abi.plugin.messaging_identity import resolve_email_account
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
+from perdura.abi.plugin.provider_stream_liveness import (
+    HostIsStopping,
+    provider_stop_marked,
+    wait_for_provider_stop,
+)
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
 from perdura.abi.plugin.security import SecretMask, SecretMaskedError, secret_mask
 from perdura.abi.plugin.upstream_error import upstream_error_text
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.email_delivery_use_cases import EmailDeliveryUseCases
+from perdura.app.provider_request import SendAttempt
+from perdura.app.source_retries import SourceNotices
 from perdura.app.source_supervision import (
-    SourceFailureRuntime,
-    state_source_failure,
+    SourceNoticeRuntime,
+    email_source,
 )
-from perdura.kernel.context.events.source_failure import (
-    SourceHandling,
-    SourceIdentity,
-    SourceKind,
+from perdura.infra.runtime.gateway.account_connection import (
+    open_account,
+    received_until_stop,
 )
-from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
-from perdura.primitive.identities import OperationId
+from perdura.primitive.identities import EmailConnectionId, OperationId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 from pydantic import TypeAdapter
 
@@ -227,28 +232,6 @@ class _LiveEmailConnection:
     mask: SecretMask
 
 
-class EmailDeliveryTransportResolver(Protocol):
-    async def materialize(
-        self,
-        *,
-        route: EmailDeliveryRoute,
-        account: MessagingAccountPermissionObject,
-        credential_selection: SecretMaterializationRequest,
-        message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
-    ) -> MaterializedEmailTransport: ...
-
-    async def authorize(
-        self,
-        *,
-        route: EmailDeliveryRoute,
-        account: MessagingAccountPermissionObject,
-        credential_selection: SecretMaterializationRequest,
-        message: EmailOutboundMessage,
-        native_delivery: NativeDeliveryReference | None = None,
-    ) -> None: ...
-
-
 class StandardEmailOperationPort(EmailOperationPort):
     """Live adapter cache whose lifecycle truth remains in InstanceActor facts."""
 
@@ -257,7 +240,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         factory: EmailAdapterFactory,
         *,
         inbound: EmailInboundPort | None = None,
-        delivery_transport: EmailDeliveryTransportResolver | None = None,
+        delivery_transport: EmailDeliveryUseCases | None = None,
         delivery_configuration: Callable[
             [EmailDeliveryRoute], Awaitable[EmailOperationContext]
         ]
@@ -266,7 +249,7 @@ class StandardEmailOperationPort(EmailOperationPort):
             [EmailConnection], Awaitable[MaterializedEmailTransport]
         ]
         | None = None,
-        source_failures: SourceFailureRuntime | None = None,
+        source_failures: SourceNoticeRuntime | None = None,
     ) -> None:
         self._factory = factory
         self._source_failures = source_failures
@@ -275,6 +258,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         self._delivery_transport = delivery_transport
         self._retained_transport = retained_transport
         self._delivery_configuration = delivery_configuration
+        self._opening: WeakValueDictionary[str, anyio.Lock] = WeakValueDictionary()
         self._adapters: dict[str, _LiveEmailConnection] = {}
         self._consumers: dict[str, asyncio.Task[None]] = {}
         self._binding_wakes: dict[str, asyncio.Event] = {}
@@ -287,48 +271,61 @@ class StandardEmailOperationPort(EmailOperationPort):
         It owns no routing knowledge — every event goes to the one inbound
         authority, which finds the binding that owns the folder it arrived in.
         A stream that fails, or ends while the connection is still held, makes
-        the connection unavailable as a whole: its Context is told once, the
-        connection is not reported held, and a replacement adapter is acquired
-        with `SOURCE_RETRY_BACKOFF` until one connects, which tells the Context
-        it is restored. A release or `aclose` cancels this task and ends it.
+        the connection unavailable as a whole: the connection is not reported held, and a replacement adapter is acquired
+        with `SourceNotices` until one connects, which tells the Context
+        it is restored. A release or `aclose` cancels this task and ends it. Once
+        the Host's stop has begun it receives and reconnects no more; a connection
+        that is up stays held for what is still sent.
         """
 
         inbound = self._inbound
         if inbound is None or connection_id not in self._adapters:
             return
-        failures = 0
+        connection = self._adapters[connection_id].connection
+        notices = SourceNotices(
+            None
+            if self._source_failures is None
+            else email_source(self._source_failures, connection)
+        )
         while True:
             live = self._adapters.get(connection_id)
             if live is None:
                 return
-            try:
-                await self._drain(connection_id, name, live.adapter, inbound)
-                reason = "the inbound mail stream ended"
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                logger.opt(exception=error).critical(
-                    "[email-runtime] inbound stream ended name={!r} exception_type={!r}",
-                    name,
-                    type(error).__qualname__,
-                )
-                reason = upstream_error_text(
-                    body=None,
-                    text=str(error),
-                    error_type=type(error).__name__,
-                    credentials=live.mask.forms,
-                ).message
+            async with anyio.create_task_group() as telling:
+                # Mail is read while a Context still has to hear of the end of an
+                # outage, one that an earlier Host told of included.
+                telling.start_soon(notices.restored)
+                try:
+                    await self._drain(connection_id, name, live.adapter, inbound)
+                    reason = "the inbound mail stream ended"
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    # The stream signs in again by itself, and a server may
+                    # repeat the password it refused.
+                    logger.critical(
+                        "[email-runtime] inbound stream ended name={!r} "
+                        "exception_type={!r}\n{}",
+                        name,
+                        type(error).__qualname__,
+                        live.mask.text("".join(traceback.format_exception(error))),
+                    )
+                    reason = upstream_error_text(
+                        body=None,
+                        text=str(error),
+                        error_type=type(error).__name__,
+                        credentials=live.mask.forms,
+                    ).message
+                telling.cancel_scope.cancel()
+            if provider_stop_marked():
+                await anyio.sleep_forever()
             with anyio.CancelScope(shield=True):
                 with contextlib.suppress(Exception):
                     await live.adapter.disconnect()
-            episode = uuid4().hex
             self._unavailable.add(connection_id)
-            await self._state_source(
-                live.connection, SourceHandling.UNAVAILABLE, episode, reason
-            )
             while True:
-                failures += 1
-                await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(failures))
+                if await wait_for_provider_stop(await notices.failed(reason)):
+                    return
                 try:
                     replaced = await self._replace_adapter(connection_id, live)
                 except asyncio.CancelledError:
@@ -344,8 +341,6 @@ class StandardEmailOperationPort(EmailOperationPort):
             if not replaced:
                 return
             self._unavailable.discard(connection_id)
-            failures = 0
-            await self._state_source(live.connection, SourceHandling.RESTORED, episode)
 
     async def _drain(
         self,
@@ -357,7 +352,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         """Deliver every event of one adapter's stream; a transient failure retries."""
 
         async with contextlib.aclosing(adapter.events()) as stream:
-            async for event in stream:
+            async for event in received_until_stop(stream):
                 attempt = 0
                 while True:
                     binding_wake = self._binding_wakes[connection_id]
@@ -367,15 +362,6 @@ class StandardEmailOperationPort(EmailOperationPort):
                             connection_name=name,
                             event=event,
                         )
-                    except InboundEventRefused as error:
-                        logger.bind(
-                            kind=error.kind.value,
-                            connection_id=connection_id,
-                            folder=event.folder,
-                            imap_uid=event.imap_uid,
-                            uidvalidity=event.uidvalidity,
-                        ).warning("[email-runtime] inbound event refused")
-                        accepted = True
                     except Exception:
                         if attempt == 2:
                             raise
@@ -401,14 +387,11 @@ class StandardEmailOperationPort(EmailOperationPort):
         transport = await self._retained_transport(failed.connection)
         created = self._factory.create(transport=transport)
         try:
-            await created.adapter.connect()
-        except BaseException as error:
-            with anyio.CancelScope(shield=True):
-                with contextlib.suppress(Exception):
-                    await created.adapter.disconnect()
-            if isinstance(error, Exception):
-                raise SecretMaskedError(error, created.mask) from None
+            await open_account(created.adapter)
+        except HostIsStopping:
             raise
+        except Exception as error:
+            raise SecretMaskedError(error, created.mask) from None
         if self._stopped or self._adapters.get(connection_id) is not failed:
             with anyio.CancelScope(shield=True):
                 await created.adapter.disconnect()
@@ -417,32 +400,6 @@ class StandardEmailOperationPort(EmailOperationPort):
             failed.connection, created.adapter, transport.selection, created.mask
         )
         return True
-
-    async def _state_source(
-        self,
-        connection: EmailConnection,
-        handling: SourceHandling,
-        episode: str,
-        reason: str = "",
-    ) -> None:
-        runtime = self._source_failures
-        if runtime is None:
-            return
-        try:
-            await state_source_failure(
-                runtime,
-                context_id=connection.execution.context_id,
-                source=SourceIdentity(kind=SourceKind.EMAIL, name=connection.name),
-                handling=handling,
-                occurrence=f"{connection.connection_id}:{episode}",
-                reason=reason,
-            )
-        except Exception as error:
-            logger.opt(exception=error).warning(
-                "[email-runtime] source fact not committed name={!r} handling={}",
-                connection.name,
-                handling.value,
-            )
 
     async def binding_changed(self, connection: EmailConnection) -> None:
         live = self._adapters.get(connection.connection_id)
@@ -480,6 +437,29 @@ class StandardEmailOperationPort(EmailOperationPort):
         retained: EmailConnection | None = None,
         transport: MaterializedEmailTransport | None = None,
     ) -> EmailConnectResult:
+        connection_id = (
+            retained.connection_id
+            if retained is not None
+            else email_connection_identity(
+                context.owner, name, context.execution, acquisition_id=acquisition_id
+            )
+        )
+        # A Handle can arrive while the opener still owns this lease. Wait
+        # only for that connection, then check its actual adapter and transport.
+        async with self._opening.setdefault(connection_id, anyio.Lock()):
+            return await self._connect(
+                name, context, connection_id, acquisition_id, retained, transport
+            )
+
+    async def _connect(
+        self,
+        name: str,
+        context: EmailOperationContext,
+        connection_id: EmailConnectionId,
+        acquisition_id: OperationId,
+        retained: EmailConnection | None,
+        transport: MaterializedEmailTransport | None,
+    ) -> EmailConnectResult:
         if self._stopped:
             raise RuntimeError(
                 "Email operation requires a live adapter; port is stopped and "
@@ -497,13 +477,6 @@ class StandardEmailOperationPort(EmailOperationPort):
             or selected.account.profile_name != name
         ):
             raise PermissionError("Email transport selection addresses another account")
-        connection_id = (
-            retained.connection_id
-            if retained is not None
-            else email_connection_identity(
-                context.owner, name, context.execution, acquisition_id=acquisition_id
-            )
-        )
         if connection_id in self._unavailable:
             raise RuntimeError(
                 "Email connection is unavailable: it is reconnecting in the background"
@@ -547,28 +520,15 @@ class StandardEmailOperationPort(EmailOperationPort):
             created = self._factory.create(transport=transport)
             adapter = created.adapter
             try:
-                await adapter.connect()
-                if self._stopped:
-                    raise RuntimeError(
-                        "Email port stopped while connection was starting"
-                    )
-            except BaseException as error:
-                try:
-                    await adapter.disconnect()
-                except Exception as cleanup_error:
-                    logger.error(
-                        "[email-runtime] failed connection cleanup; exception_type={} reason={!r}",
-                        type(cleanup_error).__qualname__,
-                        upstream_error_text(
-                            body=None,
-                            text=str(cleanup_error),
-                            error_type=type(cleanup_error).__name__,
-                            credentials=created.mask.forms,
-                        ).message,
-                    )
-                if isinstance(error, Exception):
-                    raise SecretMaskedError(error, created.mask) from None
+                await open_account(adapter)
+            except HostIsStopping:
                 raise
+            except Exception as error:
+                raise SecretMaskedError(error, created.mask) from None
+            if self._stopped:
+                with anyio.CancelScope(shield=True):
+                    await adapter.disconnect()
+                raise RuntimeError("Email port stopped while connection was starting")
             self._adapters[connection_id] = _LiveEmailConnection(
                 connection, adapter, selected, created.mask
             )
@@ -762,7 +722,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         credential_selection: SecretMaterializationRequest,
         message: EmailOutboundMessage,
         attachments: tuple[ResolvedMessageAttachment, ...],
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> EmailSendConfirmation:
         if self._delivery_configuration is None or self._stopped:
             raise RuntimeError("Email delivery configuration is unavailable")

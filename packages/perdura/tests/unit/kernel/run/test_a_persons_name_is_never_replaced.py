@@ -1,125 +1,64 @@
-"""Automatic execution names are immutable; Context titles accept manual edits."""
+"""An automatic title names an untitled Context once; a person can rename it."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
-from helpers.long_context_history import long_context
+from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
 from perdura.abi.context import ContextTitleSource
-from perdura.abi.execution.run_name import RunNameSource
-from perdura.abi.notice.message import (
-    MessageAuthority,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.control_commands import CONTROL_COMMANDS
 from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
-    metadata_command_definitions,
-    metadata_message_definitions,
 )
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunNameRecord
-from perdura.kernel.run.naming_commands import (
-    RecordRunName,
-    run_naming_command_definitions,
-    run_naming_message_definitions,
-)
-from perdura.primitive.identities import MessageId, OccurredAt, RuntimeComponentId
-
-_SOURCE = RuntimeMessageSource(
-    kind=MessageSourceKind.RUNTIME,
-    content_authority=MessageAuthority.RUNTIME,
-    component_id=RuntimeComponentId("test"),
-)
-_AUTO = RunNameRecord(
-    name="Automatic",
-    source=RunNameSource.AUTO,
-    model_id="model",
-    usage=UsageMetrics(input_tokens=3, output_tokens=2, total_tokens=5),
-)
+from perdura.kernel.context.rows import context_of
+from perdura.primitive.identities import MessageId, OccurredAt
 
 
-def _state() -> ContextState:
-    return long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-
-
-def _named(state: ContextState, record: RunNameRecord, key: str) -> ContextState:
-    (decision,) = run_naming_command_definitions()
-    (definition,) = run_naming_message_definitions()
-    run_id = state.runs[0].invocation.run_id
-    (message,) = decision.decision(
-        RecordRunName(
-            context_id=state.record.context_id,
-            run_id=run_id,
-            record=record,
-            message_id=MessageId(key),
-            occurred_at=OccurredAt(1.0),
-            source=_SOURCE,
-        ),
-        state,
-    )
-    reduced = definition.reducer(state, message)
-    assert isinstance(reduced, ContextState)
-    return reduced
-
-
-def test_an_automatic_name_never_replaces_a_recorded_one() -> None:
-    state = _named(_state(), _AUTO, "first")
-    run_id = state.runs[0].invocation.run_id
-
-    with pytest.raises(ContextCommandRefused):
-        _named(state, _AUTO.model_copy(update={"name": "Another"}), "second")
-    assert state.recorded_name(run_id) == _AUTO
-
-
-def _retitled(
-    state: ContextState, title: str, source: ContextTitleSource, key: str
-) -> tuple[ContextState, tuple[str, ...]]:
-    (decision,) = metadata_command_definitions()
-    (definition,) = metadata_message_definitions()
-    messages = decision.decision(
+async def _retitled(
+    store: ContextStore, title: str, source: ContextTitleSource, key: str
+) -> tuple[str, ...]:
+    context = await store.read(context_of)
+    committed = await store.run(
+        CONTROL_COMMANDS,
+        CHANGE_CONTEXT_METADATA,
         ChangeContextMetadata(
-            context_id=state.record.context_id,
-            expected_revision=state.record.revision,
+            context_id=CONTEXT,
+            expected_revision=context.revision,
             title=title,
             title_source=source,
             message_id=MessageId(key),
             occurred_at=OccurredAt(1.0),
-            source=_SOURCE,
+            source=SOURCE,
         ),
-        state,
+        command_id=key,
     )
-    reduced = definition.reducer(state, messages[0])
-    assert isinstance(reduced, ContextState)
-    return reduced, tuple(str(message.meta.name) for message in messages)
+    assert committed.transaction is not None
+    return tuple(str(fact.meta.name) for fact in committed.transaction.facts)
 
 
-def test_an_automatic_title_lands_only_on_an_untitled_context() -> None:
-    untitled = _state().model_copy(
-        update={
-            "record": _state().record.model_copy(
-                update={
-                    "title": None,
-                    "title_source": ContextTitleSource.UNKNOWN,
-                    "opened_message_id": MessageId("opened"),
-                }
-            )
-        }
-    )
+async def test_an_automatic_title_lands_only_on_an_untitled_context(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db")
 
-    titled, names = _retitled(untitled, "Automatic", ContextTitleSource.AUTO, "auto")
+    names = await _retitled(store, "Automatic", ContextTitleSource.AUTO, "auto")
 
-    assert (titled.record.title, titled.record.title_source) == (
+    titled = await store.read(context_of)
+    assert (titled.title, titled.title_source) == (
         "Automatic",
         ContextTitleSource.AUTO,
     )
     assert str(CONTEXT_CHANGED) not in names
     with pytest.raises(ContextCommandRefused):
-        _retitled(titled, "Again", ContextTitleSource.AUTO, "again")
-    renamed, _ = _retitled(titled, "Mine", ContextTitleSource.MANUAL, "manual")
-    assert (renamed.record.title, renamed.record.title_source) == (
+        await _retitled(store, "Again", ContextTitleSource.AUTO, "again")
+    await _retitled(store, "Mine", ContextTitleSource.MANUAL, "manual")
+    renamed = await store.read(context_of)
+    assert (renamed.title, renamed.title_source) == (
         "Mine",
         ContextTitleSource.MANUAL,
     )
+    await store.log.close()

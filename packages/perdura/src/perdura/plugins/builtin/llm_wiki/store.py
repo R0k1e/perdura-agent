@@ -16,7 +16,6 @@ authored elsewhere is never read as a concept and never touched.
 """
 
 import threading
-import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -32,7 +31,7 @@ from perdura.abi.plugin.implementation import (
 )
 from perdura.abi.plugin.manifest import plugin_name
 from perdura.abi.plugin.memory_path import INDEX_FILE_NAME, document_name
-from perdura.abi.plugin.memory_provider import MemoryFilesystemPort
+from perdura.abi.plugin.memory_provider import MemoryFileStatus, MemoryFilesystemPort
 from perdura.abi.plugin.memory_records import (
     MEMORY_SEARCH_EXCERPT_CHARS,
     FrozenMemoryValue,
@@ -82,10 +81,7 @@ _MARKDOWN_SUFFIX = ".md"
 _NEW_DOCUMENT_MODE = 0o644
 _UNREADABLE_DOCUMENT_FAILURES = (OSError, ValueError, yaml.YAMLError)
 _OBSERVED_HEADING = "# observed"
-_COARSE_CLOCK_TICK_NS = 2_000_000_000
-"""A clock that writes whole-second mtimes may tick only every two seconds."""
-_FINE_CLOCK_TICK_NS = 50_000_000
-"""A sub-second mtime clock ticks at least this often, even a coarse kernel one."""
+_Fingerprint = tuple[int, int, int, int, int]
 
 
 class MemoryIndexDirectoryRowLimit(KernelError, ValueError):
@@ -141,35 +137,25 @@ class MemoryDiagnostic(BaseModel):
 
 @dataclass
 class _MemoryIndex:
-    """The store's live index. Every field is guarded by the store's lock."""
+    """What the store's files said when each was last read, by store-relative name.
 
-    root: Path
+    A file is read again when, and only when, its fingerprint stops matching, so
+    a read costs one `stat` per file and a parse only for what moved. Every field
+    is guarded by the store's lock.
+    """
+
+    fingerprints: dict[str, _Fingerprint | None] = field(default_factory=dict)
     documents: dict[str, MemoryRecord] = field(default_factory=dict)
     diagnostics: dict[str, str] = field(default_factory=dict)
-    # What each indexed document looked like on disk when it was last read.
-    # A document is reindexed when, and only when, this stops matching, so a
-    # read costs one `stat` per file and a parse only for what moved.
-    fingerprints: dict[str, tuple[int, int, int, int, int]] = field(
-        default_factory=dict
-    )
-    # Directory identities and change stamps from the last membership walk.
-    # ctime also detects a membership change whose mtime was restored.
-    present: dict[str, Path] = field(default_factory=dict)
-    directories: dict[Path, tuple[int, int, int, int, int]] = field(
-        default_factory=dict
-    )
-    directories_trusted: bool = False
-    # Every index.md under the root, keyed by its store-relative name, and
-    # the fingerprint of each, so a hand edit is seen on the next read.
     indexes: dict[str, str] = field(default_factory=dict)
-    index_fingerprints: dict[str, tuple[int, int, int, int, int]] = field(
-        default_factory=dict
-    )
-    index_files: dict[str, Path] = field(default_factory=dict)
-    # Counts every change to documents, diagnostics or indexes; the snapshot
-    # is cached against it.
-    version: int = 0
-    snapshot: tuple[int, MemoryContextSnapshot] | None = None
+    snapshot: MemoryContextSnapshot | None = None
+
+    def forget(self, name: str) -> None:
+        self.fingerprints.pop(name, None)
+        self.documents.pop(name, None)
+        self.diagnostics.pop(name, None)
+        self.indexes.pop(name, None)
+        self.snapshot = None
 
 
 @runtime_checkable
@@ -186,7 +172,7 @@ QUERY_SEGMENTATION = PluginImplementationReference(
 
 @dataclass
 class _MemoryStoreState:
-    index: _MemoryIndex | None = None
+    index: _MemoryIndex = field(default_factory=_MemoryIndex)
     mutated_index_names: tuple[str, ...] = ()
 
 
@@ -218,22 +204,6 @@ class LLMWikiStore:
         # A store may be read from more than one thread, so every index
         # mutation and every read of it happens under this lock.
         self._index_lock = threading.RLock()
-
-    @property
-    def _index(self) -> _MemoryIndex | None:
-        return self._state.index
-
-    @_index.setter
-    def _index(self, value: _MemoryIndex | None) -> None:
-        self._state.index = value
-
-    @property
-    def _mutated_index_names(self) -> tuple[str, ...]:
-        return self._state.mutated_index_names
-
-    @_mutated_index_names.setter
-    def _mutated_index_names(self, value: tuple[str, ...]) -> None:
-        self._state.mutated_index_names = value
 
     def with_filesystem(self, filesystem: MemoryFilesystemPort) -> "LLMWikiStore":
         clone = LLMWikiStore(
@@ -292,11 +262,11 @@ class LLMWikiStore:
 
     async def initialize(self) -> None:
         with self._index_lock:
-            self._require_index()
+            self._read_index()
 
     async def shutdown(self) -> None:
         with self._index_lock:
-            self._index = None
+            self._state.index = _MemoryIndex()
 
     def mutated_index_names(self) -> tuple[str, ...]:
         """Store-relative `index.md` names the last `upsert` created or changed.
@@ -307,7 +277,7 @@ class LLMWikiStore:
         """
 
         with self._index_lock:
-            return self._mutated_index_names
+            return self._state.mutated_index_names
 
     async def upsert(self, record: MemoryRecord) -> str:
         stored_path = document_name(record.path)
@@ -328,7 +298,6 @@ class LLMWikiStore:
                     / (f"{parent}/{INDEX_FILE_NAME}" if parent else INDEX_FILE_NAME)
                 )
             filesystem.prepare_write_paths(tuple(sorted(write_paths)))
-            index = self._require_index()
             planned = _plan_write_indexes(
                 root,
                 filesystem=filesystem,
@@ -338,55 +307,31 @@ class LLMWikiStore:
             )
             filesystem.ensure_directory(file_path.parent)
             filesystem.replace_text(file_path, serialize_document(stored))
-            mutated: list[str] = []
             for mutation in planned:
                 filesystem.ensure_directory(mutation.path.parent)
                 filesystem.replace_text(mutation.path, mutation.text)
-                mutated.append(mutation.name)
-                _read_one_index(index, mutation.name, mutation.path, filesystem)
-            self._mutated_index_names = tuple(mutated)
-            _index_one_document(
-                index,
-                document_path=stored.path,
-                file_path=file_path,
-                filesystem=filesystem,
+            self._state.mutated_index_names = tuple(
+                mutation.name for mutation in planned
             )
-            _remember_fingerprint(
-                index,
-                document_path=stored.path,
-                file_path=file_path,
-                filesystem=filesystem,
-            )
-            index.present[stored.path] = file_path
-            index.version += 1
         return stored.path
 
     async def get(self, path: str) -> MemoryRecord:
         document_path = document_name(path)
         with self._index_lock:
             index = self._read_index()
-            if PurePosixPath(document_path).name == INDEX_FILE_NAME:
-                text = index.indexes.get(document_path)
-                if text is None:
-                    raise LookupError(
-                        "llm_wiki/store.py:LLMWikiStore.get: index does not "
-                        f"exist; path={document_path!r} "
-                        f"file={(self._require_root() / document_path).as_posix()!r}"
-                    )
-                return MemoryRecord(
-                    path=document_path,
-                    type="index",
-                    title="",
-                    content=text,
-                )
             record = index.documents.get(document_path)
+            text = index.indexes.get(document_path)
             reason = index.diagnostics.get(document_path)
+        if text is not None:
+            return MemoryRecord(
+                path=document_path, type="index", title="", content=text
+            )
         if reason is not None:
             raise UnreadableMemoryDocument(path=document_path, reason=reason)
         if record is None:
             root = self._require_root()
             raise LookupError(
-                "llm_wiki/store.py:LLMWikiStore.get: concept does not exist; "
+                "llm_wiki/store.py:LLMWikiStore.get: the file does not exist; "
                 f"path={document_path!r} "
                 f"file={(root / document_path).as_posix()!r}"
             )
@@ -394,19 +339,7 @@ class LLMWikiStore:
 
     async def delete(self, path: str) -> bool:
         relative_path = self._require_write_target(path)
-        document_path = document_name(relative_path.as_posix())
-        root = self._require_root()
-        file_path = root / relative_path
-        if not self._require_filesystem().unlink(file_path):
-            return False
-        with self._index_lock:
-            index = self._require_index()
-            index.documents.pop(document_path, None)
-            index.diagnostics.pop(document_path, None)
-            index.fingerprints.pop(document_path, None)
-            index.present.pop(document_path, None)
-            index.version += 1
-        return True
+        return self._require_filesystem().unlink(self._require_root() / relative_path)
 
     async def search(
         self,
@@ -452,8 +385,8 @@ class LLMWikiStore:
     async def build_context_snapshot(self) -> MemoryContextSnapshot:
         with self._index_lock:
             index = self._read_index()
-            if index.snapshot is not None and index.snapshot[0] == index.version:
-                return index.snapshot[1]
+            if index.snapshot is not None:
+                return index.snapshot
             root_index = index.indexes.get(INDEX_FILE_NAME, "")
             facts = _index_facts(index)
             blocks: list[str] = []
@@ -478,7 +411,7 @@ class LLMWikiStore:
                 prompt_text=display.text,
                 metadata=metadata,
             )
-            index.snapshot = (index.version, snapshot)
+            index.snapshot = snapshot
         return snapshot
 
     def shown_root_index_grant(self) -> tuple[str, str] | None:
@@ -489,28 +422,13 @@ class LLMWikiStore:
         """
 
         with self._index_lock:
-            index = self._index
-            if index is None:
-                return None
-            root_index = index.indexes.get(INDEX_FILE_NAME, "")
-            if not root_index:
-                return None
-            facts = _index_facts(index)
-            blocks: list[str] = [root_index.rstrip("\n")]
-            if facts:
-                blocks.append(_OBSERVED_HEADING + "\n" + "\n".join(facts))
-            display = fold_text(
-                "\n\n".join(blocks),
-                limit=OBSERVATION_TEXT_CHAR_LIMIT,
-                keep=Keep.BOTH,
-                where=whole_at(INDEX_FILE_NAME),
-            )
-            if display.omitted_characters != 0:
-                return None
-            return (
-                str(self._require_root() / INDEX_FILE_NAME),
-                sha256_hex(root_index),
-            )
+            snapshot = self._state.index.snapshot
+        digest = (
+            None if snapshot is None else snapshot.metadata.get("root_index_sha256")
+        )
+        if not isinstance(digest, str):
+            return None
+        return str(self._require_root() / INDEX_FILE_NAME), digest
 
     def indexed_records(self) -> list[MemoryRecord]:
         """Every indexed concept, ordered by path."""
@@ -564,21 +482,9 @@ class LLMWikiStore:
         """
 
         with self._index_lock:
-            index = self._require_index()
-            if _revalidate(index, self._require_filesystem()):
-                index.version += 1
+            index = self._state.index
+            _revalidate(index, self._require_root(), self._require_filesystem())
             return index
-
-    def _require_index(self) -> _MemoryIndex:
-        with self._index_lock:
-            index = self._index
-            if index is not None:
-                return index
-            loaded = _load_memory_index(
-                self._require_root(), self._require_filesystem()
-            )
-            self._index = loaded
-            return loaded
 
 
 def tag_matches_filter(tag: str, filter_tag: str) -> bool:
@@ -763,34 +669,6 @@ def _plan_write_indexes(
     return tuple(planned)
 
 
-def _read_one_index(
-    index: _MemoryIndex, name: str, file_path: Path, filesystem: MemoryFilesystemPort
-) -> None:
-    fingerprint = _fingerprint(file_path, filesystem)
-    if fingerprint is None:
-        index.indexes.pop(name, None)
-        index.index_fingerprints.pop(name, None)
-        index.index_files.pop(name, None)
-        return
-    index.index_files[name] = file_path
-    if index.index_fingerprints.get(name) == fingerprint:
-        return
-    try:
-        index.indexes[name] = filesystem.read_text(file_path)
-    except (PermissionDeniedError, PermissionUnavailableError):
-        raise
-    except OSError as failure:
-        index.indexes.pop(name, None)
-        index.index_fingerprints.pop(name, None)
-        logger.warning(
-            "llm_wiki: skipping an unreadable index; path={path} reason={reason}",
-            path=name,
-            reason=str(failure),
-        )
-        return
-    index.index_fingerprints[name] = fingerprint
-
-
 def _index_facts(index: _MemoryIndex) -> tuple[str, ...]:
     """What the indexes miss, each fact true of the disk when this Step starts."""
 
@@ -871,257 +749,104 @@ def _index_facts(index: _MemoryIndex) -> tuple[str, ...]:
     return tuple(facts)
 
 
-def _scan(index: _MemoryIndex, filesystem: MemoryFilesystemPort) -> dict[str, Path]:
-    """Every concept the store currently holds, by document path.
+def _scan(
+    root: Path, filesystem: MemoryFilesystemPort
+) -> dict[str, tuple[Path, _Fingerprint | None]]:
+    """Every file the store holds that is read, with what it looks like now.
 
-    The one place that decides what counts as a concept: any entry whose name
-    ends in `.md`, other than a reserved name, at any depth, without following
-    a symlinked directory. Index construction and revalidation both come
-    through here, so a file excluded from indexing can never be read as a
-    document that is permanently out of date.
-
-    It also records the mtime of every directory it lists, and whether those
-    mtimes can be trusted to reveal the next change. A directory changed
-    within one tick of the file system's clock before this walk began may
-    change again without its mtime moving, so such a walk is not trusted and
-    the next read walks again.
+    The one place that decides what counts: any entry whose name ends in `.md`
+    at any depth, without following a symlinked directory. `index.md` is an
+    index; no other reserved name is read.
     """
 
-    root = index.root
-    walk_started_ns = time.time_ns()
-    found: dict[str, Path] = {}
-    indexes: dict[str, Path] = {}
-    directories: dict[Path, tuple[int, int, int, int, int]] = {}
-    trusted = True
-    pending = [root]
+    found: dict[str, tuple[Path, _Fingerprint | None]] = {}
+    pending = [(root, "")]
     while pending:
-        directory_path = pending.pop()
-        mtime_ns = _mtime_ns(directory_path, filesystem)
-        if mtime_ns is None or mtime_ns >= walk_started_ns - _clock_tick_ns(mtime_ns):
-            trusted = False
-        fingerprint = _fingerprint(directory_path, filesystem)
-        if fingerprint is not None:
-            directories[directory_path] = fingerprint
+        directory, prefix = pending.pop()
         try:
-            names = filesystem.list_directory(directory_path)
+            names = filesystem.list_directory(directory)
         except FileNotFoundError:
             continue
         for name in names:
-            file_path = directory_path / name
+            path = directory / name
             try:
-                status = filesystem.status(file_path, follow_symlinks=False)
+                status = filesystem.status(path, follow_symlinks=False)
             except FileNotFoundError:
                 continue
             if status.directory:
-                pending.append(file_path)
-                continue
-            if not name.endswith(_MARKDOWN_SUFFIX):
-                continue
-            relative = file_path.relative_to(root).as_posix()
-            if name == INDEX_FILE_NAME:
-                indexes[relative] = file_path
-                continue
-            if name in RESERVED_FILE_NAMES:
-                continue
-            found[relative] = file_path
-    present = dict(sorted(found.items()))
-    index.present = present
-    index.index_files = dict(sorted(indexes.items()))
-    index.directories = directories
-    index.directories_trusted = trusted
-    return present
+                pending.append((path, f"{prefix}{name}/"))
+            elif name.endswith(_MARKDOWN_SUFFIX) and (
+                name == INDEX_FILE_NAME or name not in RESERVED_FILE_NAMES
+            ):
+                found[f"{prefix}{name}"] = (
+                    path,
+                    _fingerprint(status)
+                    if status.regular_file
+                    else _linked_fingerprint(path, filesystem),
+                )
+    return dict(sorted(found.items()))
 
 
-def _clock_tick_ns(mtime_ns: int) -> int:
-    """The longest a file system's clock can stand still around this mtime.
-
-    A whole-second mtime comes from a clock that may tick only once per second
-    or two; any other mtime comes from a fine clock, whose tick a coarse
-    kernel clock can still stretch to a few milliseconds.
-    """
-
-    if mtime_ns % 1_000_000_000 == 0:
-        return _COARSE_CLOCK_TICK_NS
-    return _FINE_CLOCK_TICK_NS
-
-
-def _mtime_ns(path: Path, filesystem: MemoryFilesystemPort) -> int | None:
-    try:
-        return filesystem.status(path).mtime_ns
-    except (PermissionDeniedError, PermissionUnavailableError):
-        raise
-    except OSError:
-        return None
-
-
-def _directories_unchanged(
-    index: _MemoryIndex, filesystem: MemoryFilesystemPort
-) -> bool:
-    """Whether the last walk's answer still stands without listing anything."""
-
-    if not index.directories_trusted:
-        return False
-    return all(
-        _fingerprint(directory, filesystem) == fingerprint
-        for directory, fingerprint in index.directories.items()
-    )
-
-
-def _fingerprint(
-    file_path: Path, filesystem: MemoryFilesystemPort
-) -> tuple[int, int, int, int, int] | None:
-    try:
-        status = filesystem.status(file_path)
-    except (PermissionDeniedError, PermissionUnavailableError):
-        raise
-    except OSError:
-        return None
+def _fingerprint(status: MemoryFileStatus) -> _Fingerprint:
     return (status.device, status.inode, status.mtime_ns, status.ctime_ns, status.size)
 
 
-def _remember_fingerprint(
-    index: _MemoryIndex,
-    *,
-    document_path: str,
-    file_path: Path,
-    filesystem: MemoryFilesystemPort,
+def _linked_fingerprint(
+    path: Path, filesystem: MemoryFilesystemPort
+) -> _Fingerprint | None:
+    try:
+        return _fingerprint(filesystem.status(path))
+    except (PermissionDeniedError, PermissionUnavailableError):
+        raise
+    except OSError:
+        return None
+
+
+def _revalidate(
+    index: _MemoryIndex, root: Path, filesystem: MemoryFilesystemPort
 ) -> None:
-    fingerprint = _fingerprint(file_path, filesystem)
-    if fingerprint is None:
-        index.fingerprints.pop(document_path, None)
-        return
-    index.fingerprints[document_path] = fingerprint
+    """Bring the index level with the store; only a changed file is read again."""
 
-
-def _revalidate(index: _MemoryIndex, filesystem: MemoryFilesystemPort) -> bool:
-    """Bring the index level with the store, and say whether anything moved.
-
-    Only a document whose fingerprint changed is parsed again, and the store
-    is walked only when a directory changed, so a store that has not been
-    touched costs one `stat` per directory and per concept. Every `index.md`
-    is fingerprinted the same way and never rewritten here.
-    """
-
-    present = (
-        index.present
-        if _directories_unchanged(index, filesystem)
-        else _scan(index, filesystem)
-    )
-    moved = False
-    for document_path in sorted(set(index.documents) | set(index.diagnostics)):
-        if document_path in present:
+    present = _scan(root, filesystem)
+    for name in index.fingerprints.keys() - present.keys():
+        index.forget(name)
+    for name, (path, fingerprint) in present.items():
+        if fingerprint is not None and index.fingerprints.get(name) == fingerprint:
             continue
-        index.documents.pop(document_path, None)
-        index.diagnostics.pop(document_path, None)
-        index.fingerprints.pop(document_path, None)
-        moved = True
-    for document_path, file_path in present.items():
-        fingerprint = _fingerprint(file_path, filesystem)
-        if fingerprint is not None and index.fingerprints.get(document_path) == (
-            fingerprint
-        ):
-            continue
-        before = (
-            index.documents.get(document_path),
-            index.diagnostics.get(document_path),
-        )
-        _index_one_document(
-            index,
-            document_path=document_path,
-            file_path=file_path,
-            filesystem=filesystem,
-        )
-        _remember_fingerprint(
-            index,
-            document_path=document_path,
-            file_path=file_path,
-            filesystem=filesystem,
-        )
-        after = (
-            index.documents.get(document_path),
-            index.diagnostics.get(document_path),
-        )
-        if after != before:
-            moved = True
-    found_indexes = dict(index.index_files)
-    for name in sorted(set(index.indexes) | set(found_indexes)):
-        file_path = found_indexes.get(name)
-        if file_path is None:
-            index.indexes.pop(name, None)
-            index.index_fingerprints.pop(name, None)
-            index.index_files.pop(name, None)
-            moved = True
-            continue
-        before = index.indexes.get(name)
-        _read_one_index(index, name, file_path, filesystem)
-        if index.indexes.get(name) != before:
-            moved = True
-    return moved
+        index.forget(name)
+        _read_one_file(index, name, path, filesystem)
+        index.fingerprints[name] = fingerprint
 
 
-def _load_memory_index(root: Path, filesystem: MemoryFilesystemPort) -> _MemoryIndex:
-    """Walk the store once. Only index construction may call this."""
-
-    index = _MemoryIndex(root=root)
-    for document_path, file_path in _scan(index, filesystem).items():
-        _index_one_document(
-            index,
-            document_path=document_path,
-            file_path=file_path,
-            filesystem=filesystem,
-        )
-        _remember_fingerprint(
-            index,
-            document_path=document_path,
-            file_path=file_path,
-            filesystem=filesystem,
-        )
-    for name, file_path in index.index_files.items():
-        _read_one_index(index, name, file_path, filesystem)
-    return index
-
-
-def _index_one_document(
-    index: _MemoryIndex,
-    *,
-    document_path: str,
-    file_path: Path,
-    filesystem: MemoryFilesystemPort,
+def _read_one_file(
+    index: _MemoryIndex, name: str, file_path: Path, filesystem: MemoryFilesystemPort
 ) -> None:
-    """Bring one concept into the index, or record why it could not be.
+    """Take one file into the index, or record why it could not be read.
 
     This is the filesystem and format boundary: below it a failure is an
-    exception, above it a failure is one skipped document and one diagnostic.
+    exception, above it a failure is one skipped file and one diagnostic.
     """
 
     try:
-        record = parse_document(
-            filesystem.read_text(file_path),
-            path=document_path,
-        )
+        text = filesystem.read_text(file_path)
+        if PurePosixPath(name).name == INDEX_FILE_NAME:
+            index.indexes[name] = text
+        else:
+            index.documents[name] = parse_document(text, path=name)
     except FileNotFoundError:
-        # A deletion, whether the event said so or the file went between the
-        # event and this read. Testing existence first would only move the
-        # race, never close it: the file can always vanish after the check and
-        # before the open.
-        index.documents.pop(document_path, None)
-        index.diagnostics.pop(document_path, None)
+        # The file can always vanish between the walk and this read.
         return
     except (PermissionDeniedError, PermissionUnavailableError):
         raise
     except _UNREADABLE_DOCUMENT_FAILURES as failure:
-        index.documents.pop(document_path, None)
-        index.diagnostics[document_path] = str(failure)
+        index.diagnostics[name] = str(failure)
         logger.warning(
-            "llm_wiki: skipping an unparsable memory document; "
+            "llm_wiki: skipping an unreadable memory file; "
             "path={path} file={file} reason={reason}",
-            path=document_path,
+            path=name,
             file=file_path.as_posix(),
             reason=str(failure),
         )
-        return
-    index.documents[document_path] = record
-    index.diagnostics.pop(document_path, None)
 
 
 def _weighted_fields(

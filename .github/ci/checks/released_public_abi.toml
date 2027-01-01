@@ -1,0 +1,36 @@
+# Released public ABI symbols outside the Plugin interface that no production
+# code in this repository uses.
+#
+# One explicit list shared by `.github/ci/checks/check_unused_callables.py` and
+# `tools/perdura_development/scripts/audits/audit_abi_reachability.py`. The
+# names of `perdura.abi.plugin` are not listed here: both checks read them from
+# `released_plugin_interface.json`, the stored reading of the release's source.
+#
+# Rules:
+# - No wildcards are allowed.
+# - Each entry is `<repo-relative path>:<Symbol>` for a module-level public ABI
+#   symbol or `<repo-relative path>:<Class.member>` for a class/Protocol member.
+# - Both checks parse the target file's AST and fail if any listed entry is
+#   missing or renamed.
+
+[[group]]
+release = "v0.1.4"
+reason = "Public v0.1.4 ABI symbols retained for installed plugin compatibility"
+names = [
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:StepKernelCtx.effective_sandbox_profile",
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:StepKernelCtx.filesystem_target",
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:StepKernelCtx.input_resource_ids",
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:StepKernelCtx.readonly_resource_roots",
+  "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.im_session_of_channel",
+  "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.read_web_search_service",
+  "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.require_subscription_spawn",
+  "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:RunOwnedOperationPort.record_handle_operation_started",
+  "packages/perdura-abi/src/perdura/abi/execution/sandbox.py:ISandboxCtx.execution_mode",
+  "packages/perdura-abi/src/perdura/abi/execution/sandbox.py:ISandboxCtx.export_python_value",
+  "packages/perdura-abi/src/perdura/abi/execution/sandbox.py:ISandboxCtx.mark_work_item_started",
+  "packages/perdura-abi/src/perdura/abi/execution/sandbox.py:ISandboxCtx.mark_work_item_terminal",
+  "packages/perdura-abi/src/perdura/abi/notice/message_transform.py:MessageGuideContribution",
+  "packages/perdura-abi/src/perdura/abi/notice/message_transform.py:MessageGuideContributor",
+  "packages/perdura-abi/src/perdura/abi/tool/handle.py:ResultCapability.result_gist",
+  "packages/perdura-abi/src/perdura/abi/tool/handle.py:ResultCapability.result_outcome",
+]

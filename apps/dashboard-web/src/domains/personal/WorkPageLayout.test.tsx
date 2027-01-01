@@ -30,7 +30,7 @@ it("keeps page navigation and breadcrumb actions available beside the page head"
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container); const openDirectory = vi.fn(); const toggle = vi.fn();
   await act(async () => root.render(<><header><LocationPath crumbs={[{ label: "Work", onOpen: openDirectory }]} /><WorkPinButton pinned={false} label="Pin" onToggle={toggle} /></header><WorkPageLayout destination="progress" labels={labels} navigationLabel="Work pages" onNavigate={vi.fn()} head={<PageHead title="Research" status={{ tone: "neutral", word: "Idle" }} />}><h2>Plan</h2></WorkPageLayout></>));
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-pressed="false"]')?.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
   expect(toggle).toHaveBeenCalledOnce();
   expect(Array.from(container.querySelectorAll("h1")).map((node) => node.textContent)).toEqual(["Work"]);
   const page = container.querySelector(".product-page-canvas");
@@ -50,13 +50,13 @@ it("keeps unavailable breadcrumb names human while preserving exact navigation o
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"), root = createRoot(container), navigate = vi.fn();
-  const target = { connectionId: "remote", contextId: "opaque-owner", runId: "opaque-run" };
+  const target = { connectionId: "remote", contextId: "opaque-owner", inferenceId: "opaque-run" };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><WorkLocation target={target} focus={{ kind: "step", stepId: "opaque-step" }} label="Work" onOpenDirectory={vi.fn()} onNavigate={navigate} /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkLocation target={target} focus={{ kind: "code_run", codeRunId: "opaque-code-run" }} label="Work" onOpenDirectory={vi.fn()} onNavigate={navigate} /></QueryClientProvider>));
     const crumbs = [...container.querySelectorAll<HTMLButtonElement>(".personal-location-crumb")];
     expect(crumbs.map(crumb => crumb.textContent)).toEqual(["Work", t("personal.unknownWorkSource")]);
     await act(async () => crumbs[1]?.click());
-    expect(navigate).toHaveBeenLastCalledWith({ ...target, runId: null }, "records");
+    expect(navigate).toHaveBeenLastCalledWith({ ...target, inferenceId: null }, "records");
   } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); }
 });
 

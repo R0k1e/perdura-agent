@@ -8,7 +8,7 @@ from typing import Annotated
 import anyio
 import typer
 from perdura.cli.connection_options import API_TOKEN_FILE_OPTION, CONNECT_OPTION
-from perdura.cli.context import CliDependencies
+from perdura.cli.context import cli_dependencies
 from perdura.cli.session_adapter import run_session_command
 
 
@@ -18,12 +18,7 @@ def session_command(
     api_token_file: Annotated[Path | None, API_TOKEN_FILE_OPTION] = None,
 ) -> int:
     """Exchange UTF-8 NDJSON protocol objects over stdin and stdout."""
-    dependencies = context.find_root().obj
-    if not isinstance(dependencies, CliDependencies):
-        raise RuntimeError(
-            "session_command: CLI dependencies are unavailable; "
-            f"dependency_type={type(dependencies).__qualname__!r}"
-        )
+    dependencies = cli_dependencies(context)
 
     async def execute() -> int:
         return await run_session_command(

@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "v7-shared-execution-progress"
+
+[change.source]
+kind = "human_direction"
+summary = "Extract shared progress classification into the neutral execution kernel."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized moving shared Step and CodeRun progress classification into the neutral execution kernel while preserving run-specific admission behavior and persisted progress contracts."
+
+[change.contract]
+version = 1
+approved_base = "0911f2dff7e9dbf04c6696026e23c37bae89e357"
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Step and CodeRun progress decisions share one neutral execution rule without changing their behavior."
+acceptance = [
+  "Move shared progress classification, Step progress, CodeRun observation digest, and CodeRun state-change helpers into kernel/execution/progress.py.",
+  "Keep run-specific admit_progress in kernel/run/no_progress.py and make it use the neutral shared rule.",
+  "Update native CodeRun production and test imports directly with no private cross-module imports or compatibility aliases.",
+  "Preserve the persisted StepProgress representation and existing outcomes."
+]
+
+[change.contract.autonomy]
+allowed = ["Move existing shared execution progress functions and update direct callers without changing behavior."]
+requires_confirmation = ["Change progress classification semantics or persisted StepProgress fields."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extract shared progress functions, update callers, and run focused progress tests."

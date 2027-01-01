@@ -1,95 +1,74 @@
-"""Bounded observation of actual native Context state from body-free log advances."""
+"""Wait on a running Host until a Context reached what a test expects."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from time import time
+from collections.abc import Callable
 
 import anyio
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_services import ApplicationServices
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.step_interruption import derive_step_execution_evidence
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.kernel.context.open_code import has_open_code
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import active_inference
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, InferenceAddress
 
-from helpers.runtime_budgets import (
-    EXECUTING_STEP_WAIT_MULTIPLIER,
-    RUNTIME_OBSERVATION_BUDGET_SECONDS,
-)
+from helpers.context_view import ContextView
+from helpers.http_app import on_host_loop
+from helpers.inference_phases import SETTLED_PHASES
+from helpers.queued_inference import NATIVE_REPORT_RETURN_MARKER
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
-
-def describe_context_progress(snapshot: ContextState) -> str:
-    """The Runs and the current Steps and Operations.
-
-    Current state holds every active Step and unsettled Operation, so the
-    description reads the same whether or not the Context loaded its history.
-    """
-
-    runs = ", ".join(
-        f"{run.invocation.run_id}={run.phase.value}(error={run.error})"
-        for run in snapshot.runs
-    )
-    steps = ", ".join(
-        f"{step.step_id}@{step.run_id}(terminal={step.terminal is not None})"
-        for step in snapshot.current_steps
-    )
-    operations = ", ".join(
-        f"{item.operation_id}={item.phase.value}"
-        for item in snapshot.current_operations.operations
-    )
-    return f"context={snapshot.record.context_id} runs=[{runs}] steps=[{steps}] operations=[{operations}]"
+# A log advance wakes the waiter at once, but a predicate that also reads the
+# scripted provider can become true without one. A predicate found true by a
+# recheck counts only once the Host is quiet, so the waiter never returns ahead
+# of work another Context still has to finish.
+_RECHECK_SECONDS = 0.25
 
 
-def _executing_step_limits(
-    snapshot: ContextState, run_id: RunId | None
-) -> Iterator[tuple[StepProjection, float, float]]:
-    # An active Step and the Operations it originated are current state.
-    current = snapshot.current_operations
-    for step in snapshot.current_steps:
-        if step.terminal is not None or run_id not in (None, step.run_id):
+def _is_quiet(rows: ContextRows) -> bool:
+    return active_inference(rows) is None and not has_open_code(rows)
+
+
+async def _host_is_quiet(services: ApplicationServices) -> bool:
+    """No Context that can act holds a queued or running inference or CodeRun."""
+
+    for entry in services.runtime.state.contexts.entries:
+        if entry.phase is not ContextProvisioningPhase.READY:
             continue
-        operations = current.submitted_by_step(step.step_id)
-        decision = current.decision_of(step.step_id)
-        evidence = derive_step_execution_evidence(
-            operations, decision=decision, outcome_unknown_operation_ids=()
-        )
-        if not evidence.code_began:
+        context_id = entry.intent.context_id
+        try:
+            # A Context whose owner failed still names what it was doing.
+            services.runtime.require_available(context_id)
+            quiet = await services.runtime.read(context_id, _is_quiet)
+        except ContextRuntimeUnavailableError:
             continue
-        timeout = snapshot.run(
-            step.run_id
-        ).configuration.settings.code_program_timeout_seconds
-        if timeout is None or timeout <= 0:
-            raise AssertionError(
-                "Executing Run has no admitted positive compute timeout"
-            )
-        decision_id = None if decision is None else decision.operation_id
-        first_evidence_at = min(
-            operation.requested_at
-            for operation in operations
-            if operation.operation_id != decision_id
-        )
-        yield (
-            step,
-            timeout,
-            first_evidence_at + timeout * EXECUTING_STEP_WAIT_MULTIPLIER,
-        )
+        if not quiet:
+            return False
+    return True
 
 
-def executing_step_wait_exceeded(
-    snapshot: ContextState, *, now: float, run_id: RunId | None = None
-) -> str | None:
-    for step, timeout, deadline in _executing_step_limits(snapshot, run_id):
-        if now > deadline:
-            return (
-                f"Step {step.step_id} of Run {step.run_id} exceeds "
-                f"{EXECUTING_STEP_WAIT_MULTIPLIER:g}x its admitted compute timeout "
-                f"({timeout}s) after committed sandbox execution evidence"
-            )
-    return None
+# How much of a program a failed wait shows.
+_SHOWN_CODE = 200
+
+
+def describe_context_progress(view: ContextView) -> str:
+    """The inferences, the code that has not ended and the open calls."""
+
+    inferences = ", ".join(
+        f"{fact.inference_id}={fact.phase.value}(error={fact.error})"
+        for fact in view.inference_facts
+    )
+    code = ", ".join(
+        f"{item.code_run_id} has not ended: {item.canonical_code[:_SHOWN_CODE]!r}"
+        for item in view.open_code_runs
+    )
+    calls = ", ".join(
+        f"{item.operation_id}={item.phase.value}" for item in view.open_operations
+    )
+    return f"context={view.record.context_id} inferences=[{inferences}] open code=[{code}] open calls=[{calls}]"
 
 
 async def wait_for_personal_context(services: ApplicationServices) -> ContextId:
@@ -122,39 +101,53 @@ async def wait_for_context_state(
     state: HostServerState,
     *,
     context_id: str,
-    predicate: Callable[[ContextState], bool],
+    predicate: Callable[[ContextView], bool],
     what: str,
-    run_id: RunId | None = None,
-) -> ContextState:
-    context = ContextId(context_id)
-    runtime = state.services.runtime
+) -> ContextView:
+    """Wait until the Context satisfies `predicate`.
+
+    The whole wait, `predicate` included, runs on the loop of the Host.
+    """
+
+    return await on_host_loop(
+        state.services,
+        lambda: _observe_context(
+            state.services,
+            context=ContextId(context_id),
+            predicate=predicate,
+            what=what,
+        ),
+    )
+
+
+async def _observe_context(
+    services: ApplicationServices,
+    *,
+    context: ContextId,
+    predicate: Callable[[ContextView], bool],
+    what: str,
+) -> ContextView:
+    runtime = services.runtime
+    deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
     subscription = runtime.subscribe(context)
     try:
-        deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
+        advanced = True
         while True:
-            snapshot = runtime.resident_state(context)
-            if predicate(snapshot):
-                return snapshot
-            overrun = executing_step_wait_exceeded(snapshot, now=time(), run_id=run_id)
-            if overrun is not None:
-                raise AssertionError(
-                    f"{overrun}; {describe_context_progress(snapshot)}"
-                )
+            # Its rows answer on once its owner failed, but nothing follows.
+            runtime.require_available(context)
+            view = await runtime.read(context, ContextView.of)
+            if predicate(view) and (advanced or await _host_is_quiet(services)):
+                return view
             remaining = deadline - anyio.current_time()
             if remaining <= 0:
                 break
-            executing_limits = tuple(_executing_step_limits(snapshot, run_id))
-            wait_seconds = min(
-                (remaining, *(limit - time() for _, _, limit in executing_limits))
-            )
-            # product-budget: the remaining share of the shared backstop and the executing Step limits computed above
-            with anyio.move_on_after(max(0.0, wait_seconds)):
+            advanced = False
+            # product-budget: a recheck interval within the shared backstop above
+            with anyio.move_on_after(min(_RECHECK_SECONDS, remaining)):
                 await subscription.receive()
-        observed = runtime.resident_state(context)
-        if predicate(observed):
-            return observed
+                advanced = True
         raise AssertionError(
-            f"Context never reached {what} within {RUNTIME_OBSERVATION_BUDGET_SECONDS}s; {describe_context_progress(observed)}"
+            f"Context never reached {what} within {RUNTIME_OBSERVATION_BUDGET_SECONDS}s; {describe_context_progress(view)}"
         )
     finally:
         await subscription.aclose()
@@ -163,33 +156,57 @@ async def wait_for_context_state(
 async def wait_for_run_phase(
     state: HostServerState, *, context_id: str, run_id: str, phase: RunPhase
 ) -> None:
-    run = RunId(run_id)
-    snapshot = await wait_for_context_state(
+    def observed_phase(view: ContextView) -> RunPhase | None:
+        return next(
+            (
+                fact.phase
+                for fact in view.inference_facts
+                if fact.inference_id == InferenceAddress(run_id)
+            ),
+            None,
+        )
+
+    view = await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.run(run).phase is phase
-        or snapshot.run(run).phase in SETTLED_RUN_PHASES,
-        what=f"Run {run_id} phase {phase.value}",
-        run_id=run,
+        predicate=lambda current: observed_phase(current) is phase
+        or observed_phase(current) in SETTLED_PHASES,
+        what=f"Inference {run_id} phase {phase.value}",
     )
-    if snapshot.run(run).phase is not phase:
+    if observed_phase(view) is not phase:
         raise AssertionError(
-            f"Run settled before reaching {phase.value}; {describe_context_progress(snapshot)}"
+            f"Inference settled before reaching {phase.value}; {describe_context_progress(view)}"
         )
 
 
-# A Context a test keeps using parks instead of returning: Perdura reclaims a
-# returned workspace that nothing still uses.
-PARK_PROGRAM = "await suspend()"
+# A Context a test keeps using parks: its code ends, and the scripted model
+# answers that CodeRun's settlement with a reply that calls no tool, so the
+# inference ends and the Context stays open with nothing running.
+PARK_PROGRAM = f"None  # {NATIVE_REPORT_RETURN_MARKER}"
 
 
-async def wait_for_parked(state: HostServerState, *, context_id: str) -> ContextState:
-    """Wait until the Context's latest execution parked, keeping it open."""
+def parked(view: ContextView) -> bool:
+    """Whether an inference ended and nothing runs or waits to run since.
+
+    The end of code that outlived its window asks the Agent once more, and so
+    does an inference that ran full.
+    """
+
+    return (
+        any(item.lifecycle is not None for item in view.inferences)
+        and view.active_inference is None
+        and not view.open_code_runs
+        and not view.running_code
+        and not view.goes_on()
+    )
+
+
+async def wait_for_parked(state: HostServerState, *, context_id: str) -> ContextView:
+    """Wait until the Context's latest inference ended, keeping it open."""
 
     return await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: bool(snapshot.runs)
-        and snapshot.runs[-1].phase is RunPhase.WAITING,
+        predicate=parked,
         what="the Context to park",
     )

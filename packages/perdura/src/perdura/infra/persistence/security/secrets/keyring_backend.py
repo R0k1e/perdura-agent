@@ -12,6 +12,7 @@ from pathlib import Path
 import keyring
 from keyring.backends import fail
 from perdura.infra.persistence.security.secrets.secret_io import write_owner_only_text
+from perdura.primitive.durable_io import read_present
 from perdura.primitive.json import dump_json, load_json
 
 KEYRING_SERVICE = "perdura"
@@ -54,10 +55,11 @@ class KeyringSecretBackend:
         return self._read_index()
 
     def set(self, name: str, value: str) -> None:
-        keyring.set_password(KEYRING_SERVICE, name, value)
+        # Listed first: a value the keyring holds unlisted would never be found.
         names = set(self._read_index())
         names.add(name)
         self._write_index(sorted(names))
+        keyring.set_password(KEYRING_SERVICE, name, value)
 
     def delete(self, name: str) -> None:
         if keyring.get_password(KEYRING_SERVICE, name) is not None:
@@ -67,9 +69,10 @@ class KeyringSecretBackend:
         self._write_index(sorted(names))
 
     def _read_index(self) -> list[str]:
-        if not self._index_path.exists():
+        raw = read_present(self._index_path)
+        if raw is None:
             return []
-        loaded = load_json(self._index_path.read_text(encoding="utf-8"))
+        loaded = load_json(raw.decode("utf-8"))
         if not isinstance(loaded, list):
             raise ValueError(
                 "KeyringSecretBackend._read_index: index file must contain a JSON "

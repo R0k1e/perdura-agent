@@ -15,14 +15,16 @@ import stat
 import sys
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from threading import RLock
 from typing import Protocol, Self
 
-from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.context import (
+    FilesystemCreationPort,
+    FilesystemTargetPort,
+)
 from perdura.abi.execution.filesystem_identity import (
     FilesystemIdentity,
     FilesystemNamespace,
@@ -35,15 +37,17 @@ from perdura.abi.execution.sandbox import (
     sandbox_profile_excludes_path,
     sandbox_profile_write_veto,
 )
-from perdura.abi.execution.syscall import OperationOrigin
 from perdura.abi.execution.verified_route import RouteObservation, VerifiedRoute
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionRequirement
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionRequirement
 from perdura.infra.process.process_liveness import capture_process_identity
 from perdura.infra.runtime.sandbox.bootstrap_view import (
     BootstrapViewObservation,
     LinuxNamespaceView,
     MacOSHostView,
 )
+from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.file_permissions import names_leading_to
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceBinding,
     FilesystemSourceRegistry,
@@ -51,10 +55,36 @@ from perdura.kernel.context.filesystem_sources import (
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    OperationId,
     RunId,
-    StepId,
 )
+
+
+class CallFilesystemView(Protocol):
+    """The files one execution holds, as a call prepares its targets."""
+
+    @property
+    def ownership(self) -> tuple[PermissionRequirement, ...]: ...
+
+    @property
+    def host_resources(self) -> HostFilesystemResources: ...
+
+    def prepare_target(
+        self,
+        path: str,
+        extent: FilesystemObjectExtent,
+        *,
+        follow_final_symlink: bool = True,
+    ) -> FilesystemTargetPort: ...
+
+    def prepare_creation(self, path: str) -> FilesystemCreationPort: ...
+
+
+class FilesystemViewLookup(Protocol):
+    """Where a call finds the files its execution holds."""
+
+    def lookup(
+        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId | None
+    ) -> CallFilesystemView: ...
 
 
 @dataclass(frozen=True)
@@ -103,6 +133,9 @@ class HeldDirectoryAnchor:
         if self._held.identity.kind != stat.S_IFDIR:
             self._held.close()
             raise NotADirectoryError("Filesystem anchor must be a directory")
+
+    def borrow_descriptor(self) -> AbstractContextManager[int]:
+        return self._held.borrow()
 
     @property
     def host_origin_path(self) -> PurePosixPath | None:
@@ -193,20 +226,6 @@ class _Component:
     identity: _ObjectIdentity
     link: str | None
     mount_id: int | None
-
-
-@dataclass(frozen=True)
-class HeldChildEntry:
-    """One entry read beneath a held directory, with what deciding it needs.
-
-    Everything is `None` when the caller must take the full acquisition
-    instead: for a link, which a held child never follows or decides, and for
-    a parent whose route is not the plain canonical path below its source.
-    """
-
-    information: os.stat_result | None
-    identity: FilesystemIdentity | None
-    requested_identity: FilesystemIdentity | None
 
 
 def _open_component(parent: int, name: str) -> int:
@@ -774,6 +793,21 @@ def _backing_entry(
             os.close(descriptor)
 
 
+def _covering_binding(
+    bindings: tuple[_SealedBind, ...], path: PurePosixPath
+) -> _SealedBind | None:
+    """The first binding, deepest first, at a path or at a directory above it."""
+
+    covering = {path, *path.parents}
+    for binding in bindings:
+        root = binding.intent.view_root
+        if root in covering and (
+            root == path or isinstance(binding.intent.backing, HeldDirectoryAnchor)
+        ):
+            return binding
+    return None
+
+
 class HeldFilesystemTarget:
     def __init__(
         self,
@@ -783,12 +817,14 @@ class HeldFilesystemTarget:
         extent: FilesystemObjectExtent,
         *,
         storage_profile: SandboxProfile | None = None,
+        on_close: Callable[[], None] | None = None,
     ) -> None:
         self._view = view
         self._path = path
         self.identity = identity
         self.extent = extent
         self._storage_profile = storage_profile
+        self._on_close = on_close
 
     @property
     def canonical_path(self) -> str:
@@ -976,6 +1012,9 @@ class HeldFilesystemTarget:
 
     def close(self) -> None:
         self._path.close()
+        ended, self._on_close = self._on_close, None
+        if ended is not None:
+            ended()
 
 
 class HeldProspectiveFilesystemTarget:
@@ -1142,7 +1181,16 @@ class HeldProspectiveFilesystemTarget:
                 str(self._path.canonical_path.parent),
             )
         requested = self._path._parent._requested.rstrip("/") + "/" + self._path.name
-        target = self._view.prepare_target(requested, FilesystemObjectExtent.EXACT)
+        if isinstance(self._view, HeldFilesystemView):
+            target = self._view.prepare_target(requested, FilesystemObjectExtent.EXACT)
+        else:
+            # Reopened under the profile its creation was admitted with, which
+            # holds what the person approved; the process's own one does not.
+            target = self._view.prepare_target(
+                requested,
+                FilesystemObjectExtent.EXACT,
+                storage_profile=self._storage_profile,
+            )
         try:
             if target._path._held.identity != _ObjectIdentity.from_stat(
                 os.fstat(descriptor)
@@ -1206,7 +1254,7 @@ class HeldFilesystemView:
         self._profile = profile
         self._host_resources: HostFilesystemResources | None = None
         self._host_resources_lock = RLock()
-        self._source_owner: NativeFilesystemSourceLease | None = None
+        self._code_run_sources: CodeRunSources | None = None
         self._sources = FilesystemSourceRegistry(
             instance_id=intents[0].identity.instance_id,
             bindings=tuple(
@@ -1253,12 +1301,9 @@ class HeldFilesystemView:
             raise
 
     def _binding(self, path: PurePosixPath) -> _SealedBind:
-        for binding in self._bindings:
-            if path == binding.intent.view_root or (
-                isinstance(binding.intent.backing, HeldDirectoryAnchor)
-                and path.is_relative_to(binding.intent.view_root)
-            ):
-                return binding
+        binding = _covering_binding(self._bindings, path)
+        if binding is not None:
+            return binding
         raise PermissionError("Filesystem target has no explicit source binding")
 
     def _verify(self, target: HeldPath) -> None:
@@ -1372,38 +1417,43 @@ class HeldFilesystemView:
         with self._host_resources_lock:
             if self._host_resources is not None:
                 self._host_resources.close()
-        if self._source_owner is not None:
-            self._source_owner.release()
-            self._source_owner = None
+        if self._code_run_sources is not None:
+            self._code_run_sources.end()
         self._root.close()
 
     async def aclose(self) -> None:
-        owner = self._source_owner
+        code_runs = self._code_run_sources
         self.close()
-        if owner is not None:
-            await owner.settle_if_closed()
+        if code_runs is not None:
+            await code_runs.settle()
 
-    def seal_source_owner(
+    @property
+    def code_run_sources(self) -> CodeRunSources | None:
+        """The constructor source this view's CodeRuns hold, when it was sealed."""
+        return self._code_run_sources
+
+    def seal_code_run_sources(
         self,
         *,
         context_id: ContextId,
-        run_id: RunId,
         owner_loop: asyncio.AbstractEventLoop | None = None,
         namespace_owner: NativeNamespaceClaim | None = None,
-    ) -> None:
-        """Seal the source before ACK, using the caller's loop unless supplied."""
-        if self._source_owner is not None:
+    ) -> CodeRunSources:
+        """Seal the source for native CodeRuns before ACK."""
+        if self._code_run_sources is not None:
             raise PermissionError("The constructor source owner is already sealed")
         if owner_loop is None:
             owner_loop = asyncio.get_running_loop()
         self._require_bindings_current()
-        self._source_owner = NativeFilesystemSourceLease(
-            self,
-            context_id=context_id,
-            run_id=run_id,
-            owner_loop=owner_loop,
-            namespace_owner=namespace_owner,
+        self._code_run_sources = CodeRunSources(
+            CodeRunSourceLease(
+                self,
+                context_id=context_id,
+                owner_loop=owner_loop,
+                namespace_owner=namespace_owner,
+            )
         )
+        return self._code_run_sources
 
     @property
     def host_resources(self) -> HostFilesystemResources:
@@ -1474,9 +1524,14 @@ class HostFilesystemResources:
     Selecting this service requests Host-backed I/O. Its root descriptor proves
     source placement only; the caller still resolves every effect through the
     same current permission policy. No failed native lookup selects this service.
+
+    Resources given ``release_sources`` own their sources. Closing them admits
+    no further target, and the sources stay held until the last target closes:
+    a command that a call started checks its directory after the call returned.
     """
 
     _observation: _FilesystemSourceObservation
+    _release_sources: Callable[[], None] | None = None
 
     def __init__(
         self,
@@ -1485,7 +1540,11 @@ class HostFilesystemResources:
         instance_id: InstanceId | None = None,
         origin_intents: tuple[FilesystemBindIntent, ...] = (),
         storage_profile: SandboxProfile | None = None,
+        release_sources: Callable[[], None] | None = None,
     ) -> None:
+        self._targets_lock = RLock()
+        self._open_targets = 0
+        self._closing = False
         if native is None:
             if instance_id is None:
                 raise ValueError(
@@ -1593,18 +1652,16 @@ class HostFilesystemResources:
         except BaseException:
             self._root.close()
             raise
+        self._release_sources = release_sources
 
     def require_current(self) -> None:
         self._observation.require_current()
         self._root.require_current()
 
     def _binding(self, path: PurePosixPath) -> _SealedBind:
-        for binding in self._bindings:
-            if path == binding.intent.view_root or (
-                isinstance(binding.intent.backing, HeldDirectoryAnchor)
-                and path.is_relative_to(binding.intent.view_root)
-            ):
-                return binding
+        binding = _covering_binding(self._bindings, path)
+        if binding is not None:
+            return binding
         raise PermissionError("Host service target has no constructor source")
 
     def _verify(self, target: HeldPath) -> None:
@@ -1648,6 +1705,13 @@ class HostFilesystemResources:
                 ).identity,
                 FilesystemObjectExtent.EXACT,
             )
+        if process_home_has_host_lower(profile) and (
+            sandbox_profile_excludes_path(profile, path=path, op="read")
+            or any(boundary.refuses(path) for boundary in profile.file_refusals)
+        ):
+            # The process sees a mask, not the Host source. Select the existing
+            # Host publication/permission path before any open or creation.
+            return False
         if is_write:
             return True
 
@@ -1665,12 +1729,6 @@ class HostFilesystemResources:
                 entry.close()
 
         if process_home_has_host_lower(profile):
-            if sandbox_profile_excludes_path(profile, path=path, op="read") or any(
-                boundary.refuses(path) for boundary in profile.file_refusals
-            ):
-                # The process sees a mask, not the Host source. Select the
-                # existing Host publication/permission path before any open.
-                return False
             home = profile.process_home
             if home is None:
                 raise AssertionError("A Host lower requires its recorded home")
@@ -1892,7 +1950,12 @@ class HostFilesystemResources:
                 Path(str(target.canonical_path)), extent=extent
             ).identity
             return HeldFilesystemTarget(
-                self, target, identity, extent, storage_profile=storage_profile
+                self,
+                target,
+                identity,
+                extent,
+                storage_profile=storage_profile,
+                on_close=self._target_opened(),
             )
         except BaseException:
             target.close()
@@ -1973,8 +2036,35 @@ class HostFilesystemResources:
             missing.close()
             raise
 
+    def _target_opened(self) -> Callable[[], None] | None:
+        if self._release_sources is None:
+            return None
+        with self._targets_lock:
+            if self._closing:
+                raise PermissionError("The call that held these Host files has ended")
+            self._open_targets += 1
+        return self._target_closed
+
+    def _target_closed(self) -> None:
+        with self._targets_lock:
+            self._open_targets -= 1
+            self._end_when_unused()
+
+    def _end_when_unused(self) -> None:
+        if not self._closing or self._open_targets:
+            return
+        release, self._release_sources = self._release_sources, None
+        if release is not None:
+            self._root.close()
+            release()
+
     def close(self) -> None:
-        self._root.close()
+        if self._release_sources is None:
+            self._root.close()
+            return
+        with self._targets_lock:
+            self._closing = True
+            self._end_when_unused()
 
 
 def _mount_id_from_anchor(anchor: HeldDirectoryAnchor | HeldFileAnchor) -> int | None:
@@ -1996,167 +2086,6 @@ class NativeNamespaceClaim(Protocol):
     async def release(self) -> None: ...
 
 
-class NativeFilesystemSourceLease:
-    """Actual constructor view resources, independently owned of its process.
-
-    The launch owner seals this before ACK using the authenticated constructor
-    export and verified source forest. Retention copies no permission result
-    and does not depend on the later Python process remaining alive.
-    """
-
-    def __init__(
-        self,
-        view: HeldFilesystemView,
-        *,
-        context_id: ContextId,
-        run_id: RunId,
-        owner_loop: asyncio.AbstractEventLoop,
-        namespace_owner: NativeNamespaceClaim | None,
-    ) -> None:
-        view.require_current()
-        self.context_id = context_id
-        self.run_id = run_id
-        self.sources = view._sources
-        self._lock = RLock()
-        self._references = 1
-        self._loop = owner_loop
-        self._disposal: asyncio.Task[None] | None = None
-        self._anchors: list[HeldDirectoryAnchor | HeldFileAnchor] = []
-        self._namespaces: list[_HeldDescriptor] = []
-        self._namespace_claim: NativeNamespaceClaim | None = None
-        self.root = HeldDirectoryAnchor(view._observation.root)
-        self._anchors.append(self.root)
-        try:
-            if namespace_owner is not None:
-                self._namespace_claim = namespace_owner.retain()
-            for descriptor in (
-                view._observation.user_namespace,
-                view._observation.mount_namespace,
-            ):
-                if descriptor is not None:
-                    self._namespaces.append(_HeldDescriptor(descriptor))
-            descriptor = os.open(
-                "/", getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC
-            )
-            try:
-                host = HeldDirectoryAnchor(descriptor, host_root=True)
-            finally:
-                os.close(descriptor)
-            self._anchors.append(host)
-            bindings: list[_SealedBind] = []
-            for binding in view._bindings:
-                original = binding.intent.backing
-                original.require_current()
-                origin = original.host_origin_path
-                route = None if origin is None else walk_anchored(host, str(origin))
-                try:
-                    with original._held.borrow() as descriptor:
-                        if (
-                            route is not None
-                            and route._held.identity != original._held.identity
-                        ):
-                            raise PermissionError(
-                                "Source origin changed during retention"
-                            )
-                        backing = (
-                            HeldDirectoryAnchor(descriptor, route=route)
-                            if isinstance(original, HeldDirectoryAnchor)
-                            else HeldFileAnchor(descriptor, route=route)
-                        )
-                except BaseException:
-                    if route is not None:
-                        route.close()
-                    raise
-                self._anchors.append(backing)
-                bindings.append(
-                    _SealedBind(
-                        FilesystemBindIntent(
-                            binding.intent.view_root, binding.intent.identity, backing
-                        ),
-                        binding.mount_id,
-                    )
-                )
-            self.bindings = tuple(bindings)
-            self.require_current()
-        except BaseException:
-            self._references = 0
-            self._destroy_descriptors()
-            if self._namespace_claim is not None:
-                self._namespace_claim.close()
-            raise
-
-    def retain(self) -> Self:
-        with self._lock:
-            self.require_current()
-            self._references += 1
-            return self
-
-    def require_current(self) -> None:
-        with self._lock:
-            if self._references <= 0:
-                raise NativeFilesystemViewUnavailable("The source resource has ended")
-            self.root.require_current()
-            for namespace in self._namespaces:
-                with namespace.borrow():
-                    pass
-
-    def release(self) -> None:
-        with self._lock:
-            if self._references <= 0:
-                return
-            self._references -= 1
-            if self._references:
-                return
-            self._loop.call_soon_threadsafe(self._start_disposal)
-
-    def _start_disposal(self) -> None:
-        with self._lock:
-            if self._disposal is None:
-                self._disposal = self._loop.create_task(
-                    self._dispose(),
-                    name=f"native-source-close:{self.context_id}:{self.run_id}",
-                )
-                self._disposal.add_done_callback(self._observe_disposal)
-
-    @staticmethod
-    def _observe_disposal(task: asyncio.Task[None]) -> None:
-        if not task.cancelled():
-            task.exception()
-
-    def _destroy_descriptors(self) -> None:
-        with ExitStack() as release:
-            for namespace in self._namespaces:
-                release.callback(namespace.close)
-            for anchor in self._anchors:
-                release.callback(anchor.close)
-
-    async def _dispose(self) -> None:
-        # The last namespace/root close can unmount a large tree. Its source
-        # owner retains this task; process and Context cleanup join it below.
-        worker = self._loop.run_in_executor(None, self._destroy_descriptors)
-        try:
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                await asyncio.shield(worker)
-                raise
-        finally:
-            if self._namespace_claim is not None:
-                self._namespace_claim.close()
-                await self._namespace_claim.release()
-
-    async def settle_if_closed(self) -> bool:
-        with self._lock:
-            if self._references:
-                return False
-            self._start_disposal()
-            disposal = self._disposal
-        if disposal is None:
-            raise RuntimeError("Native source destruction has no owner")
-        await asyncio.shield(disposal)
-        return True
-
-
 class RetainedFilesystemDirectory(HostFilesystemResources):
     """An independently owned, source-bound directory for an admitted effect.
 
@@ -2171,7 +2100,7 @@ class RetainedFilesystemDirectory(HostFilesystemResources):
         binding = target._view._binding(target._path.canonical_path)
         origin = binding.intent.backing.host_origin_path
         source_root = binding.intent.backing._host_root_anchor()
-        self._native_owner: NativeFilesystemSourceLease | None = None
+        self._native_owner: RetainedSourceOwner | None = None
         namespace_view = (
             isinstance(target._view, HeldFilesystemView)
             and isinstance(target._view._observation.platform_view, LinuxNamespaceView)
@@ -2180,18 +2109,8 @@ class RetainedFilesystemDirectory(HostFilesystemResources):
             and target._view._native_owner is not None
         )
         if origin is None or source_root is None or namespace_view:
-            owner = (
-                target._view._source_owner
-                if isinstance(target._view, HeldFilesystemView)
-                else target._view._native_owner
-                if isinstance(target._view, RetainedFilesystemDirectory)
-                else None
-            )
-            if owner is None:
-                raise NativeFilesystemViewUnavailable(
-                    "Constructor source has no independent resource owner"
-                )
-            self._native_owner = owner.retain()
+            owner = _retain_source_owner(target._view)
+            self._native_owner = owner
             source_root = owner.root
             self._host_path: Path | None = None
             self.source_path = Path(str(target._path.canonical_path))
@@ -2415,121 +2334,102 @@ class RetainedFilesystemDirectory(HostFilesystemResources):
         for component in target._components:
             self._verify_component(component)
 
-    def _verify_component(
-        self, component: _Component, *, current_binding: _SealedBind | None = None
-    ) -> None:
-        """Check one route component against the source binding that owns it.
-
-        `current_binding` names a binding whose backing the caller has just
-        proven current, so its route is not walked again for this component.
-        """
+    def _verify_component(self, component: _Component) -> None:
+        """Check one route component against the source binding that owns it."""
         if not component.path.is_relative_to(PurePosixPath(str(self.source_path))):
             if PurePosixPath(str(self.source_path)).is_relative_to(component.path):
                 return
             raise PermissionError("Retained directory target left its source")
         binding = self._binding(component.path)
-        if binding is not current_binding:
-            binding.intent.backing.require_current()
+        binding.intent.backing.require_current()
         identity, link = _backing_entry(binding, component.path)
         if (
             identity != component.identity
             or link != component.link
-            or (
-                (
-                    self._native_owner is not None
-                    or binding.intent.identity.namespace is FilesystemNamespace.TASK
-                )
-                and component.mount_id != binding.mount_id
-            )
+            or (self._proves_mounts(binding) and component.mount_id != binding.mount_id)
         ):
             raise PermissionError("Retained directory target acquired another source")
 
-    def held_child(
+    def names_apart(
         self,
         parent: HeldFilesystemTarget,
         relative: str,
-        name: str,
         *,
         storage_profile: SandboxProfile,
-        proposal_veto: Callable[[FilesystemIdentity], None],
-    ) -> HeldChildEntry:
-        """One entry of a directory of this source, opened beneath its descriptor.
+    ) -> frozenset[str] | None:
+        """The entries of a directory that its own acquisition does not settle.
 
-        `parent` is the directory at `relative`, acquired from this source by a
-        full route walk without following a link, and the caller proves its
-        route, this source and the storage boundary current before and after
-        every use of it. The entry is opened beneath the parent's held
-        descriptor without following a link, so it is that directory object's
-        child and its canonical path is the parent's plus `name`, the path the
-        full acquisition would also find. In the order the full acquisition
-        uses: the requested identity goes to `proposal_veto` and the storage
-        boundary is applied to the path before the entry is looked at; then
-        only what the parent's route cannot prove is checked, which is the
-        entry's own source binding, backing identity and mount. A link is
-        reported, never followed or checked, so the caller takes its full
-        acquisition instead. Every permission decision stays the caller's, for
-        this one use; nothing here is remembered.
+        Those that are, or lead to, another source or a storage boundary. Any
+        other entry is supplied by the directory's own source and published as
+        the directory is. `None` when every entry needs an acquisition of its
+        own: the route went through a link, or only an exact file grant
+        publishes the directory.
         """
-        if name in ("", ".", "..") or "/" in name or "\x00" in name:
-            raise ValueError("A held child is one basename")
-        parent_path = PurePosixPath(relative)
-        if parent_path.is_absolute() or ".." in parent_path.parts:
-            raise ValueError("Source entry must stay relative")
-        if parent._view is not self:
-            raise PermissionError("Held child parent belongs to another source")
-        path = PurePosixPath(str(self.source_path / relative)) / name
-        if parent._path.canonical_path != path.parent or any(
+        directory = PurePosixPath(str(self.source_path / relative))
+        if parent._path.canonical_path != directory or any(
             component.link is not None for component in parent._path._components
         ):
-            return HeldChildEntry(None, None, None)
-        requested = (
-            self._sources.object_at(Path(str(path))).identity
-            if self.requested_identity == self.identity
-            else self.requested_identity.model_copy(
-                update={
-                    "path": str(
-                        PurePosixPath(self.requested_identity.path) / parent_path / name
-                    )
-                }
-            )
+            return None
+        apart = names_leading_to(
+            directory, (binding.intent.view_root for binding in self._bindings)
         )
-        proposal_veto(self._sources.object_at(Path(str(path))).identity)
-        aliases = (
-            ()
-            if self._requested_host_path is None
-            else (str(self._requested_host_path / parent_path / name),)
-        )
-        self._require_source_storage(
-            storage_profile, str(path), (str(path), *aliases), is_write=False
-        )
-        if self._storage_profile is not None:
-            self._require_source_storage(
-                self._storage_profile, str(path), (str(path),), is_write=False
-            )
-        with parent._path._held.borrow() as descriptor:
-            observed = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-            if stat.S_ISLNK(observed.st_mode):
-                return HeldChildEntry(observed, None, None)
-            opened = _open_component(descriptor, name)
-            try:
-                information = os.fstat(opened)
-                component = _Component(
-                    path,
-                    _ObjectIdentity.from_stat(information),
-                    None,
-                    _mount_id(opened),
+        spellings = [str(directory)]
+        if self._requested_host_path is not None:
+            spellings.append(str(self._requested_host_path / relative))
+        for profile in (storage_profile, self._storage_profile):
+            if profile is None:
+                continue
+            for spelling in spellings:
+                placed = self._storage_path(spelling)
+                if placed is None:
+                    continue
+                if sandbox_profile_excludes_path(profile, path=placed, op="read"):
+                    return None
+                apart |= names_leading_to(
+                    PurePosixPath(placed),
+                    (
+                        PurePosixPath(root)
+                        for root in (
+                            *profile.file_excluded_roots,
+                            *profile.file_scoped_roots,
+                        )
+                    ),
                 )
-            finally:
-                os.close(opened)
-        if component.identity != _ObjectIdentity.from_stat(observed):
-            raise PermissionError("Filesystem component changed during capture")
-        self._verify_component(
-            component, current_binding=self._binding(parent._path.canonical_path)
+        return apart
+
+    def open_child(self, parent: HeldFilesystemTarget, name: str) -> int | None:
+        """Open one entry beneath a held directory of this source.
+
+        The caller proves the directory's route before the first entry and
+        after the last one, and `names_apart` does not hold the name. What is
+        left to check is the entry itself: that it is not a link, for which
+        this returns `None`, and that nothing is mounted on it.
+        """
+        binding = self._binding(parent._path.canonical_path)
+        with parent._path._held.borrow() as directory:
+            observed = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if stat.S_ISLNK(observed.st_mode):
+                return None
+            opened = _open_component(directory, name)
+        try:
+            if _ObjectIdentity.from_stat(os.fstat(opened)) != _ObjectIdentity.from_stat(
+                observed
+            ):
+                raise PermissionError("Filesystem component changed during capture")
+            if self._proves_mounts(binding) and _mount_id(opened) != binding.mount_id:
+                raise PermissionError(
+                    "Retained directory target acquired another source"
+                )
+        except BaseException:
+            os.close(opened)
+            raise
+        return opened
+
+    def _proves_mounts(self, binding: _SealedBind) -> bool:
+        return (
+            self._native_owner is not None
+            or binding.intent.identity.namespace is FilesystemNamespace.TASK
         )
-        identity = self._sources.object_at(
-            Path(str(path)), extent=FilesystemObjectExtent.EXACT
-        ).identity
-        return HeldChildEntry(information, identity, requested)
 
     @contextmanager
     def borrow_descriptor(self) -> Iterator[int]:
@@ -2611,18 +2511,20 @@ class RetainedFilesystemDirectory(HostFilesystemResources):
         *,
         is_write: bool,
     ) -> None:
+        placed = tuple(
+            path for path in map(self._storage_path, paths) if path is not None
+        )
+        require_published_storage(profile, requested, placed, is_write=is_write)
+
+    def _storage_path(self, path: str) -> str | None:
+        """Where a path of this source lies on the Host, `None` for nowhere."""
         if self._native_owner is None:
-            require_published_storage(profile, requested, paths, is_write=is_write)
-            return
-        actual: list[str] = []
-        for path in paths:
-            selected = self._binding(_absolute(path))
-            origin = selected.intent.backing.host_origin_path
-            if origin is not None:
-                actual.append(
-                    str(origin / _absolute(path).relative_to(selected.intent.view_root))
-                )
-        require_published_storage(profile, requested, tuple(actual), is_write=is_write)
+            return path
+        binding = self._binding(_absolute(path))
+        origin = binding.intent.backing.host_origin_path
+        if origin is None:
+            return None
+        return str(origin / _absolute(path).relative_to(binding.intent.view_root))
 
     def _require_storage_boundary(
         self,
@@ -2807,6 +2709,262 @@ class NativeFilesystemViewUnavailable(PermissionError):
     """The execution's native source observation has not been acquired."""
 
 
+class RetainedSourceOwner(Protocol):
+    """Constructor resources a retained directory reads after its process ends."""
+
+    root: HeldDirectoryAnchor
+    bindings: tuple[_SealedBind, ...]
+    sources: FilesystemSourceRegistry
+
+    def retain(self) -> RetainedSourceOwner: ...
+    def release(self) -> None: ...
+    def require_current(self) -> None: ...
+
+
+def _retain_source_owner(
+    view: HeldFilesystemView | HostFilesystemResources,
+) -> RetainedSourceOwner:
+    """A new reference to the source owner a retained directory reads through."""
+    if isinstance(view, HeldFilesystemView):
+        if view._code_run_sources is not None:
+            return view._code_run_sources.retain()
+    elif (
+        isinstance(view, RetainedFilesystemDirectory) and view._native_owner is not None
+    ):
+        return view._native_owner.retain()
+    raise NativeFilesystemViewUnavailable(
+        "Constructor source has no independent resource owner"
+    )
+
+
+class CodeRunSourceLease:
+    """A native view's constructor resources, owned apart from its process.
+
+    Its launch owner seals it before ACK from the authenticated constructor
+    export and the verified source forest. It copies no permission result
+    and outlives the Python process.
+    """
+
+    def __init__(
+        self,
+        view: HeldFilesystemView,
+        *,
+        context_id: ContextId,
+        owner_loop: asyncio.AbstractEventLoop,
+        namespace_owner: NativeNamespaceClaim | None,
+    ) -> None:
+        view.require_current()
+        self.context_id = context_id
+        self.sources = view._sources
+        self._lock = RLock()
+        self._references = 1
+        self._loop = owner_loop
+        self._disposal: asyncio.Task[None] | None = None
+        self._anchors: list[HeldDirectoryAnchor | HeldFileAnchor] = []
+        self._namespaces: list[_HeldDescriptor] = []
+        self._namespace_claim: NativeNamespaceClaim | None = None
+        self.root = HeldDirectoryAnchor(view._observation.root)
+        self._anchors.append(self.root)
+        try:
+            if namespace_owner is not None:
+                self._namespace_claim = namespace_owner.retain()
+            for descriptor in (
+                view._observation.user_namespace,
+                view._observation.mount_namespace,
+            ):
+                if descriptor is not None:
+                    self._namespaces.append(_HeldDescriptor(descriptor))
+            descriptor = os.open(
+                "/", getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC
+            )
+            try:
+                host = HeldDirectoryAnchor(descriptor, host_root=True)
+            finally:
+                os.close(descriptor)
+            self._anchors.append(host)
+            bindings: list[_SealedBind] = []
+            for binding in view._bindings:
+                original = binding.intent.backing
+                original.require_current()
+                origin = original.host_origin_path
+                route = None if origin is None else walk_anchored(host, str(origin))
+                try:
+                    with original._held.borrow() as descriptor:
+                        if (
+                            route is not None
+                            and route._held.identity != original._held.identity
+                        ):
+                            raise PermissionError(
+                                "Source origin changed during retention"
+                            )
+                        backing = (
+                            HeldDirectoryAnchor(descriptor, route=route)
+                            if isinstance(original, HeldDirectoryAnchor)
+                            else HeldFileAnchor(descriptor, route=route)
+                        )
+                except BaseException:
+                    if route is not None:
+                        route.close()
+                    raise
+                self._anchors.append(backing)
+                bindings.append(
+                    _SealedBind(
+                        FilesystemBindIntent(
+                            binding.intent.view_root, binding.intent.identity, backing
+                        ),
+                        binding.mount_id,
+                    )
+                )
+            self.bindings = tuple(bindings)
+            self.require_current()
+        except BaseException:
+            self._references = 0
+            self._destroy_descriptors()
+            if self._namespace_claim is not None:
+                self._namespace_claim.close()
+            raise
+
+    @property
+    def references(self) -> int:
+        with self._lock:
+            return self._references
+
+    def retain(self) -> Self:
+        with self._lock:
+            self.require_current()
+            self._references += 1
+            return self
+
+    def require_current(self) -> None:
+        with self._lock:
+            if self._references <= 0:
+                raise NativeFilesystemViewUnavailable("The source resource has ended")
+            self.root.require_current()
+            for namespace in self._namespaces:
+                with namespace.borrow():
+                    pass
+
+    def release(self) -> None:
+        with self._lock:
+            if self._references <= 0:
+                return
+            self._references -= 1
+            if self._references:
+                return
+            self._loop.call_soon_threadsafe(self._start_disposal)
+
+    def _start_disposal(self) -> None:
+        with self._lock:
+            if self._disposal is None:
+                self._disposal = self._loop.create_task(
+                    self._dispose(), name=f"code-run-source-close:{self.context_id}"
+                )
+                self._disposal.add_done_callback(self._observe_disposal)
+
+    @staticmethod
+    def _observe_disposal(task: asyncio.Task[None]) -> None:
+        if not task.cancelled():
+            task.exception()
+
+    def _destroy_descriptors(self) -> None:
+        with ExitStack() as release:
+            for namespace in self._namespaces:
+                release.callback(namespace.close)
+            for anchor in self._anchors:
+                release.callback(anchor.close)
+
+    async def _dispose(self) -> None:
+        # The last namespace/root close can unmount a large tree off the loop.
+        worker = self._loop.run_in_executor(None, self._destroy_descriptors)
+        try:
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                await asyncio.shield(worker)
+                raise
+        finally:
+            if self._namespace_claim is not None:
+                self._namespace_claim.close()
+                await self._namespace_claim.release()
+
+    async def settle_if_closed(self) -> bool:
+        with self._lock:
+            if self._references:
+                return False
+            self._start_disposal()
+            disposal = self._disposal
+        if disposal is None:
+            raise RuntimeError("Native source destruction has no owner")
+        await asyncio.shield(disposal)
+        return True
+
+
+class CodeRunSources:
+    """One native view's constructor source, held for each live CodeRun.
+
+    The process holds the source from ACK until it ends, and each CodeRun
+    from its start to its end. A directory retained during a live CodeRun
+    takes a reference of its own, so a file watch or a later Shell keeps
+    the source after the CodeRun and its process have ended.
+    """
+
+    def __init__(self, lease: CodeRunSourceLease) -> None:
+        self._lease = lease
+        self._lock = RLock()
+        self._live: set[CodeRunId] = set()
+        self._ended = False
+
+    @property
+    def live(self) -> frozenset[CodeRunId]:
+        with self._lock:
+            return frozenset(self._live)
+
+    def open(self, code_run_id: CodeRunId) -> None:
+        with self._lock:
+            if self._ended:
+                raise NativeFilesystemViewUnavailable("The process source has ended")
+            if code_run_id in self._live:
+                raise PermissionError("The CodeRun already holds its source")
+            self._lease.retain()
+            self._live.add(code_run_id)
+
+    def close(self, code_run_id: CodeRunId) -> None:
+        with self._lock:
+            if code_run_id not in self._live:
+                return
+            self._live.remove(code_run_id)
+            self._lease.release()
+
+    @contextmanager
+    def held_for(self, code_run_id: CodeRunId) -> Iterator[None]:
+        """Hold the source from the CodeRun's start to its end."""
+        self.open(code_run_id)
+        try:
+            yield
+        finally:
+            self.close(code_run_id)
+
+    def retain(self) -> CodeRunSourceLease:
+        with self._lock:
+            if not self._live:
+                raise NativeFilesystemViewUnavailable(
+                    "No live CodeRun holds the constructor source"
+                )
+            return self._lease.retain()
+
+    def end(self) -> None:
+        """Release the process's own hold; CodeRuns and retained directories keep theirs."""
+        with self._lock:
+            if self._ended:
+                return
+            self._ended = True
+            self._lease.release()
+
+    async def settle(self) -> bool:
+        """Join the source's destruction once nothing holds it."""
+        return await self._lease.settle_if_closed()
+
+
 def retain_host_directory(
     path: Path,
     identity: FilesystemIdentity,
@@ -2869,115 +3027,3 @@ def retain_host_directory(
             source.close()
     finally:
         root.close()
-
-
-class NativeExecutionContextBuilder(Protocol):
-    async def build_context(
-        self,
-        *,
-        operation_id: OperationId,
-        origin: OperationOrigin,
-        step_id: StepId,
-        deadline: LocalDeadline,
-    ) -> StepKernelCtx: ...
-
-
-@dataclass(frozen=True)
-class _NativeExecution:
-    view: HeldFilesystemView
-    context_builder: NativeExecutionContextBuilder | None
-
-
-class NativeFilesystemViews:
-    """Host-owned live observations, scoped to one exact admitted execution."""
-
-    def __init__(self) -> None:
-        self._views: dict[tuple[InstanceId, ContextId, RunId], _NativeExecution] = {}
-        self._lock = RLock()
-        self._source_owners: dict[
-            tuple[InstanceId, ContextId, RunId], list[NativeFilesystemSourceLease]
-        ] = {}
-
-    def publish(
-        self,
-        instance_id: InstanceId,
-        context_id: ContextId,
-        run_id: RunId,
-        view: HeldFilesystemView,
-        execution_context_builder: NativeExecutionContextBuilder | None = None,
-    ) -> None:
-        view.require_current()
-        if view._sources.instance_id != instance_id:
-            raise PermissionError("Native view belongs to another Instance")
-        if view._source_owner is not None and (
-            view._source_owner.context_id != context_id
-            or view._source_owner.run_id != run_id
-        ):
-            raise PermissionError("Native source owner belongs to another execution")
-        key = (instance_id, context_id, run_id)
-        with self._lock:
-            if key in self._views:
-                raise PermissionError("Execution already owns a native filesystem view")
-            self._views[key] = _NativeExecution(view, execution_context_builder)
-            if view._source_owner is not None:
-                self._source_owners.setdefault(key, []).append(view._source_owner)
-
-    async def settle_sources(self, context_id: ContextId) -> None:
-        """Join ended resources; still-retained sources belong to their callers."""
-        with self._lock:
-            sources = tuple(
-                (key, owner)
-                for key, owners in self._source_owners.items()
-                if key[1] == context_id
-                for owner in owners
-            )
-        for key, owner in sources:
-            if await owner.settle_if_closed():
-                with self._lock:
-                    retained = self._source_owners.get(key)
-                    if retained is not None and owner in retained:
-                        retained.remove(owner)
-                        if not retained:
-                            del self._source_owners[key]
-
-    def lookup(
-        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId
-    ) -> HeldFilesystemView:
-        with self._lock:
-            execution = self._views.get((instance_id, context_id, run_id))
-            if execution is None:
-                raise NativeFilesystemViewUnavailable(
-                    "Execution has no acquired native filesystem view"
-                )
-            try:
-                execution.view.require_current()
-            except PermissionError as error:
-                raise NativeFilesystemViewUnavailable(
-                    "Execution native filesystem observation is no longer current"
-                ) from error
-            return execution.view
-
-    def lookup_execution(
-        self, instance_id: InstanceId, context_id: ContextId, run_id: RunId
-    ) -> NativeExecutionContextBuilder:
-        with self._lock:
-            self.lookup(instance_id, context_id, run_id)
-            execution = self._views[(instance_id, context_id, run_id)]
-            if execution.context_builder is None:
-                raise NativeFilesystemViewUnavailable(
-                    "Native observation has no bound execution context"
-                )
-            return execution.context_builder
-
-    def withdraw(
-        self,
-        instance_id: InstanceId,
-        context_id: ContextId,
-        run_id: RunId,
-        view: HeldFilesystemView,
-    ) -> None:
-        key = (instance_id, context_id, run_id)
-        with self._lock:
-            execution = self._views.get(key)
-            if execution is not None and execution.view is view:
-                del self._views[key]

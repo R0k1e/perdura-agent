@@ -23,8 +23,6 @@ from helpers.anthropic_messages_endpoint import (
 from helpers.http_sdk_lane_app import headers, open_shared_lane_host
 from helpers.queued_inference import write_scripted_models
 
-pytestmark = pytest.mark.contract_family("runtime.provider")
-
 _TOOL_REFUSAL = "tools are not supported for this model."
 _CLAUDE_CODE_TOKEN = "model-test-token"  # pragma: allowlist secret
 

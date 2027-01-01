@@ -5,13 +5,6 @@ from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.plugin.resource import MediaType
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -20,13 +13,18 @@ from perdura.app.application_boundary import (
     MutationCallContext,
 )
 from perdura.app.file_use_cases import FileRuntime, FileUseCases
-from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.app.resource_use_cases import ResourceApplicationService, prepare_resource
 from perdura.contracts.public.filesystem.commands import (
     FileUploadRequest,
     ResourceUploadResponse,
 )
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import (
+    derive_ingress_command_id,
+    message_id_forms,
+    resource_id_forms,
+)
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.resource.commands import (
     REGISTER_INSTANCE_RESOURCE,
@@ -34,23 +32,19 @@ from perdura.kernel.resource.commands import (
     register_resource_command_name,
 )
 from perdura.kernel.resource.errors import ResourceAccessDenied
-from perdura.kernel.resource.messages import (
-    ResourceRegistered,
-    reduce_resource_message,
-    resource_registered_name,
-)
 from perdura.kernel.resource.models import (
+    ResourceRecord,
     ResourceScope,
     ResourceState,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     LogPosition,
+    MessageId,
     OccurredAt,
     PrincipalId,
     RequestId,
     ResourceId,
-    RuntimeComponentId,
 )
 
 
@@ -67,15 +61,19 @@ def _call_context(idempotency_key: IdempotencyKey) -> MutationCallContext:
     )
 
 
+def _holding(state: ResourceState, record: ResourceRecord) -> ResourceState:
+    return ResourceState(scope=state.scope, records=(*state.records, record))
+
+
 class _Access:
     def __init__(self, scope: ResourceScope) -> None:
         self.state = ResourceState(scope=scope)
         self.commands: list[Command] = []
 
-    def snapshot(self) -> ResourceState:
-        return self.state
+    async def find(self, resource_id: ResourceId) -> ResourceRecord | None:
+        return self.state.get(resource_id)
 
-    def writable(self) -> bool:
+    async def writable(self) -> bool:
         return True
 
     async def submit(self, command: Command) -> AppendReceipt:
@@ -83,23 +81,7 @@ class _Access:
         if command.name != register_resource_command_name(self.state.scope):
             raise AssertionError(f"unexpected command name {command.name!r}")
         payload = RegisterResource.model_validate(command.data)
-        message = Message(
-            meta=MessageMeta(
-                id=payload.message_id,
-                name=resource_registered_name(self.state.scope),
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("test:resource"),
-                ),
-                at=payload.occurred_at,
-            ),
-            data=ResourceRegistered.model_validate(
-                payload.record.model_dump(mode="python")
-            ),
-        )
-
-        self.state = reduce_resource_message(self.state, message)
+        self.state = _holding(self.state, payload.record)
         return AppendReceipt(
             first_position=LogPosition(len(self.commands)),
             last_position=LogPosition(len(self.commands)),
@@ -108,7 +90,7 @@ class _Access:
 
 
 class _ReadOnlyAccess(_Access):
-    def writable(self) -> bool:
+    async def writable(self) -> bool:
         return False
 
 
@@ -147,11 +129,12 @@ async def test_register_commits_one_scope_owned_resource_before_reading(
         str(command_data.record.digest),
         str(command_data.record.locator),
     }
-    assert service.read(resource_id) == b"canonical bytes"
-    assert service.resolve_record(resource_id) == command_data.record
+    assert await service.read(resource_id) == b"canonical bytes"
+    assert await service.resolve_record(resource_id) == command_data.record
 
 
-def test_read_rejects_content_not_registered_in_the_owning_state(
+@pytest.mark.anyio
+async def test_read_rejects_content_not_registered_in_the_owning_state(
     tmp_path: Path,
 ) -> None:
     service = ResourceApplicationService(
@@ -161,7 +144,7 @@ def test_read_rejects_content_not_registered_in_the_owning_state(
     )
 
     with pytest.raises(ValueError, match="not registered"):
-        service.read(ResourceId("foreign"))
+        await service.read(ResourceId("foreign"))
 
 
 @pytest.mark.anyio
@@ -227,4 +210,61 @@ async def test_global_file_upload_returns_only_registered_resource_identity(
         call_context=_call_context(IdempotencyKey("global-report")),
     )
     assert set(ResourceUploadResponse.model_fields) == {"resource_id", "filename"}
-    assert instance_service.read(instance_result.unwrap().resource_id) == b"report"
+    resource_id = instance_result.unwrap().resource_id
+    assert await instance_service.read(resource_id) == b"report"
+
+
+class _RetryAfterUpgradeAccess(_Access):
+    """A Resource committed in the long form before the short form existed."""
+
+    def __init__(
+        self, scope: ResourceScope, stored: ResourceRecord, stored_message: str
+    ) -> None:
+        super().__init__(scope)
+        self.state = _holding(self.state, stored)
+        self._stored_message = MessageId(stored_message)
+
+    async def submit(self, command: Command) -> AppendReceipt:
+        self.commands.append(command)
+        return AppendReceipt(
+            first_position=LogPosition(1),
+            last_position=LogPosition(1),
+            message_ids=(self._stored_message,),
+        )
+
+
+@pytest.mark.anyio
+async def test_a_resource_registered_before_the_upgrade_keeps_its_identity_on_retry(
+    tmp_path: Path,
+) -> None:
+    key = IdempotencyKey("upload-before-upgrade")
+    store = ContentAddressedResourceStore(tmp_path / "resources")
+    short_id, long_id = resource_id_forms(key)
+    command_id = derive_ingress_command_id(
+        key, register_resource_command_name(ResourceScope.INSTANCE)
+    )
+    stored = prepare_resource(
+        store,
+        idempotency_key=key,
+        data=b"stored before the upgrade",
+        media_type=MediaType("application/octet-stream"),
+    ).model_copy(update={"resource_id": long_id})
+    access = _RetryAfterUpgradeAccess(
+        ResourceScope.INSTANCE,
+        stored,
+        str(message_id_forms(command_id, 0)[1]),
+    )
+    service = ResourceApplicationService(
+        scope=ResourceScope.INSTANCE, store=store, access=access
+    )
+
+    resource_id = await service.register(
+        idempotency_key=key,
+        data=b"stored before the upgrade",
+        media_type=MediaType("application/octet-stream"),
+        occurred_at=OccurredAt(2.0),
+    )
+
+    assert resource_id == long_id
+    assert resource_id != short_id
+    assert len(access.state.records) == 1

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "an-open-context-is-prepared-beside-the-others"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: a started Host built the Plugin view of an open Context while it held every change of every Context back."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the approved architecture consolidation plan as a repair; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "399f36fa66e61155580b2f29c9c7fcba5e1042e8" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A person's change of a Context is recorded while a started Host still builds that Context's Plugin view."
+acceptance = ["A title given while the view is being built is recorded before the view exists.", "A view that cannot be built stays the diagnostic of its Context, and another workspace can still be made."]
+
+[change.contract.autonomy]
+allowed = ["Choose the interfaces and names", "Extend shared test doubles"]
+requires_confirmation = ["Reading a view other than the one the configuration selects"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Force the title into the time a view is built, then build the view of residency outside the admission hold."

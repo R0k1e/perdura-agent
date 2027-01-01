@@ -157,7 +157,6 @@ export function SubscriptionRecheck({ asked, onRecheck, probes, providerDetails,
  * a model holding its own auth file.
  */
 export function LocalSubscriptionList({
-  catalogPending,
   connectedProviders = NO_PROVIDERS,
   importingProvider,
   onImport,
@@ -168,7 +167,6 @@ export function LocalSubscriptionList({
   refreshFailure,
   refreshing,
 }: ImportProps & {
-  catalogPending: boolean;
   connectedProviders?: ReadonlySet<string>;
   onRecheck: () => void;
   providersWithOwnAuthFile?: ReadonlySet<string>;
@@ -186,7 +184,7 @@ export function LocalSubscriptionList({
       <span>{t("modelRegistry.subscriptionImport.heading")}</span>
       <Button
         aria-label={t("modelRegistry.subscriptionImport.recheck")}
-        disabled={catalogPending || refreshing}
+        disabled={refreshing}
         onClick={onRecheck}
         {...hint(t("modelRegistry.subscriptionImport.recheck"))}
         variant="icon"
@@ -194,8 +192,7 @@ export function LocalSubscriptionList({
         <ArrowClockwise aria-hidden="true" size={14} />
       </Button>
     </Cluster>
-    {catalogPending ? <LoadingIndicator label={t("modelRegistry.subscriptionImport.searching")} size="sm" /> : null}
-    {!catalogPending && subscriptions.length === 0 ? <p className="status-note">{t("modelRegistry.subscriptionImport.noneFound")}</p> : null}
+    {subscriptions.length === 0 ? <p className="status-note">{t("modelRegistry.subscriptionImport.noneFound")}</p> : null}
     {subscriptions.map((detail) => {
       const probe = probes[detail.name];
       return <Cluster wrap="nowrap" justify="space-between" gap="normal" className="settings-model-local-row" key={detail.name}>

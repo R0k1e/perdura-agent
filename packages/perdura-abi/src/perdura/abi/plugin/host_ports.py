@@ -71,6 +71,10 @@ class PreparedEffect[Input: BaseModel]:
     disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE
     refusal_aliases: FilesystemRefusalAliases = ()
     display: RequestDisplay | None = None
+    # What it gives lives only in the code that asks: an open file, a session.
+    # A call that waits for a person ends with that code, since a later approval
+    # would leave something nobody can use. Any other call outlives its code.
+    needs_its_code: bool = False
 
     def __post_init__(self) -> None:
         configuration = type(self.provider_input).model_config
@@ -104,6 +108,20 @@ class PreparedEffectPort(Protocol):
     def display(self) -> RequestDisplay | None: ...
     async def invoke(self, ctx: StepKernelCtx) -> SyscallResult | JsonValue: ...
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class CodeBoundEffectPort(Protocol):
+    """An effect that says whether only the code that asks can use what it gives."""
+
+    @property
+    def needs_its_code(self) -> bool: ...
+
+
+def effect_needs_its_code(prepared: PreparedEffectPort) -> bool:
+    """What the effect says; one that says nothing outlives its code."""
+
+    return isinstance(prepared, CodeBoundEffectPort) and prepared.needs_its_code
 
 
 # Type-boundary rationale: syscall JSON is decoded by each operation into its
@@ -285,14 +303,28 @@ class PluginKernelOpRuntimeOwner(Protocol):
 class FrozenExecutionRegistrarSource(Protocol):
     """The registrar a source Run's frozen contribution chain already acquired.
 
-    ``None`` means that chain does not identify an acquired owner. A caller
-    with a still-pending effect reports that the owner is unavailable and
-    leaves the effect pending.
+    Runs are retired, so nothing implements this Protocol on current hosts;
+    retained for v0.1.4 plugin import compatibility.
     """
 
     def resolve_frozen_execution_registrar(
         self, source_run_id: RunId, operation_name: str
     ) -> PluginKernelOpRegistrar | None: ...
+
+
+@runtime_checkable
+class ContextExecutionRegistrarSource(Protocol):
+    """Every registrar the calling Context's Plugin views already acquired.
+
+    A CodeRun's call runs on the Context's configuration as it is when the
+    call is made, so work a call started may be owned by a view of an earlier
+    configuration. The owner of a still-pending effect is one of these; none
+    is constructed by this read.
+    """
+
+    def acquired_execution_registrars(
+        self, operation_name: str
+    ) -> tuple[PluginKernelOpRegistrar, ...]: ...
 
 
 @runtime_checkable
@@ -375,9 +407,24 @@ class PluginKernelOpRunScope(Protocol):
     async def release_run(self, context_id: ContextId, run_id: RunId) -> None: ...
 
 
+@runtime_checkable
+class PluginKernelOpProcessScope(Protocol):
+    """Optional release of what the resident process of an Agent's code held.
+
+    Code runs without a Run in one process per Context, and its CodeRuns share
+    what one of them opened. A provider that keeps such work for code declares
+    this, and the Host calls it once when that process ends.
+    """
+
+    async def release_process(self, context_id: ContextId) -> None: ...
+
+
 __all__ = [
+    "CodeBoundEffectPort",
+    "ContextExecutionRegistrarSource",
     "ContextReleaseIntent",
     "EffectPreparation",
+    "FrozenExecutionRegistrarSource",
     "KernelMethodBinding",
     "KernelOperationAdmission",
     "KernelOperationRegistration",
@@ -385,6 +432,7 @@ __all__ = [
     "PermissionTargetEvidence",
     "PluginKernelOpCallable",
     "PluginKernelOpContextScope",
+    "PluginKernelOpProcessScope",
     "PluginKernelOpRegistrar",
     "PluginKernelOpRunScope",
     "PluginKernelOpRuntimeOwner",
@@ -393,5 +441,6 @@ __all__ = [
     "PreparedEffectPort",
     "bind_context_release_intent",
     "context_release_intent",
+    "effect_needs_its_code",
     "kernel_op",
 ]

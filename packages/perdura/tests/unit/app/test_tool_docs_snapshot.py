@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.declarations import PluginModuleDocsDeclaration
 from perdura.abi.tool.definition import Tool
 from perdura.abi.tool.module_documentation import ModuleDocs
 from perdura.abi.tool.specification import (
@@ -34,11 +36,17 @@ def _registry_two_owners() -> PluginRegistry:
     for module, owner in (("alpha", "plugin-a"), ("beta", "plugin-b")):
         spec = _owned_tool_spec("run")
         tool_type = type(f"Tool_{owner}", (Tool,), {"contract": spec})
-        registry.register_tool(tool_type, module=module, owner=owner)
-        registry.register_module_docs(
+        register_tool_classes(
+            registry,
             module,
-            ModuleDocs(prompt_summary=f"{module} summary"),
-            tier=ModuleTier.STANDARD,
+            tools=(tool_type,),
+            module_docs=(
+                PluginModuleDocsDeclaration(
+                    module_name=module,
+                    docs=ModuleDocs(prompt_summary=f"{module} summary"),
+                    tier=ModuleTier.STANDARD,
+                ),
+            ),
             owner=owner,
         )
     return registry

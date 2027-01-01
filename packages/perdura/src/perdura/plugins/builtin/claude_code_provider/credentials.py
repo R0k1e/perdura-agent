@@ -87,12 +87,17 @@ CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
 # account database and not from `HOME`: a process given another home, as every
 # test process is, therefore has no Keychain to read.
 LOGIN_KEYCHAIN_PATH = Path("Library/Keychains/login.keychain-db")
+# What `security` ends with when the Keychain was read and lacks the item.
+_KEYCHAIN_ITEM_NOT_FOUND = 44
 
 
 def read_macos_keychain_password(
     service: str, account: str | None = None
 ) -> str | None:
-    """Read one generic-password value from the macOS login Keychain."""
+    """Read one generic-password value from the macOS login Keychain.
+
+    ``None`` is no such item; a Keychain that cannot be read is an ``OSError``.
+    """
     if sys.platform != "darwin":
         return None
     keychain = Path.home() / LOGIN_KEYCHAIN_PATH
@@ -109,10 +114,15 @@ def read_macos_keychain_password(
             text=True,
             timeout=_SECURITY_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise OSError(f"The macOS Keychain cannot be read: {error}") from error
+    if completed.returncode == _KEYCHAIN_ITEM_NOT_FOUND:
         return None
     if completed.returncode != 0:
-        return None
+        raise OSError(
+            f"The macOS Keychain cannot be read: {completed.stderr.strip()} "
+            f"(security exit code {completed.returncode})"
+        )
     value = completed.stdout.strip()
     return value or None
 
@@ -189,36 +199,26 @@ def _read_claude_json_text_oauth_token(raw_text: str) -> str | None:
 
 def _read_claude_credentials_file_token() -> str | None:
     """Read a token from the default Claude CLI credentials file, if present and parseable."""
-    credentials_path = CLAUDE_CREDENTIALS_PATH.expanduser()
-    if not credentials_path.exists():
-        return None
     try:
-        raw_text = credentials_path.read_text(encoding="utf-8")
-    except OSError:
+        raw_text = CLAUDE_CREDENTIALS_PATH.expanduser().read_text(encoding="utf-8")
+    except (FileNotFoundError, NotADirectoryError):
         return None
     return _read_claude_json_text_oauth_token(raw_text)
 
 
-def default_claude_code_login_source(
-    *,
-    keychain_text_reader: Callable[[], str | None] | None = None,
-) -> ProviderAuthSource:
+def default_claude_code_login_source() -> ProviderAuthSource:
     """Where the default Claude CLI login is read on this machine.
 
-    The credentials file when it carries a token; otherwise the macOS Keychain
-    when it holds the login, or on macOS when nothing holds one yet, since that
-    is where the CLI writes it. Elsewhere the credentials file.
+    The credentials file when it carries a token; otherwise on macOS the
+    Keychain, where the CLI writes it. Elsewhere the credentials file.
     """
-    if _read_claude_credentials_file_token() is not None:
+    if sys.platform != "darwin":
         return ProviderAuthSource.FILE
-    reader = keychain_text_reader or read_claude_cli_keychain_text
-    if reader() is not None:
-        return ProviderAuthSource.KEYCHAIN
-    return (
-        ProviderAuthSource.KEYCHAIN
-        if sys.platform == "darwin"
-        else ProviderAuthSource.FILE
-    )
+    try:
+        in_file = _read_claude_credentials_file_token() is not None
+    except OSError:
+        in_file = False
+    return ProviderAuthSource.FILE if in_file else ProviderAuthSource.KEYCHAIN
 
 
 def read_claude_cli_login_state(
@@ -231,13 +231,22 @@ def read_claude_cli_login_state(
     covering Linux/Windows and SSH/CI) first; falls back to the macOS login
     Keychain whenever the file is absent, unreadable, or present without a
     recognizable token — matching macOS, where the CLI stores the token in
-    the Keychain and this file never carries a usable token.
+    the Keychain and this file never carries a usable token. Without a token
+    there, an unreadable file is an ``OSError``, not a missing login.
     """
-    file_token = _read_claude_credentials_file_token()
-    if file_token is not None:
-        return file_token
-    if keychain_token_reader is not None:
-        return keychain_token_reader()
+    unread: OSError | None = None
+    try:
+        token = _read_claude_credentials_file_token()
+    except OSError as error:
+        token, unread = None, error
+    if token is None:
+        token = (keychain_token_reader or _read_keychain_token)()
+    if token is None and unread is not None:
+        raise unread
+    return token
+
+
+def _read_keychain_token() -> str | None:
     keychain_text = read_claude_cli_keychain_text()
     if keychain_text is None:
         return None

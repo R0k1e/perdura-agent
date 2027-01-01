@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.plugin.mcp_oauth import McpOAuthTransportAuthorization
 from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
@@ -25,7 +26,6 @@ from perdura.abi.plugin.security import (
 )
 from perdura.app.plugin_host.deferred_bindings import DeferredMcpReader
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
-from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
 from perdura.plugins.builtin.mcp.runtime_settings import read_effective_mcp_servers
 from perdura.primitive.identities import ContextId, SecretBindingId, SecretName
 

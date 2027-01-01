@@ -1,21 +1,29 @@
+import { useState } from "react";
 import { Grid, Text } from "@/primitives/StyleUtilities";
-import { interactionTitle } from "@/infra/i18n/systemLabels";
-import { Briefcase, ListChecks } from "@phosphor-icons/react";
+import { Briefcase, ListChecks, Pulse, StackSimple } from "@phosphor-icons/react";
 import type {
-  DashboardRunSummaryViewOutput,
   ContextObservabilityViewOutput,
+  DashboardAttentionListResponseOutput,
+  InferenceObservabilitySummaryViewOutput,
 } from "@/generated/ui/schemas";
 import { useAppServices } from "@/app/providers";
+import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
+import { ContextNamespacePanel } from "@/domains/workbench/ContextNamespace";
 import { t } from "@/infra/i18n/t";
 import { AttentionList, needsHandling, type AttentionSelection } from "./AttentionPanel";
 import { ContextLifecycleActions } from "./ContextLifecycleActions";
+import {
+  ExecutionAxis,
+  ExecutionChannel,
+  ExecutionTotals,
+  type ExecutionAxisItem,
+} from "./ExecutionAxis";
 import { StoreBytesMetric } from "./RuntimePanel";
 import {
   Metric,
   Panel,
   PanelBody,
   fmtNum,
-  fmtPercent,
   fmtTokens,
 } from "./SystemViewPrimitives";
 import {
@@ -23,10 +31,6 @@ import {
   useContextObservabilityQuery,
   useObservabilityConnectionId,
 } from "./observabilityQueries";
-import type {
-  DashboardAttentionListResponseOutput,
-  RunObservabilitySummaryViewOutput,
-} from "@/generated/ui/schemas";
 
 /**
  * Which Run to investigate, said in the order the reader should read it: a
@@ -35,27 +39,27 @@ import type {
  * rather than something the reader sorts for themselves.
  */
 export function rankRuns(
-  runs: readonly RunObservabilitySummaryViewOutput[],
+  runs: readonly InferenceObservabilitySummaryViewOutput[],
   attention: DashboardAttentionListResponseOutput,
-): readonly RunObservabilitySummaryViewOutput[] {
+): readonly InferenceObservabilitySummaryViewOutput[] {
   const attentionByRun = new Map<string, number>();
   for (const group of attention) {
-    if (!needsHandling(group) || group.run_id === null || group.run_id === undefined) {
+    if (!needsHandling(group) || group.inference_id === null || group.inference_id === undefined) {
       continue;
     }
     attentionByRun.set(
-      group.run_id,
-      (attentionByRun.get(group.run_id) ?? 0) + group.occurrence_count,
+      group.inference_id,
+      (attentionByRun.get(group.inference_id) ?? 0) + group.occurrence_count,
     );
   }
   return [...runs].sort((left, right) => {
-    const leftAttention = attentionByRun.get(left.run_id) ?? 0;
-    const rightAttention = attentionByRun.get(right.run_id) ?? 0;
+    const leftAttention = attentionByRun.get(left.inference_id) ?? 0;
+    const rightAttention = attentionByRun.get(right.inference_id) ?? 0;
     if (leftAttention !== rightAttention) {
       return rightAttention - leftAttention;
     }
-    const leftFailures = left.failed_step_count + left.tools.failed_count;
-    const rightFailures = right.failed_step_count + right.tools.failed_count;
+    const leftFailures = left.failed_code_run_count + left.operations.failed_count;
+    const rightFailures = right.failed_code_run_count + right.operations.failed_count;
     if (leftFailures !== rightFailures) {
       return rightFailures - leftFailures;
     }
@@ -63,34 +67,103 @@ export function rankRuns(
   });
 }
 
+function inferenceToAxisItem(
+  run: InferenceObservabilitySummaryViewOutput,
+  index: number,
+  labels: ReadonlyMap<string, string>,
+): ExecutionAxisItem {
+  const allUnmeasured =
+    run.usage.model_call_count === 0 ||
+    run.usage.unmeasured_call_count === run.usage.model_call_count;
+  return {
+    id: run.inference_id,
+    label: labels.get(run.inference_id) ?? run.inference_id,
+    shortLabel: t("observability.executionAxis.turnShort", { number: index + 1 }),
+    status: run.status,
+    inputTokens: allUnmeasured ? null : run.usage.input_tokens,
+    cachedInputTokens: allUnmeasured ? null : run.usage.cached_input_tokens,
+    uncachedInputTokens: allUnmeasured ? null : run.usage.uncached_input_tokens,
+    outputTokens: allUnmeasured ? null : run.usage.output_tokens,
+    modelMs: run.model_ms ?? null,
+    codeMs: run.code_ms ?? null,
+    error: null,
+    operationCount: run.operations.call_count,
+    failedOperationCount: run.operations.failed_count,
+    detailNote: null,
+  };
+}
+
 export function ContextDetailPanel({
   contextId,
-  runLabels,
+  runLabels: labels,
   onSelectRun,
   onSelectAttention,
 }: {
   contextId: string;
-  runLabels: readonly DashboardRunSummaryViewOutput[];
-  onSelectRun: (runId: string) => void;
+  runLabels: ReadonlyMap<string, string>;
+  onSelectRun: (inferenceId: string) => void;
   onSelectAttention: (selection: AttentionSelection) => void;
 }) {
   const { api } = useAppServices();
+  const { openContext } = useWorkspaceNavigation();
   const connectionId = useObservabilityConnectionId();
   const contextQuery = useContextObservabilityQuery(contextId);
-  const attentionQuery = useAttentionQuery({ contextId, runId: null });
-  const labels = new Map(
-    runLabels.map((run) => [run.run_id, interactionTitle(run.name) || run.run_id]),
-  );
+  const attentionQuery = useAttentionQuery({ contextId, inferenceId: null });
+  const [channel, setChannel] = useState<ExecutionChannel>(ExecutionChannel.TOKENS);
+  const firstPage = contextQuery.data?.pages[0];
+  const namespaceTarget = { connectionId, contextId, inferenceId: null };
 
   return (
     <>
       <Panel icon={<Briefcase size={16} />} title={t("observability.contextDetail.title")}>
-        <PanelBody query={contextQuery}>{(context) => <ContextMetrics context={context} />}</PanelBody>
+        <PanelBody query={contextQuery}>
+          {(data) => {
+            const context = data.pages[0];
+            if (context === undefined) return null;
+            return (
+              <Grid columns="single" gap="normal">
+                <ContextMetrics context={context} />
+                <ExecutionTotals
+                  codeMs={context.code_ms}
+                  modelMs={context.model_ms}
+                  usage={context.usage}
+                />
+              </Grid>
+            );
+          }}
+        </PanelBody>
+      </Panel>
+      <Panel icon={<Pulse size={16} />} title={t("observability.contextDetail.inferencesChartTitle")}>
+        <PanelBody query={contextQuery}>
+          {(data) => {
+            const context = data.pages[0];
+            if (context === undefined) return null;
+            const inferences = data.pages.flatMap((page) => page.inferences);
+            return (
+              <ExecutionAxis
+                channel={channel}
+                hasMore={contextQuery.hasNextPage}
+                items={inferences.map((run, index) => inferenceToAxisItem(run, index, labels))}
+                loadingMore={contextQuery.isFetchingNextPage}
+                onLoadMore={() => {
+                  void contextQuery.fetchNextPage();
+                }}
+                onSelectChannel={setChannel}
+                onSelectItem={onSelectRun}
+                selectedId={null}
+                totalCount={context.inference_count}
+              />
+            );
+          }}
+        </PanelBody>
+      </Panel>
+      <Panel icon={<StackSimple size={16} />} title={t("observability.contextDetail.namespaceTitle")}>
+        <ContextNamespacePanel api={api} embedded target={namespaceTarget} onNavigate={openContext} />
       </Panel>
       <ContextLifecycleActions
         api={api}
         connectionId={connectionId}
-        context={contextQuery.data}
+        context={firstPage}
         contextId={contextId}
       />
       <Panel
@@ -113,14 +186,17 @@ export function ContextDetailPanel({
         title={t("observability.contextDetail.comparisonTitle")}
       >
         <PanelBody query={contextQuery}>
-          {(context) => (
-            <RunComparison
-              attention={attentionQuery.data ?? []}
-              context={context}
-              labels={labels}
-              onSelectRun={onSelectRun}
-            />
-          )}
+          {(data) => {
+            const inferences = data.pages.flatMap((page) => page.inferences);
+            return (
+              <RunComparison
+                attention={attentionQuery.data ?? []}
+                inferences={inferences}
+                labels={labels}
+                onSelectRun={onSelectRun}
+              />
+            );
+          }}
         </PanelBody>
       </Panel>
     </>
@@ -132,30 +208,19 @@ function ContextMetrics({ context }: { context: ContextObservabilityViewOutput }
     <Grid columns="implicit" gap="0" className="metric-grid">
       <Metric
         label={t("observability.contextDetail.runsLabel")}
-        value={`${fmtNum(context.run_count)} / ${fmtNum(context.step_count)}`}
+        value={`${fmtNum(context.inference_count)} / ${fmtNum(context.code_run_count)}`}
         detail={t("observability.contextDetail.runsDetail")}
       />
       <Metric
         label={t("observability.contextDetail.failedLabel")}
-        value={`${fmtNum(context.failed_run_count)} / ${fmtNum(context.failed_step_count)}`}
+        value={`${fmtNum(context.failed_inference_count)} / ${fmtNum(context.failed_code_run_count)}`}
         detail={t("observability.contextDetail.runsDetail")}
       />
       <Metric
-        label={t("observability.contextDetail.toolCallsLabel")}
-        value={fmtNum(context.tools.call_count)}
-        detail={t("observability.contextDetail.failedToolsDetail", {
-          count: fmtNum(context.tools.failed_count),
-        })}
-      />
-      <Metric
-        label={t("observability.contextDetail.tokensLabel")}
-        value={`${fmtTokens(context.usage.input_tokens)} / ${fmtTokens(context.usage.output_tokens)}`}
-      />
-      <Metric
-        label={t("observability.contextDetail.cacheHitLabel")}
-        value={fmtPercent(context.usage.cache_hit_rate)}
-        detail={t("observability.contextDetail.cacheWriteDetail", {
-          writes: fmtTokens(context.usage.cache_write_input_tokens),
+        label={t("observability.contextDetail.operationsLabel")}
+        value={fmtNum(context.operations.call_count)}
+        detail={t("observability.contextDetail.failedOperationsDetail", {
+          count: fmtNum(context.operations.failed_count),
         })}
       />
       <Metric
@@ -179,17 +244,17 @@ function ContextMetrics({ context }: { context: ContextObservabilityViewOutput }
 }
 
 function RunComparison({
-  context,
+  inferences,
   labels,
   attention,
   onSelectRun,
 }: {
-  context: ContextObservabilityViewOutput;
+  inferences: readonly InferenceObservabilitySummaryViewOutput[];
   labels: ReadonlyMap<string, string>;
   attention: DashboardAttentionListResponseOutput;
-  onSelectRun: (runId: string) => void;
+  onSelectRun: (inferenceId: string) => void;
 }) {
-  const ranked = rankRuns(context.runs, attention);
+  const ranked = rankRuns(inferences, attention);
   if (ranked.length === 0) {
     return (
       <Text as="p" role="supporting" className="observability-empty-note">
@@ -199,12 +264,12 @@ function RunComparison({
   }
   const attentionByRun = new Map<string, number>();
   for (const group of attention) {
-    if (group.run_id === null || group.run_id === undefined) {
+    if (group.inference_id === null || group.inference_id === undefined) {
       continue;
     }
     attentionByRun.set(
-      group.run_id,
-      (attentionByRun.get(group.run_id) ?? 0) + 1,
+      group.inference_id,
+      (attentionByRun.get(group.inference_id) ?? 0) + 1,
     );
   }
   return (
@@ -218,22 +283,22 @@ function RunComparison({
             <th>{t("observability.contextDetail.runColumn")}</th>
             <th>{t("observability.contextDetail.statusColumn")}</th>
             <th className="num">{t("observability.contextDetail.tokensColumn")}</th>
-            <th className="num">{t("observability.contextDetail.toolsColumn")}</th>
+            <th className="num">{t("observability.contextDetail.operationsColumn")}</th>
             <th className="num">{t("observability.contextDetail.failuresColumn")}</th>
             <th className="num">{t("observability.contextDetail.warningsColumn")}</th>
           </tr>
         </thead>
         <tbody>
           {ranked.map((run) => {
-            const openGroups = attentionByRun.get(run.run_id) ?? 0;
-            const select = () => onSelectRun(run.run_id);
+            const openGroups = attentionByRun.get(run.inference_id) ?? 0;
+            const select = () => onSelectRun(run.inference_id);
             return (
               <tr
                 aria-label={t("observability.contextDetail.openRun", {
-                  run: labels.get(run.run_id) ?? run.run_id,
+                  run: labels.get(run.inference_id) ?? run.inference_id,
                 })}
                 className="observability-run-row"
-                key={run.run_id}
+                key={run.inference_id}
                 onClick={select}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" && event.key !== " ") {
@@ -246,7 +311,7 @@ function RunComparison({
                 tabIndex={0}
               >
                 <td className="name">
-                  {labels.get(run.run_id) ?? run.run_id}
+                  {labels.get(run.inference_id) ?? run.inference_id}
                   {openGroups > 0 ? (
                     <span className="chip is-blocked attention-count">
                       {t("observability.attention.occurrenceCount", {
@@ -255,19 +320,19 @@ function RunComparison({
                     </span>
                   ) : null}
                 </td>
-                <td>{run.status}</td>
+                <td>{t(`observability.executionAxis.status.${run.status}`)}</td>
                 <td className="num">
                   {fmtTokens(run.usage.input_tokens)} / {fmtTokens(run.usage.output_tokens)}
                 </td>
-                <td className="num">{fmtNum(run.tools.call_count)}</td>
+                <td className="num">{fmtNum(run.operations.call_count)}</td>
                 <td
                   className={`num${
-                    run.failed_step_count + run.tools.failed_count > 0
+                    run.failed_code_run_count + run.operations.failed_count > 0
                       ? " is-danger"
                       : ""
                   }`}
                 >
-                  {fmtNum(run.failed_step_count + run.tools.failed_count)}
+                  {fmtNum(run.failed_code_run_count + run.operations.failed_count)}
                 </td>
                 <td className="num">
                   {fmtNum(run.warning_count)} / {fmtNum(run.error_count)}

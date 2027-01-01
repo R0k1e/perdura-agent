@@ -8,8 +8,12 @@ Stored values of the removed controls are rewritten here once, at load.
 from __future__ import annotations
 
 import hashlib
+import re
 import shlex
+import sys
+from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import PurePath, PurePosixPath
 
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -21,15 +25,62 @@ MIGRATION_NOTICE = (
     "policy is on-request."
 )
 
-_PROTECTED_HOME_RELATIVE: tuple[str, ...] = (
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    "Library/Keychains",
+# The one list of protected paths of a home. The permission policy, the OS
+# profile and the Linux home masks all read it.
+PROTECTED_HOME_DIRECTORIES: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
+MACOS_KEYCHAIN_DIRECTORY = "Library/Keychains"
+LINUX_KEYRING_DIRECTORIES: tuple[str, ...] = (
     ".local/share/keyrings",
     ".local/share/kwalletd",
 )
+
+
+@dataclass(frozen=True)
+class ProtectedHomeFile:
+    """One credential file of a home and the tool that keeps its login there."""
+
+    path: str
+    tool: str | None
+    """`None` when several tools read it and none owns it."""
+    missed: re.Pattern[str] | None = None
+    """What the tool says when it could not open the file, if it names no path."""
+
+
+# Single files whose folder keeps its ordinary rule. Whether one exists, its
+# size and its times are readable; its content is not.
+PROTECTED_HOME_FILES: tuple[ProtectedHomeFile, ...] = (
+    ProtectedHomeFile(".netrc", tool=None),
+    ProtectedHomeFile(
+        ".git-credentials",
+        tool="git",
+        missed=re.compile(r"could not read (?:Username|Password) for "),
+    ),
+    ProtectedHomeFile(".docker/config.json", tool="docker"),
+    ProtectedHomeFile(
+        ".codex/auth.json",
+        tool="codex",
+        missed=re.compile(
+            r"Error checking login status: |Not logged in\. Run `codex login`"
+        ),
+    ),
+    ProtectedHomeFile(
+        ".claude/.credentials.json",
+        tool="claude",
+        missed=re.compile(r"Not logged in . Please run /login"),
+    ),
+)
+PROTECTED_LOGIN_TOOLS: tuple[str, ...] = tuple(
+    file.tool for file in PROTECTED_HOME_FILES if file.tool is not None
+)
+_PROTECTED_HOME_RELATIVE: tuple[str, ...] = (
+    *PROTECTED_HOME_DIRECTORIES,
+    MACOS_KEYCHAIN_DIRECTORY,
+    *LINUX_KEYRING_DIRECTORIES,
+    *(file.path for file in PROTECTED_HOME_FILES),
+)
 _SYSTEM_KEYCHAIN = PurePath("/Library/Keychains")
+# macOS shows every file of the data volume under this prefix as well.
+_MACOS_DATA_VOLUME = "/System/Volumes/Data/"
 # The approved sandbox temporary root, with the macOS spelling beside it.
 _TEMPORARY_ROOTS: tuple[PurePath, ...] = (
     PurePath("/", "tmp"),
@@ -42,6 +93,29 @@ class ApprovalPolicy(StrEnum):
 
     ON_REQUEST = "on-request"
     NEVER = "never"
+
+
+class RequestFlags(BaseModel):
+    """The sandbox and approval one request stated for its work.
+
+    An absent field follows the Instance setting as it is when it is read.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sandbox: SandboxMode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    approval: ApprovalPolicy | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def stated(self) -> bool:
+        return self != NO_REQUEST_FLAGS
+
+
+NO_REQUEST_FLAGS = RequestFlags()
 
 
 class EscalationKind(StrEnum):
@@ -95,7 +169,7 @@ class GrantExtent(StrEnum):
 class CommandSelector(BaseModel):
     """The command one leaving runs: its argv in one directory, as whom.
 
-    ``elevated`` is a command run as root. Nothing but its exact item ever
+    ``elevated`` is a ``shell.sudo`` command. Nothing but its exact item ever
     covers an elevated command. ``input_digest`` identifies what the command
     reads on standard input, so a grant of one script piped to an interpreter
     is not a grant of another one.
@@ -148,7 +222,7 @@ class AlwaysAllowEntry(BaseModel):
             and self.command.elevated
             and self.extent is not GrantExtent.EXACT
         ):
-            raise ValueError("A command run as root is granted only exactly")
+            raise ValueError("A shell.sudo command is granted only exactly")
         return self
 
 
@@ -418,12 +492,12 @@ def path_is_protected(
 ) -> bool:
     """Whether a path is unreadable unless the person allows that leaving.
 
-    Protected paths are the home credential directories, the system keychain,
-    and this instance's ``_instance`` directory.
+    Protected paths are the home credential directories and files, the system
+    keychain, and this instance's ``_instance`` directory.
     """
 
     return any(
-        _is_relative_to(path, root)
+        path_lies_in(path, root)
         for root in protected_path_roots(home, instance_private_root)
     )
 
@@ -435,16 +509,41 @@ def protected_path_roots(
     return roots if instance_private_root is None else (*roots, instance_private_root)
 
 
+def path_lies_in(path: PurePath, root: PurePath) -> bool:
+    """Whether a path is a protected root or beneath it, however it is spelled."""
+
+    return _is_relative_to(path, root) or (
+        sys.platform == "darwin"
+        and _is_relative_to(
+            PurePath(one_spelling(str(path))), PurePath(one_spelling(str(root)))
+        )
+    )
+
+
+@lru_cache(maxsize=4096)
+def one_spelling(path: str) -> str:
+    """One name for every spelling this platform gives the same path.
+
+    A macOS volume ignores letter case by default and shows its files under
+    the data volume's own prefix too. A case-sensitive volume is protected
+    a little further than it needs.
+    """
+
+    if sys.platform != "darwin":
+        return path
+    folded = path.casefold()
+    prefix = _MACOS_DATA_VOLUME.casefold()
+    return "/" + folded.removeprefix(prefix) if folded.startswith(prefix) else folded
+
+
 def path_is_temporary(path: PurePath) -> bool:
     return any(path == root or _is_relative_to(path, root) for root in _TEMPORARY_ROOTS)
 
 
 def _is_relative_to(path: PurePath, root: PurePath) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
+    # Every checked file asks this of every root; `relative_to` builds a path
+    # for each parent.
+    return path.parts[: len(root.parts)] == root.parts
 
 
 def _token(value: object) -> str | None:

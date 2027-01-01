@@ -1,5 +1,7 @@
 """Source-owned resource authorization; references and ancestry grant no access."""
 
+from collections.abc import Iterable
+
 from perdura.abi.context_resources import (
     ContextGrantExtent,
     ContextResourceGrant,
@@ -52,15 +54,33 @@ def context_resource_access(
             if resource is SharedContextResource.EXPORT
             else FileAccess.READ_WRITE
         )
+    return granted_access(
+        (
+            grant
+            for record in records
+            for grant in record.declarations.resource_grants
+            if record.context_id == owner.context_id
+            or grant.extent is ContextGrantExtent.SUBTREE
+        ),
+        grantee,
+        resource,
+        export_id=export_id,
+    )
+
+
+def granted_access(
+    grants: Iterable[ContextResourceGrant],
+    grantee: ContextId,
+    resource: SharedContextResource,
+    *,
+    export_id: ExportId | None = None,
+) -> FileAccess | None:
+    """What these grants of one source give another Context."""
+
     matched = tuple(
         grant.access
-        for record in records
-        for grant in record.declarations.resource_grants
+        for grant in grants
         if grant.resource is resource
-        and (
-            record.context_id == owner.context_id
-            or grant.extent is ContextGrantExtent.SUBTREE
-        )
         and grant.export_id == export_id
         and (
             grant.audience is ResourceAudience.ALL_CONTEXTS

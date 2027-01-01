@@ -24,6 +24,8 @@ _PAGE = (
     b"that declares no body.</p><p>This additional paragraph keeps the page "
     b"structurally meaningful for extraction.</p></main></body></html>"
 )
+# A body past the size at which a settled result is stored as its own blob.
+_LARGE = b'{"served": true, "filler": "' + b"x" * 4096 + b'"}'
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if request.path == "/page":
             self._respond(HTTPStatus.OK, _PAGE, "text/html; charset=utf-8")
+            return
+        if request.path == "/large":
+            self._respond(HTTPStatus.OK, _LARGE, "application/json")
             return
         self._respond(HTTPStatus.OK, b'{"served": true}', "application/json")
 

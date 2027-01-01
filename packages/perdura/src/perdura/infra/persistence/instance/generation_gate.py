@@ -16,7 +16,6 @@ from pathlib import Path
 
 from anyio import to_thread
 from loguru import logger
-from perdura.abi.notice.message_definition import MessageScope
 from perdura.infra.persistence.context.layout import (
     context_runtime_content_roots,
     is_context_store_directory,
@@ -26,11 +25,10 @@ from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
     instance_cache_root,
     instance_message_log_path,
+    instance_plugin_python_root,
+    instance_replaced_plugin_python_root,
     instance_superseded_root,
     instance_task_environments_root,
-)
-from perdura.infra.persistence.message_log.current_state_record import (
-    read_current_state_on,
 )
 from perdura.infra.persistence.message_log.generation_materialization import (
     MessageLogGenerationMaterializationRejected,
@@ -40,22 +38,29 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     GenerationRejectionReason,
     GenerationUpgradeRejection,
 )
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     validate_store_at_generation,
 )
-from perdura.infra.telemetry.trace_store import TRACE_DATABASE_NAME
-from perdura.kernel.actor.instance_state_contracts import INSTANCE_PARTITION_CONTRACTS
-from perdura.kernel.context.current_state import (
-    CONTEXT_HISTORY_PARTITIONS,
-    assemble_current_context_state,
+from perdura.infra.telemetry.runtime_diagnostics import (
+    LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME,
+    LEGACY_TRACE_DATABASE_NAME,
 )
-from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
-from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
+from perdura.kernel.context.rows import context_of
+from perdura.kernel.instance.rows import InstanceRows
+from perdura.kernel.messaging.message_log import (
+    LegacyRuntimeStateDetected,
+    StoredRowInvalid,
+)
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel, ConfigDict
 
 _INSTANCE_LOG_RELATIVE_PATH = instance_message_log_path(Path())
-_OBSERVATION_DATABASE_NAMES = frozenset({TRACE_DATABASE_NAME})
+_OBSERVATION_DATABASE_NAMES = frozenset(
+    {LEGACY_RUNTIME_DIAGNOSTIC_DATABASE_NAME, LEGACY_TRACE_DATABASE_NAME}
+)
 _LEGACY_FILE_NAMES = frozenset(
     {
         ".view_state.json",
@@ -152,13 +157,18 @@ class SupersededStore(BaseModel):
     relative_path: Path
     revision: int
     expected_revision: int
+    # Written at a revision no release wrote, by a development build.
+    unreleased: bool = False
 
     def violation(self) -> InstanceStoreViolation:
         return InstanceStoreViolation(
             relative_path=self.relative_path,
             kind=InstanceStoreViolationKind.SUPERSEDED_FORMAT,
             reason=(
-                f"store format revision {self.revision} predates this "
+                f"store format revision {self.revision} was written by a "
+                "development build"
+                if self.unreleased
+                else f"store format revision {self.revision} predates this "
                 f"release's revision {self.expected_revision}"
             ),
         )
@@ -197,20 +207,54 @@ class InstanceStoreMustBeRecreated(InstanceStoreGenerationRejected):
         )
 
 
+class InstanceWrittenByDevelopmentBuild(InstanceStoreGenerationRejected):
+    """A refused store was written at a revision no release wrote.
+
+    Released builds wrote revision 1 and this release upgrades it in one step;
+    a development build left the store between them. The operator upgrades
+    again from a copy a released build wrote. The files are left as they were.
+    """
+
+    def __init__(
+        self, *, instance_root: Path, stores: tuple[SupersededStore, ...]
+    ) -> None:
+        self.stores = stores
+        super().__init__(
+            instance_root=instance_root,
+            violations=tuple(store.violation() for store in stores),
+        )
+        self.args = (
+            "This instance was written by a development build of Perdura and "
+            "cannot be opened by this release. Open a copy of the instance as a "
+            "released Perdura version left it; this release upgrades that copy. "
+            f"The existing files were not modified; instance_root={str(instance_root)!r} "
+            "stores="
+            + repr(
+                tuple(
+                    (store.relative_path.as_posix(), store.revision) for store in stores
+                )
+            ),
+        )
+
+
 def superseded_store(
     *,
     instance_root: Path,
     database_path: Path,
     rejection: GenerationUpgradeRejection,
 ) -> SupersededStore | None:
-    """The superseded-format fact a pre-baseline refusal states, if it is one."""
+    """The superseded-format fact a refusal states, if it is one."""
 
-    if rejection.reason is not GenerationRejectionReason.PRE_BASELINE:
+    if rejection.reason not in {
+        GenerationRejectionReason.PRE_BASELINE,
+        GenerationRejectionReason.UNRELEASED,
+    }:
         return None
     return SupersededStore(
         relative_path=database_path.relative_to(instance_root),
         revision=rejection.from_generation,
         expected_revision=rejection.to_generation,
+        unreleased=rejection.reason is GenerationRejectionReason.UNRELEASED,
     )
 
 
@@ -222,12 +266,14 @@ def raise_store_refusal(
     """Raise the one refusal that states why these stores cannot be opened."""
 
     if superseded and not violations:
-        raise InstanceStoreMustBeRecreated(
-            instance_root=instance_root,
-            stores=tuple(
-                sorted(superseded, key=lambda store: store.relative_path.as_posix())
-            ),
+        stores = tuple(
+            sorted(superseded, key=lambda store: store.relative_path.as_posix())
         )
+        if any(store.unreleased for store in stores):
+            raise InstanceWrittenByDevelopmentBuild(
+                instance_root=instance_root, stores=stores
+            )
+        raise InstanceStoreMustBeRecreated(instance_root=instance_root, stores=stores)
     _raise_rejected(
         instance_root,
         [*violations, *(store.violation() for store in superseded)],
@@ -325,12 +371,14 @@ def _inspect_instance_store_generation(
             database_path=database_path,
             violations=violations,
             superseded=superseded,
+            damaged=diagnostics,
         )
     if violations or superseded:
         raise_store_refusal(instance_root, violations, superseded)
     if diagnostics:
         logger.warning(
-            "inspect_instance_store_generation: retained archive diagnostics; "
+            "inspect_instance_store_generation: damaged Context stores; only "
+            "these Contexts are unavailable; "
             "instance_root={!r} diagnostics={!r}",
             str(instance_root),
             tuple(
@@ -346,7 +394,13 @@ def _inspect_instance_store_generation(
         instance_root=instance_root,
         instance_log_path=instance_log_path,
         instance_log_exists=instance_log_path.is_file(),
-        context_roots=tuple(sorted(context_roots, key=str)),
+        context_roots=tuple(
+            sorted(
+                context_roots
+                - {(instance_root / item.relative_path).parent for item in diagnostics},
+                key=str,
+            )
+        ),
         diagnostics=tuple(diagnostics),
     )
 
@@ -467,6 +521,8 @@ def _runtime_content_roots(instance_root: Path, directory: Path) -> tuple[Path, 
             instance_superseded_root(instance_root),
             instance_task_environments_root(instance_root),
             instance_cache_root(instance_root),
+            instance_plugin_python_root(instance_root),
+            instance_replaced_plugin_python_root(instance_root),
         )
     if is_context_store_directory(instance_root, directory):
         return context_runtime_content_roots(directory)
@@ -502,44 +558,23 @@ def _is_observation_database(relative_path: Path) -> bool:
 
 
 def _is_domain_database_sidecar(instance_root: Path, relative_path: Path) -> bool:
-    """True when `relative_path` is a domain database's own SQLite sidecar.
+    """True when `relative_path` is a SQLite sidecar at the place of a store.
 
-    A domain database's own journal-mode sidecar (`-wal`, `-shm`, `-journal`)
-    is not a store violation, on the same terms an observation database's own
-    sidecar already is not (`_is_observation_database`): the candidate must
-    name a domain database plus a recognised sidecar suffix, and the sidecar
-    must sit exactly where that base domain database itself is allowed to sit
-    -- `_instance/db/domain.db[...]` or a Context store's
-    `domain.db`, the same two placements `_direct_context_root` and
-    `_INSTANCE_LOG_RELATIVE_PATH` already enforce for the exact database name.
+    A sidecar has no format of its own, so it says nothing about which release
+    can open the store. Without its database, a Context's store is missing, and
+    only that Context is unavailable. The Instance's own store has to be there:
+    a start would make a new one, which names no Context.
     """
 
-    if not _matches_sqlite_family_name(relative_path.name, DOMAIN_DATABASE_NAMES):
-        return False
-    if relative_path.name in DOMAIN_DATABASE_NAMES:
-        return False
     for sidecar_suffix in _SQLITE_SIDECAR_SUFFIXES:
         if not relative_path.name.endswith(sidecar_suffix):
             continue
-        base_name = relative_path.name[: -len(sidecar_suffix)]
-        base_relative_path = relative_path.with_name(base_name)
-        if (
-            base_relative_path != _INSTANCE_LOG_RELATIVE_PATH
-            and _direct_context_root(instance_root, base_relative_path) is None
-        ):
-            return False
-        # An orphan sidecar with no owning domain database beside it is
-        # unexplained state, not a recognised sidecar: only accept it when
-        # the base domain database it names is actually present as a
-        # regular file, the same standard `_validate_domain_database`
-        # applies to the base file itself.
-        try:
-            base_metadata = (instance_root / base_relative_path).stat(
-                follow_symlinks=False
-            )
-        except OSError:
-            return False
-        return stat.S_ISREG(base_metadata.st_mode)
+        database = relative_path.with_name(
+            relative_path.name.removesuffix(sidecar_suffix)
+        )
+        if database == _INSTANCE_LOG_RELATIVE_PATH:
+            return (instance_root / database).is_file()
+        return _direct_context_root(instance_root, database) is not None
     return False
 
 
@@ -585,7 +620,15 @@ def _validate_domain_database(
     database_path: Path,
     violations: list[InstanceStoreViolation],
     superseded: list[SupersededStore],
+    damaged: list[InstanceStoreViolation],
 ) -> None:
+    """Check one store: another format refuses the Instance, damage does not.
+
+    A Context store of this release's format whose content does not read makes
+    only its own Context unavailable, so it is reported and left as it is.
+    """
+
+    is_context = _direct_context_root(instance_root, relative_path) is not None
     metadata = database_path.stat(follow_symlinks=False)
     if database_path.is_symlink() or not stat.S_ISREG(metadata.st_mode):
         violations.append(
@@ -596,6 +639,9 @@ def _validate_domain_database(
             )
         )
         return
+    if is_context and metadata.st_size == 0:
+        damaged.append(_invalid_message_log(relative_path, "the store is empty"))
+        return
     try:
         generation_plan = plan_message_log_generation(database_path)
         if generation_plan.steps:
@@ -605,30 +651,13 @@ def _validate_domain_database(
             sqlite3.connect(readonly_uri(database_path), uri=True)
         ) as connection:
             connection.execute("BEGIN")
-            scope = (
-                MessageScope.INSTANCE
-                if relative_path == _INSTANCE_LOG_RELATIVE_PATH
-                else MessageScope.CONTEXT
-            )
-            # A Context store is admitted by its current state; its history is
-            # checked when an owner loads it.
-            materialization = read_current_state_on(
-                connection,
-                path=database_path,
-                scope=scope,
-                omitted_partitions=CONTEXT_HISTORY_PARTITIONS
-                if scope is MessageScope.CONTEXT
-                else (),
-            )
-            if scope is MessageScope.INSTANCE:
-                declarations = {
-                    contract.partition: contract
-                    for contract in INSTANCE_PARTITION_CONTRACTS
-                }
-                for record in materialization.records:
-                    declarations[record.partition].decode_record(record)
+            rows = SQLiteRows(connection, LogPosition(0))
+            if relative_path == _INSTANCE_LOG_RELATIVE_PATH:
+                _ = InstanceRows.read(rows, LogPosition(0), host_timezone=None)
             else:
-                assemble_current_context_state(materialization)
+                # Host start reads this one row of every Context. The others
+                # are checked when a Command or a question reads them.
+                _ = context_of(RowReader(rows))
     except MessageLogGenerationMaterializationRejected as error:
         store = superseded_store(
             instance_root=instance_root,
@@ -645,14 +674,28 @@ def _validate_domain_database(
                 reason=str(error),
             )
         )
-    except (ActorStateUpgradeFailed, LegacyRuntimeStateDetected, ValueError) as error:
-        violations.append(
-            InstanceStoreViolation(
-                relative_path=relative_path,
-                kind=InstanceStoreViolationKind.INVALID_MESSAGE_LOG,
-                reason=str(error),
-            )
+    except LegacyRuntimeStateDetected as error:
+        unreadable = isinstance(error.__cause__, sqlite3.DatabaseError)
+        (damaged if is_context and unreadable else violations).append(
+            _invalid_message_log(relative_path, str(error))
         )
+    except (
+        LookupError,
+        StoredRowInvalid,
+        ValueError,
+        sqlite3.DatabaseError,
+    ) as error:
+        (damaged if is_context else violations).append(
+            _invalid_message_log(relative_path, str(error))
+        )
+
+
+def _invalid_message_log(relative_path: Path, reason: str) -> InstanceStoreViolation:
+    return InstanceStoreViolation(
+        relative_path=relative_path,
+        kind=InstanceStoreViolationKind.INVALID_MESSAGE_LOG,
+        reason=reason,
+    )
 
 
 def _relative_error_path(instance_root: Path, error: OSError) -> Path:
@@ -690,6 +733,7 @@ __all__ = [
     "InstanceStoreMustBeRecreated",
     "InstanceStoreViolation",
     "InstanceStoreViolationKind",
+    "InstanceWrittenByDevelopmentBuild",
     "SupersededStore",
     "inspect_instance_store_generation",
     "inspect_instance_store_generation_sync",

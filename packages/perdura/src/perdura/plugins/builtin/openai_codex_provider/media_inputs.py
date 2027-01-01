@@ -15,7 +15,6 @@ from perdura.abi.plugin.media import (
 )
 from perdura.abi.plugin.media_capabilities import MediaCapabilityRegistry
 from perdura.abi.plugin.media_models import (
-    MediaInputRef,
     MediaPlanningContext,
     MediaPresentationPlan,
 )
@@ -25,6 +24,7 @@ from perdura.plugins.builtin.openai_codex_provider.capabilities import (
 )
 from perdura.plugins.builtin.openai_codex_provider.identity import OPENAI_CODEX_PROVIDER
 from perdura.plugins.media_renderer import (
+    media_input_ref,
     prepare_media_bytes,
     render_presentation_artifacts,
 )
@@ -37,7 +37,7 @@ _CODEX_MEDIA_REGISTRY = MediaCapabilityRegistry.from_capabilities(
 def codex_responses_parts_from_media_ref(
     part: dict[str, object], *, model: str
 ) -> tuple[dict[str, object], ...]:
-    source = _media_input_ref_from_part(part)
+    source = media_input_ref(part)
     planner = MediaPresentationPlanner(_CODEX_MEDIA_REGISTRY)
     plan = planner.plan(
         source,
@@ -61,20 +61,6 @@ def codex_responses_parts_from_media_ref(
             reason="unsupported media presentation for Codex Responses input",
             location="codex_responses_parts_from_media_ref",
         )
-    )
-
-
-def _media_input_ref_from_part(part: dict[str, object]) -> MediaInputRef:
-    media_type = _required_str(part, "media_type")
-    return MediaInputRef(
-        path=_required_str(part, "path"),
-        filename=_optional_str(part, "filename"),
-        media_type=media_type,
-        sha256=_required_str(part, "sha256"),
-        source_path=_required_str(part, "source_path"),
-        resource_id=_required_str(part, "resource_id"),
-        page=_optional_int(part, "page"),
-        page_count=_optional_int(part, "page_count"),
     )
 
 
@@ -156,26 +142,6 @@ def _diagnostic(
         actual_media_type=plan.source.media_type,
         plan_kind=plan.kind,
     )
-
-
-def _required_str(part: dict[str, object], field: str) -> str:
-    value = part.get(field)
-    if isinstance(value, str) and value.strip():
-        return value
-    raise ValueError(
-        "media_ref is missing required string field: "
-        f"field={field!r} keys={sorted(part)}"
-    )
-
-
-def _optional_str(part: dict[str, object], field: str) -> str:
-    value = part.get(field)
-    return value if isinstance(value, str) else ""
-
-
-def _optional_int(part: dict[str, object], field: str) -> int | None:
-    value = part.get(field)
-    return value if isinstance(value, int) else None
 
 
 __all__ = [

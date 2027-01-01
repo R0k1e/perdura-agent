@@ -1,0 +1,70 @@
+[change]
+schema_version = 2
+id = "code-runs-share-one-execution-subsystem"
+
+[change.source]
+kind = "human_direction"
+summary = "Execution-subsystem member of the architecture consolidation plan approved 2026-12-23/24 (section 3.3 and the member table rows): inference and CodeRuns are scheduled, hosted and dispatched by one execution subsystem in three parts, the old Run closure runs once when a Context opens, and resident CodeRun processes stop holding package descriptors per Context."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized replacing the per-Context execution supervisor and Run loop with one scheduler, moving the resident code host out of bootstrap, closing old Runs once at Context open, renaming the Operation executor, and keeping package descriptors flat in the number of Contexts without weakening the sandbox boundary, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "40dccafeeed4e0c9cd0f7469dace83061c20bf72" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "One ContextScheduler in infra/inbox/scheduler.py runs one task per open Context in one Host task group, with an inference lane and a code lane; it replaces ContextExecutionSupervisor and ContextRunLoop and takes no Run record and no Run-keyed cancellation escalation."
+acceptance = ["infra/runtime/context_execution.py no longer exists and no source names ContextExecutionSupervisor, ContextRunLoop or PythonRuntimeActor.", "An import contract fails when the scheduler or the code host imports the Run record model, and passes on the member tip.", "The scheduler's unit and integration tests pass with the behaviour they assert unchanged."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Old Runs left running, pausing, cancelling or queued, their interrupted Steps and unstarted Operations are closed by kernel/legacy/closure.py once when a Context's task starts, with the existing recovery commands, and settled old Runs are completed there once."
+acceptance = ["A Context opened with an unfinished old Run ends it as before, and a second start writes nothing more.", "The scheduler's reconcile pass reads no old Run."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The resident code host (the CodeRun process owner, the code runtime factory, code effects and the modules they need) lives in infra/coderun; the Python runtime service bag is merged into the factory; bootstrap only assembles it; Context residency prepares views per Context, not per Run; the settled-input reading reads the Inbox through kernel/inbox."
+acceptance = ["bootstrap holds no CodeRun execution logic beyond assembly.", "No frame is read from the Inbox state in the code host."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The Operation executor is infra/runtime/execution/operation_executor.py, and the request-source reads of the runtime projection take the flags from the inference admission, reading an old Run's stored configuration only through kernel/legacy."
+acceptance = ["run_owned_operation_executor.py no longer exists.", "The runtime projection and the Operation executor import no Run record model."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "Open descriptors on the plugin package store stay flat in the number of Contexts running code, while every package root and lock stays protected and pinned in each CodeRun sandbox."
+acceptance = ["A real-Host test runs a CodeRun in each of 20 Contexts and asserts the descriptors on the package store are no more than with 2 Contexts.", "The sandbox profile still refuses writes to package roots and their locks, and existing sandbox boundary tests pass unchanged."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "Long CodeRuns and the conversation share the subsystem correctly through a real Host."
+acceptance = ["With a real Host and a scripted model: while a long CodeRun runs a follow-up message is answered and the CodeRun keeps running; a Host restart during the CodeRun restores the namespace, settles the CodeRun as interrupted and reports its unsettled call as of unknown outcome; cancelling one of two running CodeRuns leaves the other running."]
+
+[change.contract.autonomy]
+allowed = ["Choose module and private class names inside infra/inbox, infra/coderun and kernel/legacy/closure.py", "Move modules and update every importer, including tests that import moved names", "Delete Run-only execution code the closure replaces", "Add an import contract and integration tests for the Host scenarios"]
+requires_confirmation = ["Any change of a persisted shape, digest, partition or upgrade result", "Any change of what a sandbox may read or write, or of when a source is pinned", "Any change of when an input wakes the model or who claims it"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-005"]
+action = "Measure which owner holds the package-store descriptors per CodeRun process, share the immutable package anchors per process with holder counts, and add the 20-Context real-Host test."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Move the code host modules to infra/coderun, merge the runtime service bag into the factory, prepare residency per Context, and read settled inputs through kernel/inbox."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-002"]
+action = "Write the scheduler from the native parts of the Run loop and supervisor, move old Run closure into kernel/legacy/closure.py, and migrate the tests."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-004", "REQ-006"]
+action = "Rename the Operation executor, route old Run configuration reads through kernel/legacy, add the import contract and the real-Host scenarios, and update the architecture pages."

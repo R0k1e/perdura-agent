@@ -7,15 +7,13 @@ import anyio
 import pytest
 from anyio.abc import TaskStatus
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.plugin.permission import FilesystemObjectExtent
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-
-pytestmark = pytest.mark.contract_family("runtime.handles")
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 
 
 # fseventsd loses or delays a file notification under host load and reports

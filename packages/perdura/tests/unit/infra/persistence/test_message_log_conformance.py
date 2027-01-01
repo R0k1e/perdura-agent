@@ -21,22 +21,23 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
-from perdura.kernel.messaging.command import CommandFingerprint
+from perdura.kernel.messaging.command import Command, CommandFingerprint
 from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
+    EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandIdReuseDetected,
     ConcurrentWriterDetected,
-    MessageLog,
     MessageLogValidationFailed,
     MessageTimeKey,
 )
+from perdura.kernel.messaging.rows import RowStore, Transaction
 from perdura.primitive.identities import (
     CommandId,
+    CommandName,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -44,8 +45,6 @@ from perdura.primitive.identities import (
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict
-
-from packages.perdura.tests.helpers.message_log import commit_messages
 
 CONFORMANCE_MESSAGE_NAME = "instance.recorded"
 
@@ -85,8 +84,41 @@ def _message(message_id: str, value: int) -> Message:
     )
 
 
+class _NoInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+async def commit_messages(
+    log: SQLiteMessageLog,
+    *,
+    command_id: CommandId,
+    command_fingerprint: CommandFingerprint,
+    expected_position: LogPosition,
+    messages: tuple[Message, ...],
+) -> AppendReceipt:
+    """Commit Messages through one Command which changes no row."""
+
+    def append(store: RowStore, position: LogPosition) -> Transaction:
+        if position != expected_position:
+            raise ConcurrentWriterDetected(
+                expected_position=expected_position, actual_position=position
+            )
+        tx = Transaction(store, position)
+        for message in messages:
+            tx.append(message)
+        return tx
+
+    command = Command(
+        command_id=command_id,
+        name=CommandName("tests.commit_messages"),
+        data=_NoInput(),
+    )
+    committed = await log.execute(command, command_fingerprint, append)
+    return committed.receipt
+
+
 @asynccontextmanager
-async def _sqlite_log(root: Path) -> AsyncIterator[MessageLog]:
+async def _sqlite_log(root: Path) -> AsyncIterator[SQLiteMessageLog]:
     registry = MessageDefinitionRegistry()
     registry.register(
         MessageDefinition(
@@ -98,12 +130,12 @@ async def _sqlite_log(root: Path) -> AsyncIterator[MessageLog]:
         )
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     log = await SQLiteMessageLog.open(
         root / "conformance.db",
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     try:
         yield log
@@ -111,7 +143,7 @@ async def _sqlite_log(root: Path) -> AsyncIterator[MessageLog]:
         await log.close()
 
 
-OpenLog = Callable[[Path], AbstractAsyncContextManager[MessageLog]]
+OpenLog = Callable[[Path], AbstractAsyncContextManager[SQLiteMessageLog]]
 
 
 @pytest.fixture
@@ -122,7 +154,7 @@ def open_log() -> OpenLog:
 
 
 async def _append(
-    log: MessageLog,
+    log: SQLiteMessageLog,
     *,
     command: str,
     fingerprint: CommandFingerprint,
@@ -488,12 +520,12 @@ async def test_named_page_yields_during_decode_and_keeps_all_rows_in_order(
         )
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(registry)
+    definitions = EffectiveMessageDefinitionRegistry(registry)
     log = await SQLiteMessageLog.open(
         tmp_path / "conformance.db",
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
+        owner_id=LogOwnerId("local"),
     )
     # Observe page decoding after the log has finished validating its history.
     decode_started = anyio.Event()

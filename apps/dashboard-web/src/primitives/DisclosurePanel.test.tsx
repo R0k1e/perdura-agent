@@ -35,20 +35,6 @@ describe("DisclosurePanel", () => {
     expect(container.textContent).toBe("Section titleBody");
   });
 
-  it("renders no caret and no <details> toggle when caret is false, showing the body unconditionally", () => {
-    act(() => {
-      root.render(
-        <DisclosurePanel caret={false} summary="Nothing to open">
-          <p>Static body</p>
-        </DisclosurePanel>,
-      );
-    });
-
-    expect(container.querySelector("details")).toBeNull();
-    expect(container.querySelector(".perdura-disclosure-caret")).toBeNull();
-    expect(container.textContent).toBe("Nothing to openStatic body");
-  });
-
   it("keeps the summary row at the same viewport offset when collapsing shrinks the scroll container", async () => {
     const scrollRootRef: { current: HTMLDivElement | null } = { current: null };
     act(() => {

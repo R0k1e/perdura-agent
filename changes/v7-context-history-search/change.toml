@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-context-history-search"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence and legacy execution retirement plan. The explicit Context history search still matches only retained Step prompts; extend it to canonical communication Messages and native CodeRuns before Step retirement, as required in P7 section 1.4."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "e9f8c41b0b5e3fa588e589d2afee12f5f1af0446" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Explicit Context search reads retained legacy Step facts, canonical communication Messages and native CodeRuns through the existing authorized search application service."
+acceptance = ["A real native Agent can search retained legacy code, settled native code, recorded native observations and the canonical Message that woke it.", "The existing planes, matching semantics, limit and exact source identity remain usable after upgrade, and me.history still reads the matching raw sources by identity or page.", "No search reads are introduced into inference preparation, execution settlement or other runtime paths."]
+
+[change.contract.autonomy]
+allowed = ["Extend the existing explicit ContextHistorySearch and reuse the existing exact CodeRun history source read", "Exercise mixed historical and native records through AgentHandle.search and me.history"]
+requires_confirmation = ["Changing Context access or permission semantics", "Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add a mixed retained Step and native CodeRun real Host regression, preserve existing legacy search evidence, then extend the common search service and validate the public calls."

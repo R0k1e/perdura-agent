@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "history-reads-load-what-they-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: readers that start from a Context's current state assumed its Message and Inbox history was loaded."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized fixing the reads that fail or lose Messages when a Context's history is not loaded, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 2
+approved_base = "daf98d3efe75fd29ee3cc83abf9fb033036b7135" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An idle Context keeps its loaded history while its code runs or one of its Operations executes, and drops it afterwards."
+acceptance = ["Code that waited past the idle time makes its next call.", "A call that outlived its code records its outcome after the idle time.", "Each half of the condition has a test that fails without it."]
+
+[change.contract.autonomy]
+allowed = ["Choose which running work keeps the history", "Extend shared test helpers"]
+requires_confirmation = ["A storage format change", "A change of Agent-visible behaviour beyond the stated outcome"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the failing calls on a real Host, then keep the history while code or an Operation runs."

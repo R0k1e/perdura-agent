@@ -23,17 +23,16 @@ from perdura.abi.execution.sandbox_policy import (
     command_text,
     path_is_protected,
     path_is_temporary,
+    path_lies_in,
     protected_path_roots,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
-    ChannelPermissionObject,
     ExecutionEnvironmentBoundary,
     ExecutionEnvironmentPermissionObject,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
-    McpServerPermissionObject,
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,
     NetworkEndpointPermissionObject,
@@ -43,11 +42,13 @@ from perdura.abi.plugin.permission import (
     PermissionObject,
     PermissionRequirement,
     PluginBindingPermissionObject,
+    PythonEnvironmentPermissionObject,
     is_person_answered_object,
 )
 from perdura.kernel.context.authorization import (
     STALE_SETUP_REFUSAL,
     authorization_blocks,
+    prohibition_sentence,
     setup_proof_is_stale,
     setup_proof_owns,
 )
@@ -65,59 +66,39 @@ _allow_once: ContextVar[tuple[AlwaysAllowEntry, ...]] = ContextVar(
 
 
 @dataclass
-class _GoalGrants:
+class _ContextGrants:
     goal_epoch: int
-    task: tuple[AlwaysAllowEntry, ...] = ()
     # Allow once answers not yet taken by a call, by their card.
     once: dict[str, tuple[AlwaysAllowEntry, ...]] = field(default_factory=dict)
     # Cards whose Allow once a call took. A later copy of the answer is ignored.
     spent: set[str] = field(default_factory=set)
     # Allow once grants a Step took, read by every later call of that Step.
     taken: dict[str, list[AlwaysAllowEntry]] = field(default_factory=dict)
-    # Allow once grants a subscription's registration took, read by every
-    # observation and action of that subscription while the goal lasts.
-    subscriptions: dict[str, list[AlwaysAllowEntry]] = field(default_factory=dict)
 
 
-class GoalApprovalGrants:
-    """Temporary approvals owned by one Host, never by the process.
+class HostApprovalGrants:
+    """Allow once answers one Host holds in memory, never the process.
 
-    A task grant holds for the Context's current goal. An Allow once grant
-    waits for the one call that takes it, and then holds for that call's
-    Step, or for the subscription the call registers until the subscription
-    ends or the goal does. A newer goal retires the prior goal's grants. A late answer or read of an older goal cannot revive its
-    authority or clear the newer goal.
+    An Allow once grant waits for the one call that takes it, and then holds
+    for that call's Step. A file watch the call registers records what it
+    took for itself. A newer epoch retires the prior epoch's grants. A late
+    answer or read of an older epoch cannot revive its authority or clear the
+    newer epoch. A grant for the whole task is not held here: the Context's
+    row is the only one, and every decision reads it.
     """
 
     def __init__(self) -> None:
-        self._contexts: dict[str, _GoalGrants] = {}
+        self._contexts: dict[str, _ContextGrants] = {}
 
-    def _current(self, context_id: str, goal_epoch: int) -> _GoalGrants | None:
+    def _current(self, context_id: str, goal_epoch: int) -> _ContextGrants | None:
         current = self._contexts.get(context_id)
         if current is not None and current.goal_epoch == goal_epoch:
             return current
         if current is None or current.goal_epoch < goal_epoch:
-            fresh = _GoalGrants(goal_epoch)
+            fresh = _ContextGrants(goal_epoch)
             self._contexts[context_id] = fresh
             return fresh
         return None
-
-    def entries_for(
-        self, context_id: str, goal_epoch: int
-    ) -> tuple[AlwaysAllowEntry, ...]:
-        current = self._current(context_id, goal_epoch)
-        return () if current is None else current.task
-
-    def grant(
-        self,
-        context_id: str,
-        goal_epoch: int,
-        entries: tuple[AlwaysAllowEntry, ...],
-    ) -> None:
-        current = self._current(context_id, goal_epoch)
-        if current is None:
-            return
-        current.task = tuple(dict.fromkeys((*current.task, *entries)))
 
     def grant_once(
         self,
@@ -150,40 +131,6 @@ class GoalApprovalGrants:
             return []
         return current.taken.setdefault(holder, [])
 
-    def held_by_subscription(
-        self, context_id: str, goal_epoch: int, subscription_id: str
-    ) -> list[AlwaysAllowEntry]:
-        """The Allow once grants a subscription's registration took."""
-        current = self._current(context_id, goal_epoch)
-        if current is None:
-            return []
-        return current.subscriptions.setdefault(subscription_id, [])
-
-    def hold_for_subscription(
-        self,
-        context_id: str,
-        goal_epoch: int,
-        subscription_id: str,
-        entries: tuple[AlwaysAllowEntry, ...],
-    ) -> None:
-        """Hold an Allow once answered on a card that subscription raised."""
-        held = self.held_by_subscription(context_id, goal_epoch, subscription_id)
-        held.extend(entry for entry in entries if entry not in held)
-
-    def subscription_entries(
-        self, context_id: str, goal_epoch: int, subscription_id: str
-    ) -> tuple[AlwaysAllowEntry, ...]:
-        """What one subscription's observation or action may use: the task
-        grants and the Allow once grants its registration took."""
-        current = self._current(context_id, goal_epoch)
-        if current is None:
-            return ()
-        return tuple(
-            dict.fromkeys(
-                (*current.task, *current.subscriptions.get(subscription_id, ()))
-            )
-        )
-
     def unspent_once(
         self, context_id: str, goal_epoch: int
     ) -> tuple[tuple[str, tuple[AlwaysAllowEntry, ...]], ...]:
@@ -191,40 +138,15 @@ class GoalApprovalGrants:
         return () if current is None else tuple(current.once.items())
 
 
-def record_answer_grants(
-    grants: GoalApprovalGrants,
-    context_id: str,
-    goal_epoch: int,
-    *,
-    message_id: str,
-    once: bool,
-    entries: tuple[AlwaysAllowEntry, ...],
-    subscription: str | None = None,
-) -> None:
-    """Hold one answered card's sandbox grants on this Host.
-
-    Allow once waits for the one call that takes it; on a card a
-    subscription raised, that subscription holds it for its later firings in
-    this goal. A task or always answer holds for the current goal.
-    """
-
-    if once and subscription is not None:
-        grants.hold_for_subscription(context_id, goal_epoch, subscription, entries)
-    elif once:
-        grants.grant_once(context_id, goal_epoch, message_id, entries)
-    else:
-        grants.grant(context_id, goal_epoch, entries)
-
-
 @dataclass(frozen=True)
-class _GoalApprovalScope:
-    grants: GoalApprovalGrants
+class _ApprovalScope:
+    grants: HostApprovalGrants
     context_id: str
     goal_epoch: int
     # Allow once grants this call, or its Step, took; every later check of
     # it reads them, and no other call or Step does.
     taken: list[AlwaysAllowEntry]
-    # The same grants, held for the subscription this call registers.
+    # The same grants, for the file watch this call registers to record.
     held: list[AlwaysAllowEntry] | None = None
 
     def take(self, entries: tuple[AlwaysAllowEntry, ...]) -> None:
@@ -233,100 +155,9 @@ class _GoalApprovalScope:
                 holder.extend(entry for entry in entries if entry not in holder)
 
 
-_goal_approval_scope: ContextVar[_GoalApprovalScope | None] = ContextVar(
-    "perdura_goal_approval_scope", default=None
+_approval_scope: ContextVar[_ApprovalScope | None] = ContextVar(
+    "perdura_approval_scope", default=None
 )
-
-
-def always_allow_from_rules(
-    rules: tuple[ObjectPermissionRule, ...],
-    *,
-    home: PurePath,
-    instance_private_root: PurePath | None = None,
-) -> tuple[AlwaysAllowEntry, ...]:
-    """Turn stored permission rules that name a leaving into always-allow entries.
-
-    A rule that names no leaving, and every stored denial, is dropped. The
-    result replaces those rules; it does not consult them again.
-    """
-
-    entries: list[AlwaysAllowEntry] = []
-    for rule in rules:
-        if rule.level is PermissionLevel.NONE:
-            continue
-        for entry in _entries_for_rule(
-            rule, home=home, instance_private_root=instance_private_root
-        ):
-            if entry not in entries:
-                entries.append(entry)
-    return tuple(entries)
-
-
-def _entries_for_rule(
-    rule: ObjectPermissionRule,
-    *,
-    home: PurePath,
-    instance_private_root: PurePath | None,
-) -> tuple[AlwaysAllowEntry, ...]:
-    target = rule.object
-    if isinstance(target, AllPermissionObjects):
-        return tuple(AlwaysAllowEntry(kind=kind, target="*") for kind in EscalationKind)
-    if isinstance(target, FilesystemPermissionObject):
-        protected = path_is_protected(
-            PurePath(target.path),
-            home=home,
-            instance_private_root=instance_private_root,
-        )
-        extent = (
-            GrantExtent.CONTAINING
-            if target.extent is FilesystemObjectExtent.DIRECTORY
-            else GrantExtent.EXACT
-        )
-        if rule.level is PermissionLevel.READ:
-            if not protected:
-                return ()
-            return (
-                AlwaysAllowEntry(
-                    kind=EscalationKind.READ_PROTECTED,
-                    target=target.path,
-                    extent=extent,
-                ),
-            )
-        entries = [
-            AlwaysAllowEntry(
-                kind=EscalationKind.WRITE_OUTSIDE, target=target.path, extent=extent
-            )
-        ]
-        if protected:
-            entries.append(
-                AlwaysAllowEntry(
-                    kind=EscalationKind.READ_PROTECTED,
-                    target=target.path,
-                    extent=extent,
-                )
-            )
-        return tuple(entries)
-    if isinstance(target, ExecutionEnvironmentPermissionObject):
-        if target.boundary is ExecutionEnvironmentBoundary.SANDBOX:
-            return ()
-        return (
-            escalation_item(EscalationKind.SHELL_EXTERNAL, target_requirement(rule)),
-        )
-    if isinstance(target, PluginBindingPermissionObject):
-        if rule.level is not PermissionLevel.READ_WRITE:
-            return ()
-        return (
-            AlwaysAllowEntry(
-                kind=EscalationKind.PLUGIN_CHANGE, target=target.package_name
-            ),
-        )
-    if isinstance(target, NetworkEndpointPermissionObject):
-        return (
-            AlwaysAllowEntry(
-                kind=EscalationKind.NETWORK, target=f"{target.host}:{target.port}"
-            ),
-        )
-    return ()
 
 
 def note_allow_once(
@@ -338,7 +169,7 @@ def note_allow_once(
 
     ``spent`` names those cards, so the same answer cannot admit a later call.
     """
-    scope = _goal_approval_scope.get()
+    scope = _approval_scope.get()
     if scope is not None:
         for message_id in spent:
             scope.grants.take_once(scope.context_id, scope.goal_epoch, message_id)
@@ -348,32 +179,24 @@ def note_allow_once(
         _allow_once.set((*_allow_once.get(), *entries))
 
 
-def note_task_grants(entries: tuple[AlwaysAllowEntry, ...]) -> None:
-    """Admit this Context's current task within the scopes a person chose."""
-    if not entries:
-        return
-    scope = _goal_approval_scope.get()
-    if scope is not None:
-        scope.grants.grant(scope.context_id, scope.goal_epoch, entries)
-        return
-    _allow_once.set((*_allow_once.get(), *entries))
-
-
 def current_allow_once() -> tuple[AlwaysAllowEntry, ...]:
-    """The task grants and the Allow once grants this call already took."""
-    scope = _goal_approval_scope.get()
+    """The Allow once grants this call already took."""
+    scope = _approval_scope.get()
     if scope is not None:
-        return (
-            *scope.grants.entries_for(scope.context_id, scope.goal_epoch),
-            *scope.taken,
-            *(scope.held or ()),
-        )
+        return (*scope.taken, *(scope.held or ()))
     return _allow_once.get()
+
+
+def registration_allow_once() -> tuple[AlwaysAllowEntry, ...]:
+    """The Allow once grants the calling registration took for its watch."""
+
+    scope = _approval_scope.get()
+    return () if scope is None or scope.held is None else tuple(scope.held)
 
 
 def _take_allow_once(item: AlwaysAllowEntry) -> bool:
     """Spend one unspent Allow once that covers this item for this call."""
-    scope = _goal_approval_scope.get()
+    scope = _approval_scope.get()
     if scope is None:
         return False
     for message_id, entries in scope.grants.unspent_once(
@@ -388,43 +211,33 @@ def _take_allow_once(item: AlwaysAllowEntry) -> bool:
 
 
 @contextmanager
-def bind_allow_once_goal(
-    grants: GoalApprovalGrants,
+def bind_approval_grants(
+    grants: HostApprovalGrants,
     context_id: str,
     goal_epoch: int,
     *,
     step: str | None = None,
-    subscription: str | None = None,
-    reads_subscription: str | None = None,
+    registers_subscription: bool = False,
 ) -> Iterator[None]:
-    """Project this Host's current task approvals into one call.
+    """Project this Host's Allow once answers into one call.
 
     An Allow once a call takes is read by every later check of that call.
     When the call names its Step, the Step's later calls read it too: one
     Python action such as a file write reaches the Host as several calls.
-    When the call registers a subscription, the subscription holds it for
-    its observations and actions until it ends or the goal does. A call one
-    subscription makes, such as a scheduled command's firing, reads what
-    that subscription holds and holds nothing it takes. No other Step and
-    no other binding reads it.
+    When the call registers a subscription, a file watch records what this
+    one call took, and its card names that coverage. No other Step and no
+    other binding reads it.
     """
-    grants.entries_for(context_id, goal_epoch)
     taken = [] if step is None else grants.taken_by(context_id, goal_epoch, step)
-    held = (
-        list(grants.held_by_subscription(context_id, goal_epoch, reads_subscription))
-        if subscription is None and reads_subscription is not None
-        else None
-        if subscription is None
-        else grants.held_by_subscription(context_id, goal_epoch, subscription)
-    )
+    held: list[AlwaysAllowEntry] | None = [] if registers_subscription else None
     token = _allow_once.set(())
-    scope_token = _goal_approval_scope.set(
-        _GoalApprovalScope(grants, context_id, goal_epoch, taken, held)
+    scope_token = _approval_scope.set(
+        _ApprovalScope(grants, context_id, goal_epoch, taken, held)
     )
     try:
         yield
     finally:
-        _goal_approval_scope.reset(scope_token)
+        _approval_scope.reset(scope_token)
         _allow_once.reset(token)
 
 
@@ -501,10 +314,6 @@ def write_inside_sandbox(
     )
 
 
-def target_requirement(rule: ObjectPermissionRule) -> PermissionRequirement:
-    return PermissionRequirement(object=rule.object, level=PermissionLevel.READ_WRITE)
-
-
 def escalation_item(
     kind: EscalationKind, requirement: PermissionRequirement
 ) -> AlwaysAllowEntry:
@@ -545,7 +354,7 @@ def grant_scope_options(
     a filesystem root, or a folder that holds or lies in protected storage.
     A web endpoint widens to its host. A command widens to a leading part of
     its argv of at least two words in the same directory, whatever it reads
-    on standard input. A command run as root, a program that runs any code
+    on standard input. A ``shell.sudo`` command, a program that runs any code
     and a plugin do not widen.
     """
 
@@ -646,6 +455,15 @@ def classify_escalation(
         if requirement.level is PermissionLevel.READ_WRITE:
             return EscalationKind.PLUGIN_CHANGE
         return None
+    if isinstance(target, PythonEnvironmentPermissionObject):
+        # A read-only sandbox reads its packages; installing or removing one
+        # writes outside it.
+        if (
+            requirement.level is PermissionLevel.READ_WRITE
+            and lineage.sandbox is SandboxMode.READ_ONLY
+        ):
+            return EscalationKind.WRITE_OUTSIDE
+        return None
     if isinstance(target, NetworkEndpointPermissionObject):
         if lineage.network:
             return None
@@ -665,11 +483,10 @@ def classify_escalation(
         path, home=protected_home, instance_private_root=private
     )
     writing = requirement.level is PermissionLevel.READ_WRITE
-    if not writing:
-        protected = protected or any(
-            path == PurePath(root) or path.is_relative_to(PurePath(root))
-            for root in lineage.protected_read_roots
-        )
+    # A protected path may be a link: what it leads to is protected as well.
+    protected = protected or any(
+        path_lies_in(path, PurePath(root)) for root in lineage.protected_read_roots
+    )
     if protected and not writing:
         return EscalationKind.READ_PROTECTED
     inside = write_inside_sandbox(
@@ -717,14 +534,6 @@ def _messaging_requirement(requirement: PermissionRequirement) -> bool:
         requirement.object,
         (MessagingAccountPermissionObject, MessagingCounterpartPermissionObject),
     )
-
-
-def _channel_requirement(requirement: PermissionRequirement) -> bool:
-    return isinstance(requirement.object, ChannelPermissionObject)
-
-
-def _mcp_server_requirement(requirement: PermissionRequirement) -> bool:
-    return isinstance(requirement.object, McpServerPermissionObject)
 
 
 def _exact_messaging_object(
@@ -788,21 +597,25 @@ def resolve_context_permissions(
     """Allow what the sandbox allows. A leaving is missing or denied.
 
     ``goal_epoch`` and ``refusal_aliases`` stay in the signature so callers
-    keep one call. Grants are the instance always-allow list plus Allow once
-    entries for this task. Permission rules are not a sandbox authority.
-    An account or counterpart is a separate authorization object. A positive
-    grant of that exact object, or the requesting Context's current
-    authenticated setup of that same object, authorizes it. An explicit
-    revocation refuses it and names the blocking rule. Absence is missing,
-    so the caller can ask. An all-objects grant does not authorize it, and
-    neither does the sandbox mode, the approval policy, or an always-allow
-    entry. An exact channel revocation refuses that channel. Any other
-    channel use, and every other typed object inside the sandbox, stays
-    allowed. A stale authenticated setup is a structural refusal, not a card.
+    keep one call. Grants are the instance always-allow list, the Context's
+    workspace grants, which the lineage states, and the Allow once entries
+    this call took. Permission rules are not a sandbox authority.
+    A stored NONE refuses every object it names that is not a sandbox leaving,
+    a Context or the Agent's own running work. It is read before anything that
+    allows, and the refusal names its rule. An account or counterpart also
+    needs a positive grant of that exact object, or the requesting Context's
+    current authenticated setup of it. Absence is missing, so the caller can
+    ask. An all-objects grant does not authorize it, and neither does the
+    sandbox mode, the approval policy, or an always-allow entry. A stale
+    authenticated setup is a structural refusal, not a card.
     """
 
     del goal_epoch
-    grants = (*lineage.always_allow, *granted, *current_allow_once())
+    grants = (
+        *lineage.always_allow,
+        *lineage.workspace_grants,
+        *granted,
+    )
     allowed: list[PermissionRequirement] = []
     missing: list[PermissionRequirement] = []
     denied: list[PermissionRequirement] = []
@@ -813,6 +626,22 @@ def resolve_context_permissions(
     remediations: list[AlwaysAllowEntry] = []
     refusal = ""
     for requirement in dict.fromkeys(requirements):
+        messaging = _messaging_requirement(requirement)
+        if messaging and setup_proof_is_stale(lineage, requirement):
+            denied.append(requirement)
+            structural = True
+            if not refusal:
+                refusal = STALE_SETUP_REFUSAL
+            continue
+        found = authorization_blocks(lineage, requirement)
+        if found:
+            denied.append(requirement)
+            origins.extend(_rules_named(lineage, found))
+            if not refusal:
+                refusal = prohibition_sentence(found, requirement.object)
+            if not is_person_answered_object(requirement.object):
+                blocks.extend(found)
+            continue
         if is_person_answered_object(requirement.object):
             # Only an exact grant from the person's answer authorizes it: a
             # workspace folder, a workspace deletion or an instance change.
@@ -822,24 +651,7 @@ def resolve_context_permissions(
             else:
                 missing.append(requirement)
             continue
-        if _messaging_requirement(requirement):
-            if setup_proof_is_stale(lineage, requirement):
-                denied.append(requirement)
-                structural = True
-                if not refusal:
-                    refusal = STALE_SETUP_REFUSAL
-                continue
-            found = authorization_blocks(lineage, requirement)
-            if found:
-                denied.append(requirement)
-                blocks.extend(found)
-                origins.extend(_rules_named(lineage, found))
-                if not refusal:
-                    refusal = (
-                        "An explicit revocation blocks this account or "
-                        "counterpart. Change that rule to authorize it."
-                    )
-                continue
+        if messaging:
             proved = (
                 (requirement.model_copy(update={"level": PermissionLevel.READ_WRITE}),)
                 if setup_proof_owns(lineage, requirement)
@@ -849,32 +661,6 @@ def resolve_context_permissions(
                 allowed.append(requirement)
             else:
                 missing.append(requirement)
-            continue
-        if _mcp_server_requirement(requirement):
-            found = authorization_blocks(lineage, requirement)
-            if found:
-                denied.append(requirement)
-                blocks.extend(found)
-                origins.extend(_rules_named(lineage, found))
-                if not refusal:
-                    refusal = (
-                        "This MCP server is revoked. Change that revocation to use it."
-                    )
-            else:
-                allowed.append(requirement)
-            continue
-        if _channel_requirement(requirement):
-            found = authorization_blocks(lineage, requirement)
-            if found:
-                denied.append(requirement)
-                blocks.extend(found)
-                origins.extend(_rules_named(lineage, found))
-                if not refusal:
-                    refusal = (
-                        "This channel is revoked. Change that revocation to use it."
-                    )
-            else:
-                allowed.append(requirement)
             continue
         kind = classify_escalation(
             lineage,
@@ -922,9 +708,9 @@ def resolve_context_permissions(
         entry = escalation_item(kind, requirement)
         if target is not None:
             entry = entry.model_copy(update={"target": target})
-        if any(allow_covers(grant, entry) for grant in grants) or _take_allow_once(
-            entry
-        ):
+        # An Allow once taken for one requirement covers the later ones too.
+        held = (*grants, *current_allow_once())
+        if any(allow_covers(grant, entry) for grant in held) or _take_allow_once(entry):
             allowed.append(requirement)
             continue
         if lineage.approval is ApprovalPolicy.NEVER:

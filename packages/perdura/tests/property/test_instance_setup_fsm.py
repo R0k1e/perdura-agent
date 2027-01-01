@@ -1,15 +1,10 @@
 from __future__ import annotations
 
 import pytest
+from helpers.instance_rows import InstanceDesk, instance_rows
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.kernel.instance.setup import (
-    ChangeSetupPhase,
-    InstanceSetupState,
-    SetupPhaseChanged,
-    decide_setup_phase_change,
-    reduce_setup_phase_changed,
-)
+from perdura.kernel.instance.setup import ChangeSetupPhase, InstanceSetupState
 from perdura.primitive.identities import MessageId, OccurredAt
 from perdura.primitive.setup_phase import SetupPhase
 from transitions import MachineError
@@ -43,22 +38,17 @@ def _change(target: SetupPhase) -> ChangeSetupPhase:
 
 
 @given(source=_PHASES, target=_PHASES)
-def test_live_decision_and_replay_share_the_exact_transition_graph(
+def test_a_phase_changes_only_along_the_exact_transition_graph(
     source: SetupPhase,
     target: SetupPhase,
 ) -> None:
-    state = InstanceSetupState(phase=source)
-    payload = SetupPhaseChanged(phase=target)
+    desk = InstanceDesk(instance_rows(setup=InstanceSetupState(phase=source)))
 
     if (source, target) in _LEGAL_TRANSITIONS:
-        decided = decide_setup_phase_change(_change(target), state)
-        replayed = reduce_setup_phase_changed(state, payload)
-
-        assert decided == payload
-        assert replayed == InstanceSetupState(phase=target)
+        desk.run(_change(target))
+        assert desk.rows.setup == InstanceSetupState(phase=target)
         return
 
     with pytest.raises(MachineError):
-        decide_setup_phase_change(_change(target), state)
-    with pytest.raises(MachineError):
-        reduce_setup_phase_changed(state, payload)
+        desk.run(_change(target))
+    assert desk.rows.setup == InstanceSetupState(phase=source)

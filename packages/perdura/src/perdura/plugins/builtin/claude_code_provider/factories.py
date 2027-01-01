@@ -9,7 +9,6 @@ from perdura.abi.plugin.provider import (
     ProviderAuthStatus,
     ProviderCapability,
     ProviderInferenceConfig,
-    ProviderLoginStatus,
     ProviderModelListRequest,
     ProviderModelListResult,
     ProviderModelOption,
@@ -25,7 +24,6 @@ from perdura.plugins.builtin.claude_code_provider.credentials import (
     CLAUDE_CREDENTIALS_PATH,
     ClaudeCodeCredentialResolver,
     default_claude_code_login_source,
-    resolve_claude_code_token,
 )
 from perdura.plugins.builtin.claude_code_provider.metadata import METADATA
 from perdura.plugins.builtin.claude_code_provider.model_discovery import (
@@ -40,17 +38,14 @@ from perdura.plugins.builtin.claude_code_provider.service import (
     ClaudeCodeSubscriptionService,
     HttpxClaudeCodeMessagesClient,
 )
+from perdura.plugins.provider_http import SUBSCRIPTION_LOGIN_STATUS
 
 
 def _auth_status() -> ProviderAuthStatus:
     return ProviderAuthStatus(
         auth_file_path=str(CLAUDE_CREDENTIALS_PATH.expanduser()),
         auth_source=default_claude_code_login_source(),
-        login_status=(
-            ProviderLoginStatus.LOGGED_IN
-            if resolve_claude_code_token() is not None
-            else ProviderLoginStatus.LOGGED_OUT
-        ),
+        login_status=SUBSCRIPTION_LOGIN_STATUS[claude_code_auth_state(None).readiness],
     )
 
 

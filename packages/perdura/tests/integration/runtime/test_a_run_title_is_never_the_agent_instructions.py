@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -20,16 +21,19 @@ from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import ProviderRefusal, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 
-pytestmark = [
-    pytest.mark.anyio,
-    pytest.mark.contract_family("runtime.execution"),
-]
+pytestmark = pytest.mark.anyio
 
 _REFUSED = ProviderRefusal(
     status=400,
     body={"error": {"message": "Request refused.", "type": "invalid_request_error"}},
 )
 _REQUEST = "整理一下下载文件夹里的发票"
+
+
+def _failed(state: ContextView, count: int) -> bool:
+    """Whether exactly `count` inferences ran and the latest failed."""
+    facts = state.inference_facts
+    return len(facts) == count and facts[-1].phase is RunPhase.FAILED
 
 
 async def test_a_retried_personal_run_is_named_after_the_persons_request(
@@ -48,8 +52,7 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
             await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase is RunPhase.FAILED,
+                predicate=lambda snapshot: _failed(snapshot, 1),
                 what="the person's request to fail on its model request",
             )
             state = await host.http.get(f"/ui-api/v1/contexts/{personal_id}/state")
@@ -63,8 +66,7 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
             settled = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda snapshot: len(snapshot.runs) == 2
-                and snapshot.runs[-1].phase is RunPhase.FAILED,
+                predicate=lambda snapshot: _failed(snapshot, 2),
                 what="the retried request to fail again",
             )
 
@@ -72,11 +74,11 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
             assert attention.status_code == 200, attention.text
             failed = [
                 run
-                for run in attention.json()["failed_runs"]
+                for run in attention.json()["failed_inferences"]
                 if run["context_id"] == personal_id
             ]
-            assert [run["run_id"] for run in failed] == [
-                str(settled.runs[-1].invocation.run_id)
+            assert [run["inference_id"] for run in failed] == [
+                str(settled.inference_facts[-1].inference_id)
             ]
             assert [(run["name"], run["trigger_excerpt"]) for run in failed] == [
                 (_REQUEST, _REQUEST)
@@ -86,5 +88,5 @@ async def test_a_retried_personal_run_is_named_after_the_persons_request(
                 f"/ui-api/v1/contexts/{personal_id}/progress"
             )
             assert progress.status_code == 200, progress.text
-            names = {run["name"] for run in progress.json()["runs"]}
+            names = {run["name"] for run in progress.json()["inferences"]}
             assert names == {_REQUEST}

@@ -10,13 +10,7 @@
       "description": {
         "en": "Gives Agents a terminal that keeps its state between commands.",
         "zh-CN": "为 Agent 提供可保持状态的终端。"
-      },
-      "definitions": [
-        {
-          "name": "plugin.tool-shell.tool_result",
-          "schema_version": 1
-        }
-      ]
+      }
     }
   }
 }

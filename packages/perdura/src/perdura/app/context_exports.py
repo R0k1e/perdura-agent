@@ -17,9 +17,11 @@ from perdura.app.application_boundary import (
     boundary_result_passthrough,
 )
 from perdura.app.context_export_reads import ContextExportReads
+from perdura.app.context_row_reads import OperatorRowReads
 from perdura.contracts.dashboard.context_exports import (
     AttachContextReferenceRequest,
     DashboardContextExportsView,
+    DashboardContextReferenceView,
     PublishContextExportRequest,
 )
 from perdura.kernel.context.export_commands import (
@@ -30,7 +32,7 @@ from perdura.kernel.context.export_commands import (
     PublishContextExport,
     UnlinkContextReference,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.rows import REFERENCE, RESOURCE_EXPORT, context_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
@@ -40,6 +42,7 @@ from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitRec
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
@@ -47,11 +50,24 @@ from perdura.primitive.identities import (
 from returns.result import Result
 
 
-class ContextExportsRuntime(Protocol):
+def _reference_view(reference: ReferenceRecord) -> DashboardContextReferenceView:
+    return DashboardContextReferenceView(
+        reference_id=reference.reference_id,
+        owner_context_id=reference.owner_context_id,
+        source_context_id=reference.source_context_id,
+        export_id=reference.export_id,
+        mode=reference.mode,
+        version=reference.version,
+        label=reference.label,
+        origin_context_id=reference.origin_context_id,
+        origin_inference_id=None
+        if reference.origin_run_id is None
+        else InferenceAddress(str(reference.origin_run_id)),
+    )
+
+
+class ContextExportsRuntime(OperatorRowReads, Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
-    async def snapshot(
-        self, call_context: BoundaryCallContext, context_id: ContextId
-    ) -> ContextState: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
     async def submit(
         self, call_context: MutationCallContext, context_id: ContextId, command: Command
@@ -63,30 +79,6 @@ class ContextExportsRuntime(Protocol):
         command_id: CommandId,
     ) -> CommandCommitReceipt | None: ...
     def command_time(self) -> OccurredAt: ...
-
-
-class ContextExportsApplicationService(Protocol):
-    async def read(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardContextExportsView, BoundaryError]: ...
-    async def publish(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        request: PublishContextExportRequest,
-    ) -> Result[DashboardContextExportsView, BoundaryError]: ...
-    async def attach(
-        self,
-        call: MutationCallContext,
-        context_id: ContextId,
-        request: AttachContextReferenceRequest,
-    ) -> Result[ReferenceRecord, BoundaryError]: ...
-    async def unlink(
-        self, call: MutationCallContext, context_id: ContextId, reference_id: MessageId
-    ) -> Result[DashboardContextExportsView, BoundaryError]: ...
-    async def preview(
-        self, call: BoundaryCallContext, context_id: ContextId, reference_id: MessageId
-    ) -> Result[ExportedResource, BoundaryError]: ...
 
 
 class ContextExports:
@@ -101,17 +93,25 @@ class ContextExports:
     ) -> Result[DashboardContextExportsView, BoundaryError]:
         async def operation() -> DashboardContextExportsView:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
+                heads, references = await self._runtime.read(
+                    call,
+                    context_id,
+                    lambda rows: (rows.all(RESOURCE_EXPORT), rows.all(REFERENCE)),
+                )
                 exports = tuple(
                     [
                         await self._exports.resolve_version_held(
                             context_id, item.export_id, item.version, grantee=context_id
                         )
-                        for item in state.resources.export_heads
+                        for item in sorted(heads, key=lambda head: head.export_id)
                     ]
                 )
                 return DashboardContextExportsView(
-                    context_id=context_id, exports=exports, references=state.references
+                    context_id=context_id,
+                    exports=exports,
+                    references=tuple(
+                        _reference_view(reference) for reference in references
+                    ),
                 )
 
         return await boundary_result(operation)
@@ -127,7 +127,7 @@ class ContextExports:
                 call.idempotency_key, PUBLISH_CONTEXT_EXPORT
             )
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.read(call.call, context_id, context_of)
                 await self._runtime.submit(
                     call,
                     context_id,
@@ -152,8 +152,8 @@ class ContextExports:
         call: MutationCallContext,
         context_id: ContextId,
         request: AttachContextReferenceRequest,
-    ) -> Result[ReferenceRecord, BoundaryError]:
-        async def operation() -> ReferenceRecord:
+    ) -> Result[DashboardContextReferenceView, BoundaryError]:
+        async def operation() -> DashboardContextReferenceView:
             command_id = derive_ingress_command_id(
                 call.idempotency_key, ATTACH_CONTEXT_REFERENCE
             )
@@ -163,7 +163,7 @@ class ContextExports:
                 **request.model_dump(),
             )
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.read(call.call, context_id, context_of)
                 if (
                     await self._runtime.read_command_receipt(
                         call.call, context_id, command_id
@@ -186,7 +186,7 @@ class ContextExports:
                         ),
                     ),
                 )
-            return reference
+            return _reference_view(reference)
 
         return await boundary_result(operation)
 
@@ -198,7 +198,7 @@ class ContextExports:
                 call.idempotency_key, UNLINK_CONTEXT_REFERENCE
             )
             async with self._runtime.hold():
-                await self._runtime.snapshot(call.call, context_id)
+                await self._runtime.read(call.call, context_id, context_of)
                 await self._runtime.submit(
                     call,
                     context_id,
@@ -223,14 +223,8 @@ class ContextExports:
     ) -> Result[ExportedResource, BoundaryError]:
         async def operation() -> ExportedResource:
             async with self._runtime.hold():
-                state = await self._runtime.snapshot(call, context_id)
-                reference = next(
-                    (
-                        item
-                        for item in state.references
-                        if item.reference_id == reference_id
-                    ),
-                    None,
+                reference = await self._runtime.read(
+                    call, context_id, lambda rows: rows.get(REFERENCE, reference_id)
                 )
                 if reference is None:
                     raise LookupError("Context reference is not attached")

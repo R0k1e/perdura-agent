@@ -1,26 +1,22 @@
-"""Admitted Step authority for Context application mutations, without operator identity."""
+"""Admitted call authority for Context application mutations, without operator identity."""
 
 from collections.abc import Callable
 from pathlib import Path
 from time import time
 
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
-    OperationAuthorizationState,
-    OperationOutcome,
     OperationPhase,
-    OperationRecord,
     SyscallName,
     SyscallRequest,
 )
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.json import JsonObject, validate_json_object_projection
+from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import (
     ChannelOperation,
     ChannelSendIntent,
-    OperationCommunicationOrigin,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.resource_attachment import ResourceAttachment
@@ -32,11 +28,20 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionCommands
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import context_store_root
+from perdura.infra.runtime.context_call_questions import (
+    EXECUTING,
+    UNSETTLED,
+    authorizing_call,
+    finished_im_setup,
+    im_setup_profile_name,
+    live_call,
+    live_im_setup,
+)
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+from perdura.infra.runtime.effects.outcomes import (
     redact_syscall_request,
 )
+from perdura.infra.runtime.execution.long_text_spill import resolve_json_value
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -45,17 +50,26 @@ from perdura.kernel.communication.interaction_commands import (
     AdmitPermissionApproval,
 )
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.lifecycle_commands import ReopenContext
-from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import (
+    BuiltContext,
+    ContextLineage,
+)
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
-from perdura.kernel.syscall.commands import RECORD_SYSCALL_AUTHORIZATION
-from perdura.primitive.identities import CommandId, ContextId, MessageId, OperationId
+from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.resource.context_rows import registered_resource
+from perdura.kernel.syscall.commands import RecordOperation
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OperationId,
+)
 
 
 def require_recorded_call(
@@ -87,27 +101,6 @@ def require_recorded_call(
         )
 
 
-def _granted_pre_effect_continuation(
-    state: ContextState, operation: OperationRecord
-) -> bool:
-    """Whether this call is the one continuation of a granted pre-effect wait."""
-
-    authorization = operation.authorization
-    if (
-        authorization is None
-        or authorization.state is not OperationAuthorizationState.GRANTED
-    ):
-        return False
-    step_id = state.operations.origin_step_id(operation)
-    if step_id is None:
-        return False
-    try:
-        step = state.step(step_id)
-    except (LookupError, ValueError):
-        return False
-    return step.context_id == operation.context_id and step.run_id == operation.run_id
-
-
 class LocalContextExecutionAccess:
     def __init__(
         self,
@@ -126,14 +119,19 @@ class LocalContextExecutionAccess:
         self._deadline = deadline
         self._instance_root = instance_root
 
+    async def read[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> AnswerT:
+        return await self._contexts.read(context_id, question)
+
     async def validate_call(
         self,
         caller: ContextCaller,
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
-    ) -> ContextState:
-        return self._validate_recorded_call(
-            await self.snapshot(caller), caller, operation, arguments
+    ) -> ContextNow:
+        return await self._validate_recorded_call(
+            await self._live_call(caller, EXECUTING), caller, operation, arguments
         )
 
     async def validate_preparation(
@@ -141,26 +139,20 @@ class LocalContextExecutionAccess:
         caller: ContextCaller,
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
-    ) -> ContextState:
-        return self._validate_recorded_call(
-            await self.preparation_state(caller), caller, operation, arguments
+    ) -> ContextNow:
+        return await self._validate_recorded_call(
+            await self._live_call(caller, UNSETTLED), caller, operation, arguments
         )
 
-    def _validate_recorded_call(
+    async def _validate_recorded_call(
         self,
-        state: ContextState,
+        call: tuple[ContextNow, NativeOperationRecord],
         caller: ContextCaller,
         operation: ContextHostOperation | ChannelOperation,
         arguments: JsonObject,
-    ) -> ContextState:
-        recorded = state.operations.get(caller.operation_id)
-        if recorded is None:
-            raise ContextAccessDenied("Context operation is absent")
-        configuration = (
-            state.run(caller.run_id).configuration
-            if caller.run_id is not None
-            else self._configurations.resident_configuration(caller.context_id)
-        )
+    ) -> ContextNow:
+        state, recorded = call
+        configuration = await self._configurations.prepared_resident(caller.context_id)
         registry = self._configurations.runtime_for(configuration).registry
         require_recorded_call(
             recorded.request,
@@ -176,9 +168,7 @@ class LocalContextExecutionAccess:
         if isinstance(operation, ContextHostOperation):
             availability = registry.resolve_syscall_availability(operation.value)
             if availability is None or not availability.allows(
-                configuration.layer,
-                caller=caller.context_id,
-                arguments=arguments,
+                configuration.layer, caller=caller.context_id, arguments=arguments
             ):
                 raise ContextAccessDenied(
                     "Context operation is not available to this caller and target"
@@ -187,7 +177,7 @@ class LocalContextExecutionAccess:
 
     async def validate_channel_send(
         self, caller: ContextCaller, intent: ChannelSendIntent
-    ) -> ContextState:
+    ) -> ContextNow:
         # Serialization here compares the structural source recording only;
         # execution continues with the same frozen typed intent.
         return await self.validate_call(
@@ -198,7 +188,7 @@ class LocalContextExecutionAccess:
 
     async def validate_channel_send_preparation(
         self, caller: ContextCaller, intent: ChannelSendIntent
-    ) -> ContextState:
+    ) -> ContextNow:
         """Compare the recorded Channel send while its effect may not have begun."""
 
         return await self.validate_preparation(
@@ -207,20 +197,17 @@ class LocalContextExecutionAccess:
             intent.model_dump(mode="json", exclude_unset=True),
         )
 
-    async def snapshot(self, caller: ContextCaller) -> ContextState:
+    async def now(self, caller: ContextCaller) -> ContextNow:
         """Validate the canonical operation while the application holds admission.
 
         Provider commands use this. An operation that has not crossed the
         effect barrier is not executing, so this refuses it.
         """
 
-        return await self._live_operation(
-            caller,
-            phases=frozenset({OperationPhase.EXECUTING}),
-            refusal="Context call operation is not executing",
-        )
+        state, _operation = await self._live_call(caller, EXECUTING)
+        return state
 
-    async def preparation_state(self, caller: ContextCaller) -> ContextState:
+    async def preparation_state(self, caller: ContextCaller) -> ContextNow:
         """The active operation while its effect has not necessarily started.
 
         Preparation and permission checks run before the effect barrier.
@@ -228,52 +215,18 @@ class LocalContextExecutionAccess:
         ``snapshot`` and still require ``EXECUTING``.
         """
 
-        return await self._live_operation(
-            caller,
-            phases=frozenset(
-                {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-            ),
-            refusal="Context call operation is not live",
-        )
-
-    async def _live_operation(
-        self,
-        caller: ContextCaller,
-        *,
-        phases: frozenset[OperationPhase],
-        refusal: str,
-    ) -> ContextState:
-        self._coordinator.require_held()
-        state = await self._contexts.snapshot(caller.context_id)
-        await self._configurations.require_context_access_held(caller.context_id)
-        operation = state.operations.get(caller.operation_id)
-        if (
-            operation is None
-            or operation.context_id != caller.context_id
-            or operation.run_id != caller.run_id
-        ):
-            raise ContextAccessDenied(
-                "Context call does not own its recorded operation"
-            )
-        if operation.phase not in phases:
-            raise ContextAccessDenied(refusal)
-        step_id = state.operations.origin_step_id(operation)
-        active = state.active_step(caller.run_id)
-        owns_active_step = (
-            step_id is not None and active is not None and active.step_id == step_id
-        )
-        # A granted pre-effect call finishes once after its Step has ended.
-        # A later Step of the same Run is active then; the lost Step is not replayed.
-        if not owns_active_step and not _granted_pre_effect_continuation(
-            state, operation
-        ):
-            raise ContextAccessDenied("Context call does not own the active Step")
-        if state.run(caller.run_id).phase not in {
-            RunPhase.RUNNING,
-            RunPhase.PAUSING,
-        }:
-            raise ContextAccessDenied("Context call Run is not executing")
+        state, _operation = await self._live_call(caller, UNSETTLED)
         return state
+
+    async def _live_call(
+        self, caller: ContextCaller, phases: frozenset[OperationPhase]
+    ) -> tuple[ContextNow, NativeOperationRecord]:
+        self._coordinator.require_held()
+        await self._configurations.require_context_access_held(caller.context_id)
+        return await self._contexts.read(
+            caller.context_id,
+            lambda rows: (context_now(rows), live_call(rows, caller, phases)),
+        )
 
     async def im_setup_continuation_state(
         self,
@@ -281,104 +234,20 @@ class LocalContextExecutionAccess:
         lifecycle_operation_id: OperationId,
         session_id: str,
         deadline_at: float,
-    ) -> ContextState:
+    ) -> tuple[ContextNow, NativeOperationRecord, NativeOperationRecord]:
         """Prove one pending native IM setup may still finish its own effect."""
 
         self._coordinator.require_held()
         if time() > deadline_at:
             raise ContextAccessDenied("IM setup continuation phase deadline expired")
-        state = await self._contexts.snapshot(context_id)
-        if state.record.context_id != context_id:
-            raise ContextAccessDenied("IM setup continuation crossed Context scope")
         await self._configurations.require_context_access_held(context_id)
-        lifecycle = state.operations.get(lifecycle_operation_id)
-        lifecycle_arguments = (
-            None
-            if lifecycle is None
-            else _operation_arguments(
-                lifecycle.request.arguments,
-                location="IM setup lifecycle continuation",
-            )
+        return await self._contexts.read(
+            context_id,
+            lambda rows: (
+                context_now(rows),
+                *live_im_setup(rows, context_id, lifecycle_operation_id, session_id),
+            ),
         )
-        if (
-            lifecycle is None
-            or lifecycle.context_id != context_id
-            or lifecycle.run_id is None
-            or lifecycle.phase is not OperationPhase.EXECUTING
-            or lifecycle.request.name != SyscallName("im.setup.lifecycle")
-            or lifecycle_arguments is None
-            or lifecycle_arguments.get("kind") != "im_setup_lifecycle"
-            or lifecycle_arguments.get("session_id") != session_id
-        ):
-            raise ContextAccessDenied(
-                "IM setup continuation requires its exact executing lifecycle"
-            )
-        source_identity = lifecycle_arguments.get("source_operation_id")
-        source = (
-            state.operations.get(OperationId(source_identity))
-            if isinstance(source_identity, str)
-            else None
-        )
-        source_arguments = (
-            None
-            if source is None
-            else _operation_arguments(
-                source.request.arguments,
-                location="IM setup source operation",
-            )
-        )
-        if (
-            source is None
-            or source.context_id != context_id
-            or source.run_id != lifecycle.run_id
-            or source.origin != lifecycle.origin
-            or state.operations.origin_step_id(source)
-            != state.operations.origin_step_id(lifecycle)
-            or source.request.name
-            not in {SyscallName("im.setup.begin"), SyscallName("im.setup.refresh")}
-            or source.outcome not in {None, OperationOutcome.SUCCEEDED}
-        ):
-            raise ContextAccessDenied(
-                "IM setup continuation does not match its source operation"
-            )
-        source_tool = source.request.tool_name or ""
-        if (
-            source_tool != lifecycle.request.tool_name
-            or not source_tool.startswith("comms.")
-            or not source_tool.endswith(
-                ".setup.begin"
-                if source.request.name == SyscallName("im.setup.begin")
-                else ".setup.refresh"
-            )
-        ):
-            raise ContextAccessDenied(
-                "IM setup continuation does not match its provider Tool"
-            )
-        if source.request.name == SyscallName("im.setup.begin"):
-            if source_arguments is None or source_arguments.get("scope") != "context":
-                raise ContextAccessDenied(
-                    "IM setup continuation cannot write outside its own Context"
-                )
-        elif (
-            source_arguments is None or source_arguments.get("session_id") != session_id
-        ):
-            raise ContextAccessDenied(
-                "IM setup refresh does not match its exact session"
-            )
-        run = state.run(lifecycle.run_id)
-        step_id = state.operations.origin_step_id(source)
-        step = None if step_id is None else state.find_step(step_id)
-        if (
-            run.phase not in {RunPhase.RUNNING, RunPhase.WAITING}
-            or run.attempt is None
-            or step is None
-            or step.run_id != lifecycle.run_id
-            or step.attempt != run.attempt
-        ):
-            raise ContextAccessDenied(
-                "IM setup continuation is outside its live source Run attempt"
-            )
-        return state
 
     async def read_im_setup_continuation_receipt(
         self,
@@ -390,26 +259,13 @@ class LocalContextExecutionAccess:
         """Return only the receipt that atomically completed this lifecycle."""
 
         self._coordinator.require_held()
-        state = await self._contexts.snapshot(context_id)
-        lifecycle = state.operations.get(lifecycle_operation_id)
-        lifecycle_arguments = (
-            None
-            if lifecycle is None
-            else _operation_arguments(
-                lifecycle.request.arguments,
-                location="IM setup lifecycle receipt",
-            )
+        lifecycle = await self._contexts.read(
+            context_id,
+            lambda rows: finished_im_setup(
+                rows, context_id, lifecycle_operation_id, session_id
+            ),
         )
-        if (
-            lifecycle is None
-            or lifecycle.context_id != context_id
-            or lifecycle.request.name != SyscallName("im.setup.lifecycle")
-            or lifecycle_arguments is None
-            or lifecycle_arguments.get("kind") != "im_setup_lifecycle"
-            or lifecycle_arguments.get("session_id") != session_id
-            or lifecycle.outcome is not OperationOutcome.SUCCEEDED
-            or lifecycle.terminal_message_id is None
-        ):
+        if lifecycle is None:
             return None
         receipt = await self._contexts.read_command_receipt(context_id, command_id)
         if (
@@ -427,7 +283,7 @@ class LocalContextExecutionAccess:
         lifecycle_operation_id: OperationId,
         session_id: str,
         command_id: CommandId,
-    ) -> ResolvedContext:
+    ) -> BuiltContext:
         """Read the original admitted configuration only for a proven replay."""
         self._coordinator.require_held()
         receipt = await self.read_im_setup_continuation_receipt(
@@ -437,14 +293,8 @@ class LocalContextExecutionAccess:
             raise ContextAccessDenied(
                 "IM setup replay has no committed lifecycle receipt"
             )
-        state = await self._contexts.snapshot(context_id)
-        lifecycle = state.operations.require(lifecycle_operation_id)
-        if lifecycle.run_id is None:
-            raise ContextAccessDenied("IM setup replay has no original owning Run")
-        original = state.run(lifecycle.run_id)
-        if original.invocation.context_id != context_id:
-            raise ContextAccessDenied("IM setup replay Run belongs to another Context")
-        return original.configuration
+        # The replay reads the Context's configuration as it is now.
+        return await self._configurations.prepared_resident(context_id)
 
     async def im_setup_continuation_replay_profile_name(
         self,
@@ -462,15 +312,17 @@ class LocalContextExecutionAccess:
             raise ContextAccessDenied(
                 "IM setup replay has no committed lifecycle receipt"
             )
-        state = await self._contexts.snapshot(context_id)
-        lifecycle = state.operations.require(lifecycle_operation_id)
-        arguments = _operation_arguments(
-            lifecycle.request.arguments, location="IM setup replay profile"
+        lifecycle = await self._contexts.read(
+            context_id,
+            lambda rows: finished_im_setup(
+                rows, context_id, lifecycle_operation_id, session_id
+            ),
         )
-        name = arguments.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise ContextAccessDenied("IM setup replay has no canonical profile target")
-        return name
+        if lifecycle is None:
+            raise ContextAccessDenied(
+                "IM setup replay has no committed lifecycle receipt"
+            )
+        return im_setup_profile_name(lifecycle)
 
     async def submit_im_setup_continuation(
         self,
@@ -502,35 +354,38 @@ class LocalContextExecutionAccess:
     async def read_command_receipt(
         self, caller: ContextCaller, command_id: CommandId
     ) -> CommandCommitReceipt | None:
-        await self.snapshot(caller)
+        await self.now(caller)
         return await self._contexts.read_command_receipt(caller.context_id, command_id)
 
     async def target(
         self, caller: ContextCaller, target_context_id: ContextId, access: FileAccess
-    ) -> ContextState:
-        source = await self.snapshot(caller)
+    ) -> ContextNow:
+        source = await self.now(caller)
         return await self._target_from_source(source, caller, target_context_id, access)
 
     async def preparation_target(
         self, caller: ContextCaller, target_context_id: ContextId, access: FileAccess
-    ) -> ContextState:
+    ) -> ContextNow:
         source = await self.preparation_state(caller)
         return await self._target_from_source(source, caller, target_context_id, access)
 
     async def _target_from_source(
         self,
-        source: ContextState,
+        source: ContextNow,
         caller: ContextCaller,
         target_context_id: ContextId,
         access: FileAccess,
-    ) -> ContextState:
+    ) -> ContextNow:
         target = (
             source
             if target_context_id == caller.context_id
-            else await self._contexts.snapshot(target_context_id)
+            else await self._contexts.now(target_context_id)
         )
         lineage = await self._configurations.lineage_for_held(target)
         require_context_control_access(lineage, caller.context_id, access)
+        if target is not source:
+            # Its rows would still answer for an owner that can act no more.
+            self._contexts.require_available(target_context_id)
         if access is FileAccess.READ_WRITE:
             await self._configurations.require_context_access_held(target_context_id)
         return target
@@ -548,7 +403,7 @@ class LocalContextExecutionAccess:
         target_context_id: ContextId,
         *,
         preparation: bool = False,
-    ) -> tuple[ContextState, ContextLineage]:
+    ) -> tuple[ContextNow, ContextLineage]:
         """A Context in a subtree the caller controls, read whatever its lifecycle.
 
         The caller's control grant is judged on the subtree root; the target is
@@ -561,8 +416,8 @@ class LocalContextExecutionAccess:
         if preparation:
             await self.preparation_state(caller)
         else:
-            await self.snapshot(caller)
-        root = await self._contexts.snapshot(root_context_id)
+            await self.now(caller)
+        root = await self._contexts.now(root_context_id)
         require_context_control_access(
             await self._configurations.lineage_for_held(root),
             caller.context_id,
@@ -571,7 +426,7 @@ class LocalContextExecutionAccess:
         target = (
             root
             if target_context_id == root_context_id
-            else await self._contexts.snapshot(target_context_id)
+            else await self._contexts.now(target_context_id)
         )
         lineage = await self._configurations.lineage_for_held(target)
         if root_context_id not in {node.context_id for node in lineage.nodes}:
@@ -613,7 +468,7 @@ class LocalContextExecutionAccess:
     async def result_attachment(
         self, caller: ContextCaller, version_id: MessageId
     ) -> ResourceAttachment:
-        state = await self.preparation_state(caller)
+        await self.preparation_state(caller)
         positioned = await self._contexts.get_message(caller.context_id, version_id)
         version = None if positioned is None else positioned[2].data
         if (
@@ -622,7 +477,10 @@ class LocalContextExecutionAccess:
         ):
             raise ValueError(f"Delivered file version is absent: {version_id}")
         resource = version.file.resource
-        state.resources.require(resource.resource_id)
+        await self._contexts.read(
+            caller.context_id,
+            lambda rows: registered_resource(rows, resource.resource_id),
+        )
         return ResourceAttachment(resource_id=resource.resource_id, name=resource.name)
 
     async def submit_target(
@@ -634,7 +492,7 @@ class LocalContextExecutionAccess:
         )
 
     async def submit(self, caller: ContextCaller, command: Command) -> AppendReceipt:
-        if command.name in {ADMIT_PERMISSION_APPROVAL, RECORD_SYSCALL_AUTHORIZATION}:
+        if command.name == ADMIT_PERMISSION_APPROVAL or only_notes(command):
             # The card and its pre-effect note are not provider work. Effect
             # commands still require the operation to be EXECUTING.
             await self._require_authorization_source(
@@ -642,7 +500,7 @@ class LocalContextExecutionAccess:
             )
         else:
             try:
-                await self.snapshot(caller)
+                await self.now(caller)
             except ContextAccessDenied:
                 # Before the effect barrier a preparation may only replay a
                 # command whose receipt already exists; that writes nothing.
@@ -671,67 +529,33 @@ class LocalContextExecutionAccess:
         """
 
         self._coordinator.require_held()
-        state = await self._contexts.snapshot(caller.context_id)
         await self._configurations.require_context_access_held(caller.context_id)
-        operation = state.operations.get(caller.operation_id)
-        if (
-            operation is None
-            or operation.context_id != caller.context_id
-            or operation.run_id != caller.run_id
-            or operation.phase
-            not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-        ):
-            raise ContextAccessDenied(
-                "Authorization command requires its unsettled operation"
-            )
-        if operation.run_id is None:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            )
-        try:
-            step_id = state.operations.origin_step_id(operation)
-        except (LookupError, TypeError, ValueError) as error:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            ) from error
-        if step_id is None:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating Step"
-            )
-        try:
-            validate_live_operation_permission_origin(
-                OperationCommunicationOrigin(
-                    context_id=caller.context_id,
-                    run_id=operation.run_id,
-                    step_id=step_id,
-                    operation_id=caller.operation_id,
-                    goal_epoch=state.record.permission_goal_epoch,
-                ),
-                state,
-                require_interactive=asks_for_a_decision,
-            )
-        except ContextCommandRefused as error:
-            raise ContextAccessDenied(
-                "Authorization command has no live originating operation"
-            ) from error
+        await self._contexts.read(
+            caller.context_id,
+            lambda rows: authorizing_call(
+                rows, caller, asks_for_a_decision=asks_for_a_decision
+            ),
+        )
+
+
+def only_notes(command: Command) -> bool:
+    """Whether this writes a call's wait or grant, and no other stage of it."""
+
+    data = command.data
+    return (
+        isinstance(data, RecordOperation)
+        and data.authorization is not None
+        and data.request is data.queued is data.started is data.end is None
+    )
 
 
 def _asks_for_a_decision(command: Command) -> bool:
     data = command.data
     if not isinstance(data, AdmitPermissionApproval):
         return True
-    content = data.post.content
+    content = data.post.message.content
     return not (
         isinstance(content, InteractionRequestContent)
         and isinstance(content.request, ApprovalRequest)
         and not content.request.waits_for_decision
     )
-
-
-def _operation_arguments(value: object, *, location: str) -> JsonObject:
-    try:
-        return validate_json_object_projection(value, location=location)
-    except ValueError as error:
-        raise ContextAccessDenied(
-            f"{location} arguments are not a JSON object"
-        ) from error

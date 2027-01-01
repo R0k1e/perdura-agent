@@ -4,7 +4,7 @@ The anchor scan and the visibility rule it feeds are one
 cohesive unit that depends only on ``agent_prompt_segments`` (the
 ``AgentGenerationTurn``/``RetainedStateSegment``/``StateSegmentForm`` carrier
 types), never on ``agent_prompt.py`` itself, so the split has one direction --
-``render_agent_prompt`` calls into this module, and nothing here calls back.
+``agent_prompt`` and ``recorded_prompt`` call into this module, and nothing here calls back.
 """
 
 from __future__ import annotations

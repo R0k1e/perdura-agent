@@ -88,8 +88,8 @@ export function ContextPreviewLayer() {
   const setup = useSetupStatusQuery({ enabled: preview !== null });
   const { closePreview, openContext } = useWorkspaceNavigation();
   if (preview === null || setupOverlayOpen || setup.data?.phase !== "complete" || setup.isError) return null;
-  if (preview.focus.kind === "run") return <WorkExecutionRoute target={preview.target} onNavigate={openContext} onClose={closePreview} />;
-  const headerActions = <Button variant="secondary" size="sm" onClick={() => openContext({ ...preview.target, runId: null }, "progress")}>{t("personal.openWorkspace")}</Button>;
+  if (preview.focus.kind === "inference") return <WorkExecutionRoute target={preview.target} onNavigate={openContext} onClose={closePreview} />;
+  const headerActions = <Button variant="secondary" size="sm" onClick={() => openContext({ ...preview.target, inferenceId: null }, "progress")}>{t("personal.openWorkspace")}</Button>;
   return preview.focus.kind === "application"
     ? <AppDialog open onClose={closePreview} title={t("personal.views.applications")} heightTier="document" headerActions={headerActions} peek><WorkApplicationsRoute target={preview.target} applicationId={preview.focus.applicationId} onNavigate={openContext} /></AppDialog>
     : <ContextDetailLayer target={preview.target} page="progress" focus={preview.focus} onNavigate={openContext} onClose={closePreview} headerActions={headerActions} />;

@@ -10,6 +10,8 @@ from perdura.primitive.secret_input import SecretInput
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 DEFAULT_SHELL_TIMEOUT_SECONDS = 30
+
+
 SHELL_SPAWN_PARAMETERS = (
     "command: list[str], "
     f"timeout: int | None = {DEFAULT_SHELL_TIMEOUT_SECONDS}, "

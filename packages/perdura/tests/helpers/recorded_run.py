@@ -1,42 +1,44 @@
 """Create scripted Context work and retain its committed native evidence.
 
-The real Public creation and completion boundaries drive the work. Canonical
-Context snapshots retain every execution and Step; recorded prompts are read
-through Dashboard evidence before the owning Host closes.
+The real Public creation boundary drives the work; committed state shows
+when it stopped. Canonical
+Context snapshots retain every execution, Step and recorded prompt. On the
+native path the Provider messages of every CodeRun are read while the Host
+is live, since they are served rather than kept in the snapshot.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 from perdura.abi.execution.syscall import OperationRecord
-from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.app.context_completion import goal_family
-from perdura.contracts.dashboard.steps import DashboardStepFullContextView
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.code_run_state import CodeRunOrigin
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId, StepId
 from perdura.sdk import (
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
     IdempotencyKey,
 )
-from perdura.sdk import (
-    ContextId as SdkContextId,
-)
 from returns.result import Success
 
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    context_family,
+    wait_for_outcome,
+)
+from helpers.context_view import ContextView, view_context
 from helpers.host_state import host_server_state
-from helpers.http_app import read_test_run_step_context
+from helpers.http_app import (
+    read_test_context_state,
+    read_test_context_step_context,
+)
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
@@ -45,21 +47,19 @@ from helpers.queued_inference import (
     ScriptedTurn,
     scripted_inference,
 )
-from helpers.tool_sandbox_lane_support import (
-    patch_context_permission_rules,
-    read_written_json_object,
-)
+from helpers.recorded_step import RecordedStepPrompt
+from helpers.tool_sandbox_lane_support import patch_context_permission_rules
 
 
 @dataclass(frozen=True)
 class RecordedRun:
     store_root: Path
-    result: ContextCompletionReport
-    state: ContextState
-    execution: tuple[ContextState, ...]
+    result: RunOutcome
+    state: ContextView
+    execution: tuple[ContextView, ...]
     inference: QueuedInferenceServer
-    step_contexts: tuple[DashboardStepFullContextView, ...]
-    written_report: JsonObject | None = None
+    # The prompt of every live CodeRun, by id.
+    code_run_prompts: Mapping[StepId, RecordedStepPrompt] = field(default_factory=dict)
 
     @property
     def context_id(self) -> ContextId:
@@ -67,29 +67,19 @@ class RecordedRun:
 
     @property
     def run_id(self) -> RunId:
-        return self.state.runs[0].invocation.run_id
-
-    def steps(self) -> tuple[StepProjection, ...]:
-        """The Context's committed Steps in continuous sequence order."""
-
-        return self.state.steps
+        facts = self.state.inference_facts
+        if not facts:
+            raise LookupError("The Context has no recorded Inference or historical Run")
+        return RunId(str(facts[0].inference_id))
 
     def operations(self) -> tuple[OperationRecord, ...]:
-        """Operations of Contexts in the canonical goal-creator family."""
+        """Operations of the Context and every Context below it."""
         return tuple(
-            operation
-            for member in self.execution
-            for operation in member.operations.operations
+            operation for member in self.execution for operation in member.operations
         )
 
-    async def step_context(self, step_id: StepId) -> DashboardStepFullContextView:
-        step = self.state.step(step_id)
-        if step.context_id != self.context_id:
-            raise ValueError("Recorded prompt belongs to another Context or Run")
-        for context in self.step_contexts:
-            if context.step_id == step_id:
-                return context
-        raise ValueError(f"No recorded prompt for Step {step_id}")
+    async def step_context(self, step_id: StepId) -> RecordedStepPrompt:
+        return self.code_run_prompts[step_id]
 
     async def call_results(self, step_id: StepId) -> tuple[str, ...]:
         """The exact recorded Provider call results of one opaque Step identity."""
@@ -110,7 +100,7 @@ async def run_and_record(
     task: str,
     settings: tuple[str, ...] = (),
     permissions: PermissionRulesDraft | None = None,
-    capture_report: bool = False,
+    consume_script: bool = False,
 ) -> RecordedRun:
     """Execute one Run against these scripted turns and record its native family.
 
@@ -121,6 +111,10 @@ async def run_and_record(
 
     `settings` are `perdura settings set` arguments applied to a fresh
     instance before its Host starts; a lane Host's settings are the lane's.
+
+    `consume_script` reads the outcome only after every turn has been served. A
+    script that kills its sandbox needs it: the Context is idle for a moment
+    between the killed CodeRun settling and the inference its settlement wakes.
     """
 
     if isinstance(host, LaneHost):
@@ -135,7 +129,7 @@ async def run_and_record(
             script.load(responses),
             task=task,
             permissions=permissions,
-            capture_report=capture_report,
+            consume_script=consume_script,
         )
     if not isinstance(script, pytest.MonkeyPatch):
         raise TypeError(
@@ -151,7 +145,7 @@ async def run_and_record(
                 inference,
                 task=task,
                 permissions=permissions,
-                capture_report=capture_report,
+                consume_script=consume_script,
             )
 
 
@@ -161,14 +155,14 @@ async def _record(
     *,
     task: str,
     permissions: PermissionRulesDraft | None,
-    capture_report: bool,
+    consume_script: bool,
 ) -> RecordedRun:
     """Run on a live Host and read its committed facts before it is released."""
 
     runtime = host_server_state(host.app).services.runtime
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -186,48 +180,36 @@ async def _record(
             permissions,
             idempotency_key=f"permissions:{task}",
         )
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created_context.context_id)
+    context_id = ContextId(created_context.context_id)
+    if consume_script:
+        await inference.await_script_consumed()
+    result = await wait_for_outcome(
+        lambda: host.read(read_test_context_state, context_id)
     )
-    assert isinstance(completed, Success), completed
-    result = completed.unwrap()
     states = tuple(
         [
-            await host.on_loop(runtime.snapshot, entry.intent.context_id)
+            await host.on_loop(view_context, runtime, entry.intent.context_id)
             for entry in runtime.state.contexts.entries
             if entry.phase is ContextProvisioningPhase.READY
         ]
     )
-    execution = goal_family(states, ContextId(result.context_id))
+    execution = context_family(states, context_id)
     state = execution[0]
-    step_contexts = tuple(
-        [
-            await host.read(
-                read_test_run_step_context,
-                state.record.context_id,
-                step.run_id,
-                step.step_id,
-            )
-            for step in state.steps
-        ]
-    )
-    written_report = (
-        await host.read(
-            read_written_json_object,
-            ContextId(result.context_id),
-            context="recorded Run report",
+    code_run_prompts: dict[StepId, RecordedStepPrompt] = {}
+    for code_run in state.code_runs:
+        if code_run.origin is not CodeRunOrigin.INFERENCE:
+            continue
+        code_run_id = StepId(str(code_run.code_run_id))
+        code_run_prompts[code_run_id] = await host.read(
+            read_test_context_step_context, context_id, code_run_id
         )
-        if capture_report
-        else None
-    )
     return RecordedRun(
         store_root=host.store_root,
         result=result,
         state=state,
         execution=execution,
         inference=inference,
-        step_contexts=step_contexts,
-        written_report=written_report,
+        code_run_prompts=code_run_prompts,
     )
 
 

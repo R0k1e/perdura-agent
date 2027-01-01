@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from perdura.abi.execution.context import FilesystemDirectoryPort, StepKernelCtx
+from perdura.abi.execution.context import (
+    FilesystemDirectoryPort,
+    StepKernelCtx,
+)
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
 from perdura.abi.execution.network import (
     NetworkEgressPort,
@@ -87,6 +90,9 @@ def detect_boundary_violation(
     read_allowed: Callable[[str], bool] | None = None,
     withheld: Callable[[str], bool] | None = None,
     system_path: Callable[[str], bool] | None = None,
+    protected: Callable[[str], bool] | None = None,
+    credential_files: tuple[str, ...] = (),
+    stdout: str = "",
 ) -> dict[str, object] | None:
     return _detect_boundary_violation(
         exit_code=exit_code,
@@ -100,6 +106,9 @@ def detect_boundary_violation(
         read_allowed=read_allowed,
         withheld=withheld,
         system_path=system_path,
+        protected=protected,
+        credential_files=credential_files,
+        stdout=stdout,
     )
 
 
@@ -346,7 +355,9 @@ class ManagedPackageCommands:
         operation_id: str,
     ) -> ShellResult:
         if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
-            raise PermissionError("The prepared package command belongs to another Run")
+            raise PermissionError(
+                "The prepared package command belongs to another execution"
+            )
         launcher = self.services.open_task_shell_process
         if launcher is None:
             raise ValueError("me.packages: the Run process boundary is unavailable")

@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "inbox-is-read-through-one-interface"
+
+[change.source]
+kind = "human_direction"
+summary = "Inbox-reader member of the architecture consolidation plan approved 2026-12-23/24 (section 3.2 and the member table rows): the readers of Inbox inputs read one Inbox interface in kernel/inbox, still backed by frames and conversation inputs, and every wake decision is made by one wake table, so the later storage member can replace frames and deliveries underneath without touching the readers."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized moving the Inbox readers of the consolidation plan onto one kernel/inbox read interface backed by the current frames and conversation inputs, and making the one wake table the only wake decision, with no behaviour or storage format change, as an approved member of the architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "1295d032d503a8c7fdf82289020474561f0f996a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The readers the plan lists for Inbox inputs, other than value retention and Attention, read an input through kernel/inbox: an Inbox entry by message id with its kind, name, time, committed body, conversation sources and claim, and the retained Run deliveries through kernel/inbox reads; none reads a frame or a delivery from the Inbox state directly."
+acceptance = ["No call of `inbox.frame`, `inbox.has_frame`, `inbox.frames*` or `inbox.deliveries*` remains in those reader files.", "The targeted unit and integration tests of those readers pass unchanged in what they assert."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Whether an Inbox input wakes the model is decided inside kernel/inbox: the one table in kernel/inbox/wake_table.py, applied to current state by kernel/inbox/wakes.py, which every other reader asks. Only kernel/inbox and the CodeRun settlement, which records its row when it settles, import the table."
+acceptance = ["An import contract fails when another module imports the wake table, and passes on the member tip.", "The former kernel/context wake modules no longer exist."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Waking and claiming behave as before through a real Host."
+acceptance = ["With a real Host and a scripted model: inputs pending together are claimed by one inference (a message with the settlements beside it, and a failed inference's input with the next message); a message a subscription claims does not wake the model; an instructions revision wakes the model once; a delegated result nobody awaits wakes Personal once."]
+
+[change.contract.autonomy]
+allowed = ["Choose the read interface's module names and entry shape within kernel/inbox", "Update callers and the tests that import moved names"]
+requires_confirmation = ["Any change of a persisted shape, digest, partition or upgrade result", "Any change of when an input wakes the model or who claims it"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Add the kernel/inbox entry reads and move the wake table and decision there, migrate the readers, add the import contract, and run the readers' targeted tests and the four Host scenarios."

@@ -20,6 +20,7 @@ from __future__ import annotations
 import socket
 import ssl
 import threading
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ from helpers.scripted_mail_servers import (
     TlsMaterial,
     create_tls_material,
 )
+from helpers.stored_secret import stored_secret
 from perdura.abi.plugin.email import EmailAddress, EmailOutboundMessage
 from perdura.abi.plugin.gateway import (
     IMSetupSessionStartRequest,
@@ -48,6 +50,7 @@ from perdura.abi.plugin.im_profile import resolve_im_profile
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.app.plugin_host.runtime_config_binding import opaque_secret_names
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
+from perdura.app.secret_reads import with_secrets
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
@@ -108,7 +111,9 @@ class _ConfiguredMailbox:
             raise AssertionError("Email setup did not persist the expected profile")
         if backend is None:
             resolved = {
-                name: self.harness.service.resolve_secret_value(name)
+                name: await with_secrets(
+                    partial(self.harness.service.resolve_secret_value, name)
+                )
                 for name in snapshot.secret_refs.values()
             }
             return {
@@ -123,7 +128,8 @@ class _ConfiguredMailbox:
             )
             if binding is None:
                 raise AssertionError(f"Email secret binding is absent: name={name!r}")
-            value = backend.resolve(
+            value = await stored_secret(
+                backend,
                 SecretBindingKey(
                     owner_kind=SecretBindingOwnerKind.INSTANCE,
                     owner_id="local",
@@ -260,7 +266,6 @@ async def test_the_reference_survives_a_reopen(tmp_path: Path) -> None:
         assert names, "the reopened configuration must still name its secrets"
 
         reopened = SecretOperationBackend(
-            tmp_path / ".perdura" / "setup-secret-operations.json",
             LocalSecretBackend(tmp_path / ".perdura" / "setup-secrets.json"),
         )
         resolved = await configured.resolved_secrets(reopened)
@@ -364,6 +369,3 @@ async def test_an_unrelated_tls_connection_is_unaffected(tmp_path: Path) -> None
         finally:
             await adapter.disconnect()
             listener.close()
-
-
-pytestmark = pytest.mark.contract_family("runtime.mailbox")

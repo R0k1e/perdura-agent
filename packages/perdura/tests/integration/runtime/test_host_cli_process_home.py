@@ -25,6 +25,7 @@ import platform
 import shlex
 import shutil
 import stat
+import tempfile
 from asyncio import gather
 from collections.abc import Iterator
 from contextlib import suppress
@@ -33,6 +34,7 @@ from threading import Event, Thread
 from uuid import uuid4
 
 import anyio
+import psutil
 import pytest
 import uvloop
 from helpers.host_environment import real_host_execution_snapshot
@@ -49,6 +51,8 @@ from perdura.abi.execution.sandbox import (
     ProcessMode,
     SandboxProcessHome,
     SandboxProfile,
+    masked_home_view,
+    process_home_private_roots,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.infra.process.managed_process import (
@@ -61,6 +65,8 @@ from perdura.infra.runtime.sandbox import process_home as process_home_module
 from perdura.infra.runtime.sandbox.access_profile import (
     SandboxAccessSeed,
     base_sandbox_profile,
+    confined_protected_files,
+    confined_protected_roots,
     runtime_process_home,
 )
 from perdura.infra.runtime.sandbox.filesystem_facts import FilesystemFacts
@@ -70,13 +76,12 @@ from perdura.infra.runtime.sandbox.process_env import build_task_process_environ
 from perdura.infra.runtime.sandbox.process_home import (
     ProcessHomeLease,
     ProcessHomeRegistry,
+    ProcessHomeUnavailable,
     TaskProcessHomeNamespace,
     UnreleasedProcessHome,
     reclaim_process_home,
 )
 from perdura.infra.runtime.sandbox.temp_root import sandbox_temp_root
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
-from perdura.primitive.identities import ContextId, RunId
 
 _bwrap = shutil.which("bwrap")
 _PROCESS_REGISTRY: ProcessRegistry | None = None
@@ -115,7 +120,6 @@ _LEGACY_SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
 _LEGACY_HOME = "/root"
 
 _FIXTURE_CLI_NAME = "example-agent-cli"
-_CONTEXT_ID = ContextId("context-host-cli")
 _FIXTURE_CLI_SOURCE = """#!/bin/sh
 set -e
 config="$HOME/.example-agent/config.json"
@@ -131,7 +135,7 @@ cat "$HOME/.example-agent/session.json"
 
 
 def _runtime_identity(run_label: str) -> str:
-    return derive_run_runtime_identity(_CONTEXT_ID, RunId(run_label), 1)
+    return f"process-home-{run_label}"
 
 
 def _install_fixture_cli(install_root: Path) -> Path:
@@ -275,7 +279,9 @@ def _install_home_constructor(monkeypatch: pytest.MonkeyPatch) -> None:
         *,
         runtime_identity: str,
         process_home: SandboxProcessHome,
+        credential_files: tuple[Path, ...],
     ) -> TaskProcessHomeNamespace:
+        del credential_files
         for value in (
             process_home.lower,
             process_home.upper,
@@ -1225,9 +1231,6 @@ class TestHostCliProcessHome:
         assert outside_content == "host-readable"
 
 
-pytestmark = pytest.mark.contract_family("runtime.host")
-
-
 @pytest.mark.asyncio
 @_bwrap_required
 async def test_ordinary_home_lower_preserves_native_protected_alias_and_future_masks(
@@ -1338,6 +1341,256 @@ async def test_home_mask_construction_never_follows_an_upper_symlink(
     finally:
         await lease.release()
         await registry.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_credential_file_leaves_nothing_in_the_private_upper(
+    tmp_path: Path, process_registry: ProcessRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _owned_home(tmp_path)
+    host_home = Path(home.host_home)
+    (host_home / "dotfiles").mkdir()
+    (host_home / ".docker").symlink_to(host_home / "dotfiles")
+    files = tuple(
+        str(host_home / name)
+        for name in (".netrc", ".docker/config.json", "dotfiles/config.json")
+    )
+    profile = SandboxProfile(
+        profile_id="hidden-files",
+        process_home=home,
+        file_excluded_roots=(
+            *files,
+            str(host_home / ".ssh"),
+            *process_home_private_roots(home),
+        ),
+        file_excluded_files=files,
+    )
+    _install_home_constructor(monkeypatch)
+    registry = ProcessHomeRegistry(process_registry)
+    lease = await registry.acquire(
+        runtime_identity="owned-home", process_home=home, profile=profile
+    )
+    try:
+        # What a program meets at each name is read through the assembled view
+        # by the Linux tests below.
+        assert [entry.name for entry in Path(home.upper).iterdir()] == [".ssh"]
+    finally:
+        await lease.release()
+        await registry.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_home_whose_masks_the_task_could_change_is_refused(
+    tmp_path: Path, process_registry: ProcessRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _owned_home(tmp_path)
+    file = str(Path(home.host_home) / ".netrc")
+    _install_home_constructor(monkeypatch)
+    registry = ProcessHomeRegistry(process_registry)
+    with pytest.raises(ProcessHomeUnavailable):
+        await registry.acquire(
+            runtime_identity="owned-home",
+            process_home=home,
+            profile=SandboxProfile(
+                profile_id="reachable-masks",
+                process_home=home,
+                file_excluded_roots=(file,),
+                file_excluded_files=(file,),
+            ),
+        )
+    await registry.aclose()
+
+
+@pytest.fixture
+def overlay_home() -> Iterator[Path]:
+    """A home on the container's own overlay root; other machines have none."""
+
+    [root] = [
+        item for item in psutil.disk_partitions(all=True) if item.mountpoint == "/"
+    ]
+    if root.fstype != "overlay" or not os.access("/srv", os.W_OK):
+        pytest.skip("needs a writable directory on an overlay root")
+    directory = Path(tempfile.mkdtemp(prefix="perdura-home-", dir="/srv"))
+    yield directory
+    shutil.rmtree(directory)
+
+
+@pytest.mark.asyncio
+@_bwrap_required
+async def test_a_home_on_an_overlay_keeps_its_credential_files_closed(
+    tmp_path: Path, overlay_home: Path
+) -> None:
+    await _tampering_uncovers_nothing(
+        tmp_path, overlay_home, absent="Permission denied"
+    )
+
+
+@pytest.mark.asyncio
+@_bwrap_required
+async def test_a_task_cannot_uncover_a_credential_file_by_changing_its_masks(
+    tmp_path: Path,
+) -> None:
+    host_home = tmp_path / "home"
+    host_home.mkdir()
+    await _tampering_uncovers_nothing(
+        tmp_path, host_home, absent="No such file or directory"
+    )
+
+
+async def _tampering_uncovers_nothing(
+    tmp_path: Path, host_home: Path, *, absent: str
+) -> None:
+    for name in (".codex/auth.json", ".ssh/id_fixture"):
+        (host_home / name).parent.mkdir(parents=True)
+        (host_home / name).write_text("invented-secret")
+    workdir = tmp_path / "context" / "workdir"
+    snapshot = _host_snapshot(host_home=host_home, install_root=host_home)
+    policy = HostExecutionPolicy(host_filesystem=HostFilesystemMode.READ_ONLY)
+    identity = _runtime_identity("tampering")
+    profile = _profile_for(
+        runtime_identity=identity, workdir=workdir, snapshot=snapshot, policy=policy
+    )
+    facts = FilesystemFacts()
+    profile = profile.model_copy(
+        update={
+            "file_excluded_roots": (
+                *profile.file_excluded_roots,
+                *confined_protected_roots(snapshot, facts, instance_private_root=None),
+            ),
+            "file_excluded_files": confined_protected_files(snapshot, facts),
+        }
+    )
+    home = profile.process_home
+    assert home is not None
+    registry = _process_home_registry()
+
+    async def run(script: str) -> str:
+        _, output = await _run_cli(
+            registry=registry,
+            process_registry=_process_registry(),
+            runtime_identity=identity,
+            profile=profile,
+            workdir=workdir,
+            environment=build_task_process_environment(
+                host_environment=snapshot,
+                host_execution=policy,
+                task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
+                workdir=workdir,
+                runtime={},
+            ),
+            executable="/bin/sh -c",
+            argument=shlex.quote(script),
+        )
+        return output
+
+    runtime = shlex.quote(str(workdir / "runtime"))
+    # One view for every command, as a Context keeps it.
+    lease = await registry.acquire(
+        runtime_identity=identity, process_home=home, profile=profile
+    )
+    try:
+        met = await run("cat ~/.netrc; echo own > ~/.netrc && cat ~/.netrc")
+        assert f".netrc: {absent}" in met, met
+        assert ("own" in met.splitlines()) is (absent != "Permission denied"), met
+        await run(
+            f"rm -f ~/.netrc; cd {runtime}; echo writable > proof; "
+            "for mask in *-masks; do "
+            'rm -rf "$mask"/* "$mask"/.[!.]*; mv "$mask" moved; rm -rf "$mask"; '
+            "done"
+        )
+        # The Task does write its runtime root; only the masks stood firm.
+        assert (workdir / "runtime" / "proof").read_text() == "writable\n"
+        (host_home / ".netrc").write_text("invented-secret")
+        views = " ".join(
+            shlex.quote(view)
+            for view in (str(host_home), home.merged, masked_home_view(home))
+        )
+        uncovered = await run(
+            f"for view in {views}; do for name in "
+            ".netrc .codex/auth.json .ssh/id_fixture; do "
+            'cat "$view/$name"; done; done; cat ~/.netrc; '
+            f"find {runtime} -type f -exec cat {{}} +"
+        )
+        assert "invented-secret" not in uncovered, uncovered
+    finally:
+        await lease.release()
+        await registry.aclose()
+    assert not list((workdir / "runtime").glob("*-masks"))
+    left = [path for path in (workdir / "runtime").rglob("*") if path.is_file()]
+    assert all(os.access(path, os.R_OK) for path in left), left
+
+
+@pytest.mark.asyncio
+@_bwrap_required
+async def test_a_credential_file_stays_hidden_while_the_person_makes_and_replaces_it(
+    tmp_path: Path,
+) -> None:
+    host_home = tmp_path / "home"
+    store = host_home / "dotfiles"
+    store.mkdir(parents=True)
+    store.chmod(0o755)
+    (host_home / ".docker").symlink_to(store)
+    (store / "config.json").write_text("invented-first")
+    (store / "daemon.json").write_text("ordinary-neighbour")
+    workdir = tmp_path / "context" / "workdir"
+    snapshot = _host_snapshot(host_home=host_home, install_root=host_home)
+    policy = HostExecutionPolicy(host_filesystem=HostFilesystemMode.READ_ONLY)
+    identity = _runtime_identity("hidden-file")
+    profile = _profile_for(
+        runtime_identity=identity, workdir=workdir, snapshot=snapshot, policy=policy
+    )
+    facts = FilesystemFacts()
+    profile = profile.model_copy(
+        update={
+            "file_excluded_roots": (
+                *profile.file_excluded_roots,
+                *confined_protected_roots(snapshot, facts, instance_private_root=None),
+            ),
+            "file_excluded_files": confined_protected_files(snapshot, facts),
+        }
+    )
+    environment = build_task_process_environment(
+        host_environment=snapshot,
+        host_execution=policy,
+        task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
+        workdir=workdir,
+        runtime={},
+    )
+    registry = _process_home_registry()
+
+    async def cat(path: Path) -> tuple[int, str]:
+        return await _run_cli(
+            registry=registry,
+            process_registry=_process_registry(),
+            runtime_identity=identity,
+            profile=profile,
+            workdir=workdir,
+            environment=environment,
+            executable="/bin/cat",
+            argument=shlex.quote(str(path)),
+        )
+
+    hidden = (
+        host_home / ".docker" / "config.json",
+        store / "config.json",
+        host_home / ".netrc",
+    )
+    try:
+        for path in hidden:
+            code, output = await cat(path)
+            assert (code != 0, "invented" in output) == (True, False), output
+        code, output = await cat(host_home / ".docker" / "daemon.json")
+        assert (code, "ordinary-neighbour" in output) == (0, True), output
+        for path in (store / "config.json", host_home / ".netrc"):
+            (path.parent / "new").write_text("invented-later")
+            os.replace(path.parent / "new", path)
+        for path in hidden:
+            code, output = await cat(path)
+            assert (code != 0, "invented" in output) == (True, False), output
+    finally:
+        await registry.aclose()
+    # The masks held the same link; their removal reached no folder through it.
+    assert stat.S_IMODE(store.stat().st_mode) == 0o755
 
 
 @pytest.mark.asyncio

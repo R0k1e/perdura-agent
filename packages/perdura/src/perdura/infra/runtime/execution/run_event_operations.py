@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable
+from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-import anyio
 from perdura.abi.execution.agent_failure import OperationRefused
+from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.event_operations import (
     EventCancelRequest,
-    EventHistoryRequest,
     EventRegisterRequest,
     EventRequest,
     EventResumeRequest,
@@ -21,22 +23,20 @@ from perdura.abi.execution.event_operations import (
 )
 from perdura.abi.execution.run_owned_operations import (
     EventOperation,
-    require_run_owned_operations,
 )
+from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
 from perdura.abi.notice.message import EndpointMessageSource, Message, MessageSourceKind
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    CANCEL_EVENT_SUBSCRIPTION,
     REGISTER_EVENT_SUBSCRIPTION,
-    RESUME_EVENT_SUBSCRIPTION,
-    CancelEventSubscription,
-    EventActionSpec,
-    EventSourceKind,
+    EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
     FileEventSource,
     FilesystemWatchSource,
+    MessageEventSource,
     RegisterEventSubscription,
     ResumeEventSubscription,
     RuntimeEventSourceSpec,
@@ -46,7 +46,7 @@ from perdura.abi.plugin.events import (
     TimerEverySource,
     WebhookEndpointNotRegistered,
     WebhookEventSource,
-    admit_subscription_name,
+    WorkItemEventSource,
     registered_subscription_id,
 )
 from perdura.abi.plugin.host_egress import http_destination
@@ -70,6 +70,7 @@ from perdura.abi.plugin.security import (
     SecretBindingMetadataReader,
     SecretLocalDecision,
     SecretNotBoundError,
+    SecretResolverPort,
 )
 from perdura.abi.plugin.webhook import (
     WebhookEndpointId,
@@ -87,32 +88,51 @@ from perdura.abi.plugin.webhook import (
     first_delivery_scheme_names,
 )
 from perdura.abi.tool.control_status import ControlState, control_status
-from perdura.app.context_execution_port import ContextExecutionReceipts
-from perdura.app.settings_use_cases import PreparedSecretBinding, SettingsUseCases
-from perdura.infra.runtime.execution.run_work_operations import (
-    RunWorkOperationContext,
-    _required_text,
-)
+from perdura.app.secret_writes import SecretValues
+from perdura.app.settings_use_cases import SettingsUseCases
+from perdura.infra.runtime.execution.call_secrets import CallSecrets
+from perdura.infra.runtime.execution.recorded_call import RecordedCall
+from perdura.infra.runtime.execution.run_work_operations import _required_text
 from perdura.infra.runtime.file_watch_authority import (
     FileWatchAuthority,
     PreparedFileWatch,
 )
 from perdura.infra.transport.gateway.webhook.constants import _WEAK_SECRET_VALUES
 from perdura.infra.transport.gateway.webhook.schemes import webhook_scheme_row
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.events.commands import (
+    cancel_subscription_command,
+    ended_before_cancel,
     first_event_timer_due,
-    resumed_timer_due,
+    resume_subscription_command,
 )
 from perdura.kernel.context.events.models import (
     EventSubscriptionNotOwned,
     EventSubscriptionRecord,
-    RuntimeSubscriptionNotCancellable,
+)
+from perdura.kernel.context.events.registration import (
+    refuse_personal_source,
+    subscription_list_row,
+    subscription_row,
+)
+from perdura.kernel.context.events.subscription_reads import (
+    damaged_subscriptions,
+    readable_subscription,
+    sound_subscriptions,
+)
+from perdura.kernel.context.flag_rows import code_run_flags
+from perdura.kernel.context.permissions import registration_allow_once
+from perdura.kernel.context.rows import (
+    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
+    WORK_ITEM,
+    context_of,
+    context_record,
 )
 from perdura.kernel.context.security_commands import (
     ChangeContextSecret,
     ContextSecretChanged,
 )
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.instance.webhooks import (
     REGISTER_WEBHOOK_ENDPOINT,
@@ -127,8 +147,14 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
     derive_secret_binding_id,
+    stored_message_id,
 )
-from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
+from perdura.kernel.messaging.message_log import (
+    AppendReceipt,
+    CommandCommitReceipt,
+    StoredRowInvalid,
+)
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -139,7 +165,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
-_EVENT_ACTION = TypeAdapter(EventActionSpec)
 _EVENT_SOURCE = TypeAdapter(RuntimeEventSourceSpec)
 
 
@@ -152,25 +177,22 @@ class WebhookPluginAgent(Protocol):
 
 
 class WebhookSecrets(Protocol):
+    async def materialize(
+        self, request: SecretMaterializationRequest
+    ) -> SecretResolverPort: ...
     def binding_metadata(self, name: str) -> SecretBindingMetadata: ...
     async def creation_binding(
         self, name: str, command_id: CommandId, intent_digest: str
     ) -> tuple[SecretBindingMetadata, SecretBindingId | None, Command | None]: ...
     def require_current(self, binding: SecretBindingMetadata) -> None: ...
-    async def prepare_generated(
+    async def create(
         self,
         binding: SecretBindingMetadata,
         expected_binding_identity: SecretBindingId | None,
         command_id: CommandId,
         replay: Command | None,
-    ) -> tuple[PreparedSecretBinding, ...]: ...
-    async def bind(self, prepared: tuple[PreparedSecretBinding, ...]) -> None: ...
-    async def finish(self, prepared: tuple[PreparedSecretBinding, ...]) -> None: ...
+    ) -> None: ...
     async def remove(self, binding: SecretBindingMetadata) -> None: ...
-
-
-class WebhookNetworkAdmission(Protocol):
-    async def admit_held(self, public_base_url: str, *, reason: str) -> None: ...
 
 
 class WebhookCreationIntent(BaseModel):
@@ -213,13 +235,12 @@ class PreparedEventOperation(BaseModel):
     command: Command | None = None
     subscription_id: SubscriptionId | None = None
     cancelled: bool | None = None
-    limit: int = 50
 
 
 class RunEventOperations:
     def __init__(
         self,
-        context: RunWorkOperationContext,
+        context: RecordedCall,
         *,
         webhooks: RunWebhookOperations,
         file_sources: FileWatchAuthority,
@@ -236,8 +257,7 @@ class RunEventOperations:
             instance_id=ctx.instance_id, context_id=self.context.context_id
         )
         read = PermissionRequirement(object=target, level=PermissionLevel.READ)
-        native = require_run_owned_operations(ctx)
-        await native.require_permissions(
+        await self.context.require_permissions(
             (read,),
             reason="Read the actual Context subscription targets",
             ownership=(read,),
@@ -247,7 +267,6 @@ class RunEventOperations:
             if operation
             in {
                 EventOperation.LIST,
-                EventOperation.HISTORY,
                 EventOperation.WEBHOOK_LIST,
             }
             else PermissionLevel.READ_WRITE
@@ -261,6 +280,19 @@ class RunEventOperations:
         prepared_file: PreparedFileWatch | None = None
         if isinstance(request, EventRegisterRequest):
             source = request.source
+            layer = (await self.context.read(context_of)).layer
+            refuse_personal_source(layer, source)
+            if request.action is not None:
+                _require_action_code(request.action)
+            if isinstance(source, WorkItemEventSource):
+                work_item_id = str(source.work_item_id)
+                item = await self.context.read(
+                    lambda rows: rows.get(WORK_ITEM, work_item_id)
+                )
+                if item is None or item.phase.is_terminal:
+                    raise ValueError(
+                        "The WorkItem event requires a live local WorkItem"
+                    )
             if isinstance(source, FileEventSource):
                 prepared_file = await self.file_sources.prepare(source, ctx)
                 requirements.extend(prepared_file.requirements)
@@ -281,14 +313,19 @@ class RunEventOperations:
                     ),
                     level=PermissionLevel.READ,
                 )
-                await native.require_permissions(
+                await self.context.require_permissions(
                     (endpoint_read,), reason="Read the actual webhook source endpoint"
                 )
                 self.webhooks.require_registered(source.endpoint_id)
                 requirements.append(endpoint_read)
             elif not isinstance(
                 source,
-                (TimerAtSource, TimerEverySource, TimerCronSource, FileEventSource),
+                TimerAtSource
+                | TimerEverySource
+                | TimerCronSource
+                | FileEventSource
+                | WorkItemEventSource
+                | MessageEventSource,
             ):
                 raise ValueError("Unsupported prepared Event source")
             arguments = validate_json_object_projection(
@@ -308,13 +345,7 @@ class RunEventOperations:
             subscription_id = registered_subscription_id(str(self.context.operation_id))
         elif isinstance(request, EventCancelRequest):
             subscription_id = request.subscription_id
-            owned = self._owned_subscription(subscription_id)
-            if owned.subscription.origin is EventSubscriptionOrigin.RUNTIME:
-                raise RuntimeSubscriptionNotCancellable(subscription_id)
-            if owned.status not in {
-                EventSubscriptionStatus.ACTIVE,
-                EventSubscriptionStatus.PAUSED,
-            }:
+            if ended_before_cancel(self._owned_subscription(subscription_id)):
                 cancelled = False
             else:
                 command = self._event_command(
@@ -324,7 +355,7 @@ class RunEventOperations:
                 )
         elif isinstance(request, EventResumeRequest):
             subscription_id = request.subscription_id
-            owned = self._owned_subscription(subscription_id)
+            owned = self._sound_subscription(subscription_id)
             if owned.status is not EventSubscriptionStatus.PAUSED:
                 raise OperationRefused(
                     "Only a paused subscription resumes, and this one is not "
@@ -339,9 +370,6 @@ class RunEventOperations:
                 {"subscription_id": str(subscription_id)},
                 filesystem_source=None,
             )
-        elif isinstance(request, EventHistoryRequest):
-            subscription_id = request.subscription_id
-            self._owned_subscription(subscription_id)
         elif isinstance(request, WebhookRemoveRequest):
             return self.webhooks.prepare_remove(request, ctx, requirement)
         elif isinstance(request, WebhookRegisterRequest):
@@ -364,8 +392,7 @@ class RunEventOperations:
                 if (
                     prepared_file is not None
                     and command.subscription_id is not None
-                    and self.context.snapshot().events.get(command.subscription_id)
-                    is None
+                    and self._subscription(command.subscription_id) is None
                 ):
                     self.file_sources.release(
                         self.context.context_id, command.subscription_id
@@ -378,7 +405,6 @@ class RunEventOperations:
                 command=command,
                 subscription_id=subscription_id,
                 cancelled=cancelled,
-                limit=request.limit if isinstance(request, EventHistoryRequest) else 50,
             ),
             _execute=execute,
             requirements=tuple(requirements),
@@ -399,84 +425,32 @@ class RunEventOperations:
             return self.webhooks.list()
         if prepared.subscription_id is None:
             raise ValueError("Prepared Event effect lacks its subscription identity")
-        if prepared.operation is EventOperation.HISTORY:
-            return await self.context.subscription_spawn_history(
-                prepared.subscription_id, prepared.limit
-            )
         if prepared.command is not None:
-            await self.context.submit(prepared.command)
+            command = prepared.command
+            if isinstance(command.data, RegisterEventSubscription) and isinstance(
+                command.data.subscription.source, FileEventSource
+            ):
+                # A watch keeps the Allow once its card named it for.
+                command = _holding_allow_once(command, command.data)
+            await self.context.submit(command)
             if isinstance(prepared.command.data, ResumeEventSubscription):
-                record = self.context.snapshot().events.require(
-                    prepared.subscription_id
-                )
+                resumed = self._sound_subscription(prepared.subscription_id)
                 return {
                     "subscription_id": str(prepared.subscription_id),
-                    "status": record.status.value,
+                    "status": resumed.status.value,
                 }
-            if isinstance(prepared.command.data, RegisterEventSubscription):
-                subscription = prepared.command.data.subscription
-                return {
-                    "subscription_id": str(prepared.subscription_id),
-                    "source": subscription.source.model_dump(mode="json"),
-                    "action": subscription.action.model_dump(mode="json"),
-                }
+            if isinstance(command.data, RegisterEventSubscription):
+                return subscription_row(command.data.subscription)
         result: JsonObject = {"subscription_id": str(prepared.subscription_id)}
         if prepared.cancelled is not None:
             result["cancelled"] = prepared.cancelled
         return result
-
-    async def execute(
-        self,
-        operation: EventOperation,
-        arguments: JsonObject,
-        *,
-        prepared: PreparedWebhook | None = None,
-    ) -> JsonValue:
-        if operation is EventOperation.LIST:
-            return self._list_events()
-        if operation is EventOperation.WEBHOOK_LIST:
-            return self.webhooks.list()
-        if operation is EventOperation.WEBHOOK_REGISTER:
-            raise RuntimeError("Webhook registration executes only its prepared effect")
-        if operation is EventOperation.WEBHOOK_REMOVE:
-            raise RuntimeError("Webhook removal executes only its prepared effect")
-        if operation is EventOperation.CANCEL:
-            subscription_id = SubscriptionId(
-                _required_text(arguments, "subscription_id")
-            )
-            owned = self._owned_subscription(subscription_id)
-            if owned.subscription.origin is EventSubscriptionOrigin.RUNTIME:
-                raise RuntimeSubscriptionNotCancellable(subscription_id)
-            if owned.status not in {
-                EventSubscriptionStatus.ACTIVE,
-                EventSubscriptionStatus.PAUSED,
-            }:
-                return {"subscription_id": str(subscription_id), "cancelled": False}
-        command = self._event_command(operation, arguments, filesystem_source=None)
-        await self.context.submit(command)
-        if isinstance(command.data, RegisterEventSubscription):
-            subscription_id = str(command.data.subscription.subscription_id)
-        elif isinstance(command.data, CancelEventSubscription):
-            subscription_id = str(command.data.subscription_id)
-        else:
-            raise TypeError(
-                "RunEventOperations.event: unexpected Command payload; "
-                f"payload_type={type(command.data).__qualname__!r}"
-            )
-        if isinstance(command.data, RegisterEventSubscription):
-            return {
-                "subscription_id": subscription_id,
-                "source": command.data.subscription.source.model_dump(mode="json"),
-                "action": command.data.subscription.action.model_dump(mode="json"),
-            }
-        return {"subscription_id": subscription_id}
 
     def _event_command(
         self,
         operation: EventOperation,
         arguments: JsonObject,
         *,
-        prepared: PreparedWebhook | None = None,
         filesystem_source: FilesystemWatchSource | None,
     ) -> Command:
         command_id = self.context.command_id(operation.value)
@@ -486,28 +460,28 @@ class RunEventOperations:
             source_spec = _EVENT_SOURCE.validate_python(arguments.get("source"))
             if isinstance(source_spec, WebhookEventSource):
                 self.webhooks.require_registered(source_spec.endpoint_id)
-            action = _EVENT_ACTION.validate_python(arguments.get("action"))
+            request = EventRegisterRequest.model_validate(arguments)
             if isinstance(
                 source_spec,
                 (TimerAtSource, TimerEverySource, TimerCronSource),
             ):
                 first_event_timer_due(source_spec, occurred_at)
-            is_timer = source_spec.kind is EventSourceKind.TIMER
+            goal_revision, flags = self.context.read_at_once(self._registering_code)
             data: object = RegisterEventSubscription(
                 subscription=EventSubscription(
                     subscription_id=subscription_id,
                     owner_context_id=self.context.context_id,
-                    registered_by_run_id=self.context.run_id,
+                    registered_by_run_id=None,
                     source=source_spec,
                     filesystem_source=filesystem_source,
-                    action=action,
+                    action=request.action,
+                    notify=request.notify,
                     origin=EventSubscriptionOrigin.AGENT,
-                    name=admit_subscription_name(arguments.get("name")),
+                    name=request.name,
+                    request_flags=flags,
                 ),
                 event_message_id=derive_message_id(command_id, 0),
-                schedule_message_id=(
-                    derive_message_id(command_id, 1) if is_timer else None
-                ),
+                code_goal_revision=goal_revision,
                 occurred_at=occurred_at,
             )
             name = REGISTER_EVENT_SUBSCRIPTION
@@ -516,41 +490,13 @@ class RunEventOperations:
                 _required_text(arguments, "subscription_id")
             )
             self._owned_subscription(subscription_id)
-            data = CancelEventSubscription(
-                subscription_id=subscription_id,
-                event_message_id=derive_message_id(command_id, 0),
-                schedule_message_id=derive_message_id(command_id, 1),
-                occurred_at=occurred_at,
-            )
-            name = CANCEL_EVENT_SUBSCRIPTION
+            return cancel_subscription_command(command_id, subscription_id, occurred_at)
         elif operation is EventOperation.RESUME:
             subscription_id = SubscriptionId(
                 _required_text(arguments, "subscription_id")
             )
-            record = self._owned_subscription(subscription_id)
-            snapshot = self.context.snapshot()
-            source = record.subscription.source
-            has_next = isinstance(
-                source, (TimerAtSource, TimerEverySource, TimerCronSource)
-            ) and (
-                resumed_timer_due(
-                    source,
-                    record.fire_count,
-                    snapshot.schedules,
-                    subscription_id,
-                    occurred_at,
-                )
-                is not None
-            )
-            data = ResumeEventSubscription(
-                subscription_id=subscription_id,
-                event_message_id=derive_message_id(command_id, 0),
-                schedule_message_id=(
-                    derive_message_id(command_id, 1) if has_next else None
-                ),
-                occurred_at=occurred_at,
-            )
-            name = RESUME_EVENT_SUBSCRIPTION
+            self._sound_subscription(subscription_id)
+            return resume_subscription_command(command_id, subscription_id, occurred_at)
         else:
             raise ValueError(f"Unsupported Event operation: {operation.value!r}")
         return Command(
@@ -559,31 +505,105 @@ class RunEventOperations:
             data=data,
         )
 
+    def _registering_code(self, rows: RowReader) -> tuple[int, RequestFlags]:
+        """The goal of the running code that subscribes, and its request's flags."""
+
+        claim = rows.get(CODE_RUN_CLAIM, str(self.context.code_claim_id))
+        record = (
+            None if claim is None else rows.get(CODE_RUN_RECORD, str(claim.code_run_id))
+        )
+        if claim is None or record is None:
+            raise PermissionError("Event registration requires a live CodeRun claim")
+        return claim.goal_revision, code_run_flags(rows, record)
+
+    def _subscription(
+        self, subscription_id: SubscriptionId
+    ) -> EventSubscriptionRecord | StoredRowInvalid | None:
+        return self.context.read_at_once(
+            lambda rows: readable_subscription(rows, subscription_id)
+        )
+
     def _owned_subscription(
         self, subscription_id: SubscriptionId
-    ) -> EventSubscriptionRecord:
-        record = self.context.snapshot().events.get(subscription_id)
-        if (
-            record is None
-            or record.subscription.owner_context_id != self.context.context_id
+    ) -> EventSubscriptionRecord | StoredRowInvalid:
+        record = self._subscription(subscription_id)
+        if record is None or (
+            not isinstance(record, StoredRowInvalid)
+            and record.subscription.owner_context_id != self.context.context_id
         ):
             raise EventSubscriptionNotOwned(subscription_id)
         return record
 
+    def _sound_subscription(
+        self, subscription_id: SubscriptionId
+    ) -> EventSubscriptionRecord:
+        """The subscription of a call that needs what its row says."""
+
+        record = self._owned_subscription(subscription_id)
+        if isinstance(record, StoredRowInvalid):
+            raise OperationRefused(
+                "This subscription is stored damaged, so it cannot be resumed. "
+                "unsubscribe() removes it; then subscribe again.",
+                details={
+                    "subscription_id": str(subscription_id),
+                    "unreadable": str(record),
+                },
+            )
+        return record
+
     def _list_events(self) -> list[JsonValue]:
-        return [
-            {
-                "subscription_id": str(record.subscription.subscription_id),
-                "source": record.subscription.source.model_dump(mode="json"),
-                "action": record.subscription.action.model_dump(mode="json"),
-                "status": record.status.value,
-                "fire_count": record.fire_count,
-                "origin": record.subscription.origin.value,
-                "name": record.subscription.name,
-            }
-            for record in self.context.snapshot().events.subscriptions
-            if record.subscription.owner_context_id == self.context.context_id
-        ]
+        return self.context.read_at_once(
+            lambda rows: [
+                *(
+                    subscription_list_row(rows, record)
+                    for record in sound_subscriptions(rows, RowPage())
+                    if record.subscription.owner_context_id == self.context.context_id
+                ),
+                *(
+                    dict[str, JsonValue](
+                        subscription_id=damage.key, unreadable=str(damage)
+                    )
+                    for damage in damaged_subscriptions(rows)
+                ),
+            ]
+        )
+
+
+def _holding_allow_once(command: Command, data: RegisterEventSubscription) -> Command:
+    """The registration with the Allow once this call took for its watch."""
+
+    held = registration_allow_once()
+    if not held:
+        return command
+    return command.model_copy(
+        update={
+            "data": data.model_copy(
+                update={
+                    "subscription": data.subscription.model_copy(
+                        update={"allowed_once": held}
+                    )
+                }
+            )
+        }
+    )
+
+
+def _require_action_code(action: EventFunctionAction) -> None:
+    """Refuse an action whose code is not the definition of its async function."""
+
+    parsed = parse_agent_code(action.code)
+    if (
+        parsed.error is not None
+        or parsed.tree is None
+        or not any(
+            isinstance(node, ast.AsyncFunctionDef) and node.name == action.name
+            for node in parsed.tree.body
+        )
+    ):
+        raise ValueError(
+            parsed.error
+            or "An event action must be the definition of its async function"
+        )
 
 
 def _watch_display(prepared: PreparedFileWatch | None) -> SubscriptionAction | None:
@@ -602,12 +622,11 @@ class RunWebhookOperations:
 
     def __init__(
         self,
-        context: RunWorkOperationContext,
+        context: RecordedCall,
         *,
-        instance_state: Callable[[], InstanceState],
+        instance_state: Callable[[], InstanceRows],
         plugin_agent: WebhookPluginAgent,
         secrets: WebhookSecrets,
-        network: WebhookNetworkAdmission,
         public_base_url: str,
         endpoint_limit: int,
         deliveries_per_minute: int,
@@ -616,7 +635,6 @@ class RunWebhookOperations:
         self.instance_state = instance_state
         self.plugin_agent = plugin_agent
         self.secrets = secrets
-        self.network = network
         self.public_base_url = public_base_url
         self.endpoint_limit = endpoint_limit
         self.deliveries_per_minute = deliveries_per_minute
@@ -885,35 +903,22 @@ class RunWebhookOperations:
             # A prior generated creation fixes this proposal's intent too.
             # The positively known native receipt rejects changing to a supplied ref.
             await self.context.submit(prepared.secret_replay)
-        await self.network.admit_held(
-            config.public_base_url,
-            reason="Receive deliveries for the exact prepared webhook endpoint",
-        )
-        backend_prepared: tuple[PreparedSecretBinding, ...] = ()
-        try:
-            if config.secret_generated:
-                backend_prepared = await self.secrets.prepare_generated(
-                    prepared.binding,
-                    prepared.expected_binding_identity,
-                    prepared.secret_command_id,
-                    prepared.secret_replay,
-                )
-                await self.secrets.bind(backend_prepared)
-            else:
-                resolver = await require_run_owned_operations(ctx).materialize_secrets(
-                    SecretMaterializationRequest(
-                        bindings=(prepared.binding,), account=None
-                    )
-                )
-                value = resolver.resolve(str(prepared.binding.name))
-                if value.strip().lower() in _WEAK_SECRET_VALUES:
-                    raise WebhookSecretWeak(str(prepared.binding.name))
-            await self.plugin_agent.submit_instance(prepared.command)
-            return self._view(config, subscriptions=0)
-        finally:
-            if backend_prepared:
-                with anyio.CancelScope(shield=True):
-                    await self.secrets.finish(backend_prepared)
+        if config.secret_generated:
+            await self.secrets.create(
+                prepared.binding,
+                prepared.expected_binding_identity,
+                prepared.secret_command_id,
+                prepared.secret_replay,
+            )
+        else:
+            resolver = await self.secrets.materialize(
+                SecretMaterializationRequest(bindings=(prepared.binding,), account=None)
+            )
+            value = resolver.resolve(str(prepared.binding.name))
+            if value.strip().lower() in _WEAK_SECRET_VALUES:
+                raise WebhookSecretWeak(str(prepared.binding.name))
+        await self.plugin_agent.submit_instance(prepared.command)
+        return self._view(config, subscriptions=0)
 
     def prepare_remove(
         self,
@@ -970,9 +975,8 @@ class RunWebhookOperations:
     def _active_subscriptions(self, endpoint_id: str) -> tuple[str, ...]:
         return tuple(
             str(record.subscription.subscription_id)
-            for record in self.context.snapshot().events.subscriptions
+            for record in self.context.read_at_once(sound_subscriptions)
             if record.subscription.owner_context_id == self.context.context_id
-            and record.status is EventSubscriptionStatus.ACTIVE
             and isinstance(record.subscription.source, WebhookEventSource)
             and record.subscription.source.endpoint_id == endpoint_id
         )
@@ -1046,22 +1050,34 @@ class ContextWebhookSecrets:
 
     def __init__(
         self,
-        context: RunWorkOperationContext,
+        context: RecordedCall,
         *,
         settings: SettingsUseCases,
         bindings: SecretBindingMetadataReader,
-        messages: ContextExecutionReceipts,
+        secrets: CallSecrets,
     ) -> None:
         self.context = context
         self.settings = settings
         self.bindings = bindings
-        self.messages = messages
+        self.secrets = secrets
+
+    async def materialize(
+        self, request: SecretMaterializationRequest
+    ) -> SecretResolverPort:
+        return await self.secrets.materialize(request)
 
     def binding_metadata(self, name: str) -> SecretBindingMetadata:
         try:
             return self.bindings.binding_metadata(name)
         except SecretNotBoundError:
             raise WebhookSecretUnresolved(name) from None
+
+    def _declared(self, name: str) -> InstanceSecretBinding | None:
+        record = self.context.read_at_once(context_record)
+        return next(
+            (item for item in record.declarations.secret_bindings if item.name == name),
+            None,
+        )
 
     async def creation_binding(
         self, name: str, command_id: CommandId, intent_digest: str
@@ -1072,24 +1088,19 @@ class ContextWebhookSecrets:
             owner=IMProfileOwner.context(self.context.context_id),
             binding_identity=identity,
         )
-        current = next(
-            (
-                item
-                for item in self.context.snapshot().record.declarations.secret_bindings
-                if item.name == name
-            ),
-            None,
-        )
-        receipt = await self.messages.read_command_receipt(
+        current = self._declared(name)
+        receipt = await self.context.contexts.read_command_receipt(
             self.context.context_id, command_id
         )
         replay = None
         if receipt is not None:
-            if receipt.receipt.message_ids != (derive_message_id(command_id, 0),):
+            if len(receipt.receipt.message_ids) != 1 or (
+                stored_message_id(command_id, receipt.receipt.message_ids) is None
+            ):
                 raise ValueError(
                     "Webhook credential creation requires its exact native receipt"
                 )
-            fact = await self.messages.get_message(
+            fact = await self.context.contexts.get_message(
                 self.context.context_id, receipt.receipt.message_ids[0]
             )
             if fact is None or not isinstance(fact[2].data, ContextSecretChanged):
@@ -1130,7 +1141,7 @@ class ContextWebhookSecrets:
                 ),
             )
             replayed = await self.context.submit(replay)
-            observed = await self.messages.read_command_receipt(
+            observed = await self.context.contexts.read_command_receipt(
                 self.context.context_id, command_id
             )
             if replayed != receipt.receipt or observed != receipt:
@@ -1144,14 +1155,7 @@ class ContextWebhookSecrets:
         return binding, None if current is None else current.binding_identity, replay
 
     def require_current(self, binding: SecretBindingMetadata) -> None:
-        current = next(
-            (
-                item
-                for item in self.context.snapshot().record.declarations.secret_bindings
-                if item.name == binding.name
-            ),
-            None,
-        )
+        current = self._declared(binding.name)
         if (
             binding.owner != IMProfileOwner.context(self.context.context_id)
             or current is None
@@ -1159,94 +1163,54 @@ class ContextWebhookSecrets:
         ):
             raise PermissionError("Generated webhook binding changed before its effect")
 
-    async def prepare_generated(
+    async def create(
         self,
         binding: SecretBindingMetadata,
         expected_binding_identity: SecretBindingId | None,
         command_id: CommandId,
         replay: Command | None,
-    ) -> tuple[PreparedSecretBinding, ...]:
+    ) -> None:
+        """Generate the credential of a new webhook and bind it to the Context."""
+
         if binding.owner != IMProfileOwner.context(self.context.context_id):
             raise PermissionError(
                 "Generated webhook binding belongs to another Context"
             )
-        current = next(
-            (
-                item
-                for item in self.context.snapshot().record.declarations.secret_bindings
-                if item.name == binding.name
-            ),
-            None,
-        )
-        actual = None if current is None else current.binding_identity
-        if actual != expected_binding_identity:
-            raise PermissionError(
-                "Generated webhook binding changed before backend preparation"
-            )
-        if replay is not None:
-            await self.context.submit(replay)
-            if (
-                not isinstance(replay.data, ChangeContextSecret)
-                or replay.data.binding is None
-            ):
-                raise ValueError(
-                    "Prepared webhook credential replay lacks its actual revision"
+
+        async def attempt(values: SecretValues) -> None:
+            current = self._declared(binding.name)
+            actual = None if current is None else current.binding_identity
+            if actual != expected_binding_identity:
+                raise PermissionError(
+                    "Generated webhook binding changed before its credential was stored"
                 )
-            return (
-                PreparedSecretBinding(
-                    command_id=command_id,
-                    name=str(binding.name),
-                    revision=replay.data.binding.revision,
-                    binding_identity=binding.binding_identity,
+            if replay is not None:
+                await self.context.submit(replay)
+                return
+            if current is not None:
+                raise PermissionError(
+                    "Generated webhook cannot replace a binding lifetime"
+                )
+            (prepared,) = values.bind_context(
+                await self.context.read(context_record),
+                command_id,
+                (str(binding.name), None),
+                binding_identity=binding.binding_identity,
+            )
+            await self._change(
+                prepared.name,
+                SecretLocalDecision.BIND,
+                InstanceSecretBinding(
+                    name=SecretName(prepared.name),
+                    revision=prepared.revision,
+                    binding_identity=prepared.binding_identity,
                 ),
+                command_id=command_id,
             )
-        if current is not None:
-            raise PermissionError("Generated webhook cannot replace a binding lifetime")
-        return await self.settings.prepare_generated_context_secret(
-            context_id=self.context.context_id,
-            command_id=command_id,
-            name=str(binding.name),
-            binding_identity=binding.binding_identity,
-        )
+            values.committed_context(await self.context.read(context_record))
 
-    async def bind(self, prepared: tuple[PreparedSecretBinding, ...]) -> None:
-        if len(prepared) != 1:
-            raise ValueError("A generated webhook requires one prepared credential")
-        selected = prepared[0]
-        await self._change(
-            selected.name,
-            SecretLocalDecision.BIND,
-            InstanceSecretBinding(
-                name=SecretName(selected.name),
-                revision=selected.revision,
-                binding_identity=selected.binding_identity,
-            ),
-            command_id=selected.command_id,
-        )
-
-    async def finish(self, prepared: tuple[PreparedSecretBinding, ...]) -> None:
-        committed: list[PreparedSecretBinding] = []
-        for item in prepared:
-            fact = await self.messages.get_message(
-                self.context.context_id, derive_message_id(item.command_id, 0)
-            )
-            if fact is None:
-                continue
-            payload = fact[2].data
-            if (
-                not isinstance(payload, ContextSecretChanged)
-                or payload.context_id != self.context.context_id
-                or payload.name != item.name
-                or payload.decision is not SecretLocalDecision.BIND
-                or payload.binding is None
-                or payload.binding.revision != item.revision
-                or payload.binding.binding_identity != item.binding_identity
-            ):
-                raise ValueError(
-                    "Prepared webhook credential has a different domain fact"
-                )
-            committed.append(item)
-        await self.settings.finalize_secret_batch(tuple(committed))
+        # Its command takes the admission itself, once the value is stored.
+        await self.settings.write_context_secrets(nullcontext, attempt)
 
     async def remove(self, binding: SecretBindingMetadata) -> None:
         self.require_current(binding)
@@ -1265,8 +1229,8 @@ class ContextWebhookSecrets:
         *,
         command_id: CommandId,
     ) -> None:
-        state = self.context.snapshot()
-        fact = await self.messages.get_message(
+        revision = (await self.context.read(context_of)).revision
+        fact = await self.context.contexts.get_message(
             self.context.context_id, derive_message_id(command_id, 0)
         )
         if fact is not None:
@@ -1288,7 +1252,7 @@ class ContextWebhookSecrets:
                 name=CommandName("context.change_secret"),
                 data=ChangeContextSecret(
                     context_id=self.context.context_id,
-                    expected_revision=state.record.revision,
+                    expected_revision=revision,
                     name=SecretName(name),
                     decision=decision,
                     binding=binding,
@@ -1296,10 +1260,43 @@ class ContextWebhookSecrets:
                     occurred_at=self.context.clock(),
                     source=EndpointMessageSource(
                         kind=MessageSourceKind.ENDPOINT,
-                        endpoint_id=state.run(
-                            self.context.run_id
-                        ).responsible_endpoint_id,
+                        endpoint_id=context_endpoint_id(self.context.context_id),
                     ),
                 ),
             )
+        )
+
+
+@dataclass(frozen=True)
+class EventServices:
+    """What the subscriptions and webhooks of every call are prepared with."""
+
+    instance_state: Callable[[], InstanceRows]
+    plugin_agent: WebhookPluginAgent
+    settings: SettingsUseCases
+    file_sources: FileWatchAuthority
+    public_base_url: str
+    endpoint_limit: int
+    deliveries_per_minute: int
+
+    def operations(
+        self,
+        call: RecordedCall,
+        secrets: CallSecrets,
+        bindings: SecretBindingMetadataReader,
+    ) -> RunEventOperations:
+        return RunEventOperations(
+            call,
+            webhooks=RunWebhookOperations(
+                call,
+                instance_state=self.instance_state,
+                plugin_agent=self.plugin_agent,
+                secrets=ContextWebhookSecrets(
+                    call, settings=self.settings, bindings=bindings, secrets=secrets
+                ),
+                public_base_url=self.public_base_url,
+                endpoint_limit=self.endpoint_limit,
+                deliveries_per_minute=self.deliveries_per_minute,
+            ),
+            file_sources=self.file_sources,
         )

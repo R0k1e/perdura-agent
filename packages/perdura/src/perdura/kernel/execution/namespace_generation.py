@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import io
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from enum import StrEnum, unique
 from hashlib import sha256
+from importlib import import_module
+from operator import attrgetter
 from pickle import PickleBuffer
+from types import MappingProxyType
 from typing import Annotated, BinaryIO, NewType, Protocol, Self
 
 import cloudpickle
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneFunction,
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneVariable,
 )
 from perdura.abi.tool.handle_status import HandleStates
+from perdura.kernel.execution.code_start import CodeCannotStart
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -182,6 +187,15 @@ def resolve_kernel_binding(path: KernelBindingPath) -> object:
     return resolved
 
 
+def find_kernel_binding(path: KernelBindingPath) -> object:
+    """The live binding at ``path``, or what stands for one that is missing."""
+
+    try:
+        return resolve_kernel_binding(path)
+    except (AttributeError, NameError):
+        return MissingKernelBinding(path)
+
+
 class KernelBoundIdentity:
     """Mixin persisting a runtime-bound object as its kernel symbol.
 
@@ -193,6 +207,97 @@ class KernelBoundIdentity:
 
     def __reduce__(self) -> tuple[object, tuple[KernelBindingPath]]:
         return (resolve_kernel_binding, (self.kernel_binding_path,))
+
+
+class MissingPart:
+    """Stands for a part of Perdura a saved value names and this build lacks.
+
+    A later build may have dropped it, or the Plugin that brought it may be
+    switched off. What holds it keeps its place, and it is saved again as what
+    it stands for, so it is the part itself once there is one again.
+    """
+
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise RuntimeError(self._refusal())
+
+    def __getattr__(self, name: str) -> object:
+        # Python looks for dunder names itself and expects a plain "no".
+        raise AttributeError(name if name.startswith("_") else self._refusal())
+
+    def __repr__(self) -> str:
+        return f"<{self._part()}, not available now>"
+
+    def _part(self) -> str:
+        return type(self).__qualname__
+
+    def _refusal(self) -> str:
+        return (
+            f"{self._part()} is not available now. This was saved when it was; "
+            "[Capabilities] shows what there is."
+        )
+
+
+class MissingKernelBinding(MissingPart):
+    """Stands for a kernel binding, saved by its path."""
+
+    def __init__(self, path: KernelBindingPath) -> None:
+        self._path = path
+
+    def _part(self) -> str:
+        return ".".join(self._path)
+
+    def __reduce__(self) -> tuple[object, tuple[KernelBindingPath]]:
+        # By another function than a live binding, so the Agent is told once.
+        return (find_kernel_binding, (self._path,))
+
+
+class MissingClass(type):
+    """Stands for a class; its objects keep what they were saved with."""
+
+
+class _MissingObject(MissingPart):
+    _arguments: tuple[object, ...]
+
+    def __new__(cls, *arguments: object) -> Self:
+        made = super().__new__(cls)
+        made._arguments = arguments
+        return made
+
+    def __setstate__(self, state: object) -> None:
+        self._state = state
+
+    def __reduce__(self) -> tuple[object, ...]:
+        made = (_saved_object, (type(self), *self._arguments))
+        return (*made, self._state) if "_state" in vars(self) else made
+
+
+def _saved_object(saved_class: type, *arguments: object) -> object:
+    return saved_class.__new__(saved_class, *arguments)
+
+
+def find_saved_class(module: str, name: str) -> object:
+    """The class a saved value names, or what stands for one that is missing."""
+
+    try:
+        return attrgetter(name)(import_module(module))
+    except (AttributeError, ImportError):
+        return MissingClass(name, (_MissingObject,), {"__module__": module})
+
+
+@dataclass(frozen=True, slots=True)
+class NamespaceRestoreLosses:
+    """What a restored namespace lacks of the one that was saved.
+
+    ``unreadable`` gives each name left out and why. ``missing_parts`` gives
+    each part of Perdura that is new to be missing, with the names saved with it.
+    """
+
+    unreadable: Mapping[str, str] = MappingProxyType({})
+    missing_parts: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+
+
+NOTHING_LOST = NamespaceRestoreLosses()
 
 
 class _NamespacePickler(cloudpickle.CloudPickler):
@@ -209,6 +314,8 @@ class _NamespacePickler(cloudpickle.CloudPickler):
         self._substitute = substitute
 
     def reducer_override(self, obj: object) -> NamespaceReduction:
+        if isinstance(obj, MissingClass):
+            return (find_saved_class, (obj.__module__, obj.__qualname__))
         substituted = None if self._substitute is None else self._substitute(obj)
         return super().reducer_override(obj) if substituted is None else substituted
 
@@ -425,14 +532,54 @@ class NamespaceGenerationRef(BaseModel):
     manifest_sha256: NamespaceManifestChecksum
 
 
-class NamespaceLineageEntry(BaseModel):
-    """One generation of a Context's namespace lineage and the Step that owns it."""
+class NamespaceCodeRunOwner(BaseModel):
+    """The committed claim whose CodeRun produced a namespace generation."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    run_id: RunId
-    step_id: StepId
+    claim_id: MessageId
+
+
+type NamespaceGenerationOwner = RunId | NamespaceCodeRunOwner
+
+
+class NamespaceLineageEntry(BaseModel):
+    """One generation and the committed execution that produced it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
+    step_id: StepId | None = Field(default=None, exclude_if=lambda value: value is None)
+    code_run_claim_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     generation: NamespaceGenerationRef
+
+    @model_validator(mode="after")
+    def _require_producer(self) -> Self:
+        if self.code_run_claim_id is None:
+            if self.run_id is None or self.step_id is None:
+                raise ValueError("A Step generation requires both its Run and Step")
+        elif self.run_id is not None or self.step_id is not None:
+            raise ValueError("A CodeRun generation requires only its own claim")
+        return self
+
+    @property
+    def owner(self) -> NamespaceGenerationOwner:
+        if self.code_run_claim_id is not None:
+            return NamespaceCodeRunOwner(claim_id=self.code_run_claim_id)
+        if self.run_id is None:
+            raise ValueError("Namespace lineage has no generation owner")
+        return self.run_id
+
+
+class NamespaceGenerationCommit(BaseModel):
+    """A generation and the Context head it replaced at terminal commit."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    generation: NamespaceGenerationRef
+    predecessor: NamespaceLineageEntry | None
 
 
 class NamespaceLaneDescriptor(BaseModel):
@@ -467,7 +614,10 @@ class NamespaceGenerationDiskManifest(BaseModel):
     format_id: str
     format_revision: int
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
+    code_run_claim_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     step_terminal_message_id: MessageId
     committed_command_id: CommandId
     handles_filename: _NonEmptyText
@@ -475,6 +625,20 @@ class NamespaceGenerationDiskManifest(BaseModel):
     value_graph: NamespaceLaneDescriptor | None = None
     value_graph_buffers: tuple[NamespaceBufferDescriptor, ...] = ()
     value_graph_unavailable: UnavailableNamespaceValueGraph | None = None
+
+    @property
+    def owner(self) -> NamespaceGenerationOwner:
+        if self.run_id is not None:
+            return self.run_id
+        if self.code_run_claim_id is not None:
+            return NamespaceCodeRunOwner(claim_id=self.code_run_claim_id)
+        raise ValueError("Namespace generation has no owner")
+
+    @model_validator(mode="after")
+    def _require_one_owner(self) -> Self:
+        if (self.run_id is None) == (self.code_run_claim_id is None):
+            raise ValueError("Namespace generation requires exactly one owner")
+        return self
 
     @model_validator(mode="after")
     def _require_one_value_graph_representation(self) -> Self:
@@ -573,10 +737,6 @@ class NamespaceGenerationError(RuntimeError):
     """Base error for the namespace generation boundary."""
 
 
-class NamespaceGenerationPathViolation(NamespaceGenerationError):
-    """A Task identity would escape its canonical generation directory."""
-
-
 class NamespaceGenerationCorrupt(NamespaceGenerationError):
     """Stored bytes are not one valid current namespace generation envelope."""
 
@@ -592,13 +752,17 @@ class NamespaceGenerationBaseUnavailable(NamespaceGenerationWriteError):
     """
 
 
+class NamespaceGenerationUnreadable(NamespaceGenerationError, CodeCannotStart):
+    """A saved generation is there and could not be read now; it is not lost."""
+
+
 class NamespaceGenerationStore(Protocol):
     """Durable generation port owned by the Host execution boundary."""
 
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
@@ -609,55 +773,42 @@ class NamespaceGenerationStore(Protocol):
     def read(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
-        """Return the newest usable referenced generation without directory scans."""
+        """Return the newest usable referenced generation without directory scans.
+
+        Raises ``NamespaceGenerationUnreadable`` rather than pass over one that
+        is there and cannot be read.
+        """
         ...
-
-
-class NamespaceGenerationFailure(BaseModel):
-    """Typed observation of an optional cache attempt that did not persist."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    context_id: ContextId
-    run_id: RunId
-    step_id: StepId
-    step_terminal_message_id: MessageId
-    error_type: str
-    reason: str
-
-
-class NamespaceGenerationFailureObserver(Protocol):
-    """Observation-only sink; failure cannot change committed Task control flow."""
-
-    def publish(self, failure: NamespaceGenerationFailure) -> None: ...
 
 
 __all__ = [
     "NAMESPACE_GENERATION_FORMAT_ID",
     "NAMESPACE_GENERATION_FORMAT_REVISION",
+    "NOTHING_LOST",
     "AvailableNamespaceValueGraph",
     "BufferCallback",
     "HandleStateAssignment",
     "HeldNamespaceBuffer",
     "KernelBindingPath",
     "KernelBoundIdentity",
+    "MissingClass",
+    "MissingKernelBinding",
+    "MissingPart",
     "NamespaceBufferDescriptor",
     "NamespaceGenerationAvailability",
     "NamespaceGenerationBaseUnavailable",
     "NamespaceGenerationCorrupt",
     "NamespaceGenerationDiskManifest",
     "NamespaceGenerationError",
-    "NamespaceGenerationFailure",
-    "NamespaceGenerationFailureObserver",
     "NamespaceGenerationManifest",
-    "NamespaceGenerationPathViolation",
     "NamespaceGenerationPayload",
     "NamespaceGenerationRead",
     "NamespaceGenerationRef",
     "NamespaceGenerationStore",
+    "NamespaceGenerationUnreadable",
     "NamespaceGenerationWriteError",
     "NamespaceGraphBuffer",
     "NamespaceHandleBinding",
@@ -670,6 +821,7 @@ __all__ = [
     "NamespacePath",
     "NamespacePayloadChecksum",
     "NamespaceReduction",
+    "NamespaceRestoreLosses",
     "NamespaceRestorePayload",
     "NamespaceSizeContribution",
     "NamespaceValueGraphUnavailableReason",
@@ -678,6 +830,8 @@ __all__ = [
     "UnavailableNamespaceValueGraph",
     "dump_namespace_into",
     "dump_namespace_recording_memo",
+    "find_kernel_binding",
+    "find_saved_class",
     "render_namespace_path",
     "resolve_kernel_binding",
 ]

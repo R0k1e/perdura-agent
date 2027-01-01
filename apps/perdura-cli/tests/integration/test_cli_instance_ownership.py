@@ -5,20 +5,18 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shutil
 from pathlib import Path
 from time import time
 
 import pytest
 from perdura import __main__ as cli_entrypoint
-from perdura.cli import app as cli
 from perdura.cli.composition import startup
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
     InstanceLockHolder,
     instance_lock_path,
 )
-
-pytestmark = pytest.mark.contract_family("cli.public")
 
 
 def test_settings_get_reads_committed_settings_while_instance_is_owned(
@@ -102,9 +100,9 @@ def test_start_reaches_capability_owner_without_optional_executable(
 ) -> None:
     starts: list[dict[str, object]] = []
     monkeypatch.setattr(platform, "system", lambda: "Linux")
-    real_which = cli.shutil.which
+    real_which = shutil.which
     monkeypatch.setattr(
-        cli.shutil, "which", lambda name: None if name == "bwrap" else real_which(name)
+        shutil, "which", lambda name: None if name == "bwrap" else real_which(name)
     )
     monkeypatch.setattr(startup, "attach_to_running_host", lambda **_options: None)
     monkeypatch.setattr(
@@ -117,3 +115,33 @@ def test_start_reaches_capability_owner_without_optional_executable(
     )
     assert code == 0
     assert len(starts) == 1
+
+
+def test_local_run_does_not_fail_lock_validation_when_dashboard_port_is_zero(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    instance_root = tmp_path / "instance"
+    prefix = ["--instance", str(instance_root)]
+    assert cli_entrypoint.main([*prefix, "settings", "set", "--seed", "19"]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("PERDURA_DASHBOARD_PORT", "0")
+    lock = InstanceLock(
+        path=instance_lock_path(instance_root),
+        holder=InstanceLockHolder(
+            pid=os.getpid(), started_at=time(), runtime_id="test-holder"
+        ),
+    )
+    lock.acquire()
+    try:
+        code = cli_entrypoint.main(
+            [*prefix, "run", "2+2", "--model", "primary", "--mcp-servers", "[]"]
+        )
+    finally:
+        lock.release()
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    error = json.loads(captured.err.splitlines()[-1])
+    assert error["error"] == "INSTANCE_IN_USE"

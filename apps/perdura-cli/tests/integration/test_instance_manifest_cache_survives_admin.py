@@ -18,8 +18,6 @@ from perdura.infra.setup.playwright_runtime_probe import (
 )
 from perdura.infra.setup.runtime_checks import run_runtime_checks
 
-pytestmark = pytest.mark.contract_family("cli.public")
-
 
 class ReadyPlaywrightProbe:
     def probe(self) -> PlaywrightProbeResult:

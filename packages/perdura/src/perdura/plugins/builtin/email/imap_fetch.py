@@ -18,6 +18,7 @@ import email
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from email.errors import HeaderParseError
 from email.header import decode_header, make_header
 from email.message import EmailMessage, Message
 from email.policy import default
@@ -31,6 +32,7 @@ __all__ = [
     "decoded_part_text",
     "fetch_records",
     "fetched_sections",
+    "readable_text",
     "uid_sets",
 ]
 
@@ -50,6 +52,10 @@ type _Value = str | bytes | None | list[_Value]
 
 class FetchReplyError(RuntimeError):
     """A reply carried a message this module can attribute but cannot read."""
+
+    def __init__(self, uid: str) -> None:
+        super().__init__(f"unreadable FETCH reply for uid={uid}")
+        self.uid = uid
 
 
 @dataclass(frozen=True)
@@ -87,12 +93,15 @@ class MessagePart:
 
 @dataclass(frozen=True)
 class FetchRecord:
-    """Everything a FETCH asked the server about one UID, and the server said."""
+    """Everything a FETCH asked the server about one UID, and the server said.
+
+    A field is ``None`` when what the server said of it cannot be read.
+    """
 
     uid: str
-    flags: tuple[str, ...]
-    header: bytes
-    parts: tuple[MessagePart, ...]
+    flags: tuple[str, ...] | None
+    header: bytes | None
+    parts: tuple[MessagePart, ...] | None
     size: int | None = None
     """The whole message's ``RFC822.SIZE``; ``None`` when the FETCH did not ask."""
 
@@ -100,18 +109,22 @@ class FetchRecord:
     def attachments(self) -> tuple[MessagePart, ...]:
         """The attachment parts, in the order their zero-based index names them."""
 
-        return tuple(part for part in self.parts if part.attachment)
+        return tuple(part for part in self.parts or () if part.attachment)
 
     @property
-    def has_attachments(self) -> bool:
-        return any(part.attachment for part in self.parts)
+    def has_attachments(self) -> bool | None:
+        return None if self.parts is None else bool(self.attachments)
+
+    @property
+    def unread(self) -> bool | None:
+        return None if self.flags is None else "\\Seen" not in self.flags
 
     def body_parts(self) -> tuple[MessagePart | None, MessagePart | None]:
         """The first readable text and HTML part, neither an attachment."""
 
         text: MessagePart | None = None
         html: MessagePart | None = None
-        for part in self.parts:
+        for part in self.parts or ():
             if part.attachment:
                 continue
             if part.content_type == "text/plain" and text is None:
@@ -144,19 +157,32 @@ class _Reply:
 
 
 def fetch_records(data: Sequence[object]) -> dict[str, FetchRecord]:
-    """The UIDs the replies answered in full, each with what the server said of it.
+    """The UIDs the replies answered, each with what the server said of it.
 
     A later FLAGS for a UID replaces an earlier one. A UID the server mentioned
-    without giving flags, header fields and body structure -- an unsolicited
-    update -- is not answered and has no record.
+    without giving flags and header fields -- an unsolicited update -- is not
+    answered and has no record. One whose reply cannot be read keeps no other
+    from being read: its record holds nothing but the UID.
     """
 
     replies: dict[str, _Reply] = {}
-    for uid, pairs in _attributed(data):
+    unreadable: set[str] = set()
+    for text, literals in _replies(data):
+        try:
+            read = _read_reply(text, literals)
+        except FetchReplyError as error:
+            unreadable.add(error.uid)
+            continue
+        if read is None:
+            continue
+        uid, pairs = read
         reply = _reply(uid, pairs)
         earlier = replies.get(uid)
         replies[uid] = reply if earlier is None else reply.over(earlier)
     return {
+        uid: FetchRecord(uid=uid, flags=None, header=None, parts=None)
+        for uid in unreadable
+    } | {
         uid: FetchRecord(
             uid=uid,
             flags=reply.flags,
@@ -165,9 +191,7 @@ def fetch_records(data: Sequence[object]) -> dict[str, FetchRecord]:
             size=reply.size,
         )
         for uid, reply in replies.items()
-        if reply.flags is not None
-        and reply.header is not None
-        and reply.parts is not None
+        if reply.flags is not None and reply.header is not None
     }
 
 
@@ -311,9 +335,7 @@ def _read_reply(
     except (IndexError, ValueError) as error:
         if named is None:
             return None
-        raise FetchReplyError(
-            f"unreadable FETCH reply for uid={named.group(1).decode()}"
-        ) from error
+        raise FetchReplyError(str(int(named.group(1)))) from error
     if not isinstance(items, list) or len(items) % 2:
         return None
     pairs = {
@@ -341,8 +363,9 @@ def _reply(uid: str, pairs: dict[str, _Value]) -> _Reply:
     size = pairs.get("RFC822.SIZE")
     try:
         parts = None if structure is None else _message_parts(structure)
-    except ValueError as error:
-        raise FetchReplyError(f"unreadable BODYSTRUCTURE for uid={uid}") from error
+    except (ValueError, RecursionError):
+        # A sender chooses the parts of a mail and how deep they are nested.
+        parts = None
     return _Reply(
         uid=uid,
         flags=(
@@ -522,7 +545,7 @@ def _filename(disposition: _Value, params: _Value) -> str:
         if isinstance(disposition, list) and len(disposition) > 1
         else ""
     )
-    return named or _decoded_param(params, "name")
+    return readable_text(named or _decoded_param(params, "name"))
 
 
 def _decoded_param(params: _Value, name: str) -> str:
@@ -538,10 +561,16 @@ def _decoded_param(params: _Value, name: str) -> str:
         if "=?" in text:
             try:
                 return str(make_header(decode_header(text)))
-            except (UnicodeDecodeError, LookupError, ValueError):
+            except (LookupError, ValueError, HeaderParseError):
                 return text
         return text
     return ""
+
+
+def readable_text(text: str) -> str:
+    """The text without lone surrogates, which no store and no JSON takes."""
+
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def _size(value: _Value) -> int:

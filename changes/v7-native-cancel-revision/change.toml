@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-cancel-revision"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the approved v7 Runtime convergence and legacy execution retirement plan. Native CodeRun cancellation observation presently scans Context control history after multiple control revisions; retain the last cancellation in the current Context projection."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized completing the v7 Runtime refactor through coordinated parallel members."
+
+[change.contract]
+version = 1
+approved_base = "e20bd5147e860b2881917f0595822724406d60b0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A running native CodeRun observes an operator cancellation even if pause and resume controls commit before it reads the current Context again, using current state alone."
+acceptance = ["Real public pause, cancel and resume calls can commit while native execution is running; the earlier CodeRun settles cancelled and the subsequent CodeRun succeeds.", "The last cancellation revision survives materialization and old metadata without this field decodes safely. Control facts and prior admission semantics remain compatible."]
+
+[change.contract.autonomy]
+allowed = ["Extend the existing Context control reduction and current metadata projection", "Exercise the real native Host control boundary and review the changed partition structure digest"]
+requires_confirmation = ["Changing Context control or execution admission semantics", "Introducing a storage format generation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Project latest cancel revision in Context metadata, remove native runtime history lookup, preserve decoding of old metadata, and exercise public control races and subsequent execution."

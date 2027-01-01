@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient, type QueryKey, type InfiniteData } from "@tanstack/react-query";
 import type { ContextTarget, WorkHistorySelection } from "@/app/contextTarget";
 import { dashboardActivityQuery, dashboardContextActivity } from "@/generated/ui/client";
@@ -25,7 +25,7 @@ export function rangeSince(range: Range, now: number = Date.now()): number | nul
 }
 
 /** Live hints update only the head; frozen older pages keep their original cursor. */
-function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorOutput, Page extends { items: Item[]; next_cursor?: Cursor | null }>(key: QueryKey, firstSince: () => number | null, enabled: boolean, read: (cursor: Cursor | null, since: number | null, signal: AbortSignal) => Promise<Page>) {
+function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorOutput, Page extends { items: Item[]; next_cursor?: Cursor | null; unavailable?: readonly { context_id: string }[] }>(key: QueryKey, firstSince: () => number | null, enabled: boolean, read: (cursor: Cursor | null, since: number | null, signal: AbortSignal) => Promise<Page>) {
   const client = useQueryClient();
   type Snapshot = Page & { since: number | null };
   const headKey = [...key, "head"];
@@ -42,10 +42,7 @@ function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorO
       const pages = [newest];
       let page = newest;
       // A reconnect can span several pages. Read only as far as the previous head.
-      // A scheduled shell row can move. Keep reading to its previous position.
-      const reached = (item: Item, anchor: Item) => anchor.kind === "event_fired" && anchor.spawn != null
-        ? item.recorded_at < anchor.recorded_at || item.message_id === anchor.message_id && item.context_id === anchor.context_id
-        : activityIdentity(item) === activityIdentity(anchor);
+      const reached = (item: Item, anchor: Item) => activityIdentity(item) === activityIdentity(anchor);
       while (boundary !== undefined && page.next_cursor != null && !page.items.some((item) => reached(item, boundary))) {
         page = await read(page.next_cursor, since, signal);
         pages.push(page);
@@ -53,14 +50,15 @@ function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorO
       const items = pages.flatMap((entry) => entry.items);
       const known = new Set(items.map(activityIdentity));
       const displaced = previous.items.filter((item) => !known.has(activityIdentity(item)));
-      if (displaced.length > 0) client.setQueryData<Snapshot[]>(archiveKey, (retained = []) => [{ ...previous, items: displaced }, ...retained]);
+      if (displaced.length > 0) client.setQueryData<Snapshot[]>(archiveKey, (retained = []) => [{ ...previous, items: displaced, unavailable: [] }, ...retained]);
       return { ...newest, items, since };
     },
     enabled,
   });
   type PageParam = { cursor: Cursor | null };
   const history = useInfiniteQuery<Snapshot, Error, InfiniteData<Snapshot, PageParam>, QueryKey, PageParam>({
-    queryKey: [...key, "older"],
+    // Older pages leave out what could not open; they are read again once that changes.
+    queryKey: [...key, "older", ...(head.data?.unavailable ?? []).map(item => item.context_id)],
     staleTime: "static", refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
     initialPageParam: { cursor: null },
     queryFn: async ({ signal, pageParam }): Promise<Snapshot> => {
@@ -72,18 +70,7 @@ function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorO
   });
   const data = useMemo(() => {
     if (head.data === undefined) return undefined;
-    const seen = new Set<string>();
-    const pages = [head.data, ...archive.data, ...(history.data?.pages.slice(1) ?? [])].map(page => ({
-      ...page,
-      items: page.items.filter(item => {
-        if (item.kind !== "event_fired" || item.spawn == null) return true;
-        const id = activityIdentity(item);
-        if (seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      }),
-    }));
-    return { pages };
+    return { pages: [head.data, ...archive.data, ...(history.data?.pages.slice(1) ?? [])] };
   }, [head.data, archive.data, history.data]);
   return {
     ...history,
@@ -109,15 +96,6 @@ export function useContextActivity(api: ApiClient | null, target: ContextTarget,
   const query = useActivityPages(keyOf(selection.filter, periodKey(selection)), () => window?.since ?? rangeSince(selection.range), api !== null,
     (cursor: string | null, since, signal) => dashboardContextActivity(target.contextId, { filter: selection.filter, cursor, limit: 50, work_item_id: selection.workItemId, event_id: selection.eventId, since, until: window?.until ?? null }, { signal }, requireApiClient(api, "Work activity").fetch));
   return { ...query, resetSelection: (next: Pick<WorkHistorySelection, "filter" | "range" | "dates">) => client.removeQueries({ queryKey: keyOf(next.filter, periodKey(next)) }) };
-}
-
-/** Every recorded work fact of one job, read page by page until the record is whole. */
-export function useJobActivity(api: ApiClient | null, target: ContextTarget) {
-  const query = useContextActivity(api, { ...target, runId: null }, { filter: "all", range: "all", dates: null, workItemId: null, eventId: null });
-  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
-  useEffect(() => { if (hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage(); }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
-  const items = useMemo(() => query.data?.pages.flatMap(page => page.items), [query.data]);
-  return { items, complete: query.isSuccess && !hasNextPage, isPending: query.isPending, isError: query.isError, refetch: query.refetch };
 }
 
 export function useGlobalActivity(api: ApiClient | null, connectionId: string | null, selection: Pick<WorkHistorySelection, "filter" | "range" | "dates">, workspaceId?: string) {

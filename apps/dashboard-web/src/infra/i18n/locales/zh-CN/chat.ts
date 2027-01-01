@@ -10,43 +10,33 @@ export const zhCNChat = {
       "conversationOnly": "只看对话",
       "fullActivity": "完整记录"
     },
-    "step": {
-      "openDetailAffordance": "打开这一步",
-      "foldedSteps": "{count} 个 Step · 什么都没变",
-      "executionCluster": "执行 · {count} 个 Step",
+    "codeRun": {
+      "openDetailAffordance": "打开这次代码运行",
+      "foldedCodeRuns": "{count} 次代码运行 · 什么都没变",
+      "executionCluster": "执行 · {count} 次代码运行",
       "groupMeta": "{duration} · {time}",
+      "notRecorded": "未记录",
+      "wake": {
+        "message": "消息唤醒",
+        "subscription": "事件唤醒",
+        "code": "代码动作"
+      },
       "changeClass": {
         "variables": "变量",
         "functions": "函数",
         "handles": "Handle",
-        "operations": "操作",
+        "calls": "调用",
+        "operations": "外部影响",
         "unrecorded": "未记录"
-      }
-    },
-    "spawn": {
-      "label": "创建了 {contextLabel}",
-      "openContextAffordance": "前往这个 Context"
-    },
-    "eventFiring": {
-      "label": "{subscriptionLabel} 触发了",
-      "openDetailAffordance": "打开这次触发",
-      "outcome": {
-        "succeeded": "成功",
-        "failed": "失败",
-        "timedOut": "超时",
-        "cancelled": "已取消",
-        "outcomeUnknown": "结果未知"
-      },
-      "folded": {
-        "summary": "{subscriptionLabel} 触发了 {count} 次 · {start} – {end}"
       }
     }
   },
   "channelThread": {
     "you": "你",
-    "jumpToOriginatingStep": "跳至发送 Step",
-    "jumpToReceivingStep": "跳至接收 Step",
-    "deliveryPending": "等待 Step 接收此消息",
+    jumpToOriginatingCodeRun: "跳至发送它的代码运行",
+    openReceivingInference: "打开读到它的推理",
+    unanswered: "未回复：这条消息的存储记录已损坏，请重新发送。",
+    deliveryPending: "等待 Perdura 读取此消息",
     "jumpToWorkItem": "跳转到工作项",
     "jumpToSenderContext": "打开 Context · {sender}",
     "copyMessage": "复制消息",
@@ -63,25 +53,27 @@ export const zhCNChat = {
     "approvalRequestBadge": "审批请求",
     "pluginRequest": { "installTitle": "Perdura 想安装插件：{name}", "enableTitle": "Perdura 想启用插件：{name}", "genericTitle": "Perdura 想安装或启用插件", "version": "版本 {version}", "sourceLine": "{version} · 来自{source}", "sources": { "workspace": "这个工作区里的文件夹", "library": "你的插件库", "claude_code": "Claude Code", "codex": "Codex" }, "details": "技术细节", "package": "软件包", "digest": "内容指纹", "duration": "允许一次只对这次请求有效；始终允许会一直记住，直到你修改。" },
     "approvalTitle": { "object": "允许对 {name} {level}？", "many": "允许 {count} 项权限？" },
-    "escalationKind": { "write-outside": "写入可写范围之外", "read-protected": "读取受保护的路径", "shell-external": "在沙盒外运行命令", "plugin-change": "安装或启用插件", "network": "在网络已关闭时使用网络" },
+    "escalationKind": { "write-outside": "写入可写范围之外", "read-protected": "读取受保护的路径", "shell-external": "{place}运行命令", "plugin-change": "安装或启用插件", "network": "在网络已关闭时使用网络" },
+    // Where an approved command runs, by the operation that asked.
+    "commandPlace": { "external": "在沙盒外", "sudo": "按当前沙盒设置" },
     "sandbox": {
       "title": {
         "write-outside": "写入可写范围之外的文件",
         "read-protected": "读取受保护的文件",
-        "shell-external": "在沙盒外运行命令",
+        "shell-external": "{place}运行命令",
         "plugin-change": "安装或启用插件",
         "network": "访问网站",
-        "root": "以 root 身份运行命令",
-        "script": { one: "在沙盒外运行 {program} 脚本（{count} 行）", other: "在沙盒外运行 {program} 脚本（{count} 行）" },
-        "rootScript": { one: "以 root 身份运行 {program} 脚本（{count} 行）", other: "以 root 身份运行 {program} 脚本（{count} 行）" },
+        "root": "{place}以 root 身份运行命令",
+        "script": { one: "{place}运行 {program} 脚本（{count} 行）", other: "{place}运行 {program} 脚本（{count} 行）" },
+        "rootScript": { one: "{place}以 root 身份运行 {program} 脚本（{count} 行）", other: "{place}以 root 身份运行 {program} 脚本（{count} 行）" },
         "watchProtected": "监视受保护的文件夹",
-        "scheduledCommand": "定时命令：{action}",
+        "scheduledCommand": "订阅：{action}",
         "workspace-folder": "在这个文件夹里打开工作区"
       },
       "titleMany": {
         "write-outside": "写入 {count} 个可写范围之外的文件",
         "read-protected": "读取 {count} 个受保护的文件",
-        "shell-external": "在沙盒外运行 {count} 条命令",
+        "shell-external": "{place}运行 {count} 条命令",
         "plugin-change": "安装或启用 {count} 个插件",
         "network": "访问 {count} 个网站",
         "mixed": "批准 {count} 项请求"
@@ -98,9 +90,11 @@ export const zhCNChat = {
       "runsAnyCode": "这个程序可以执行任意代码。请看清脚本内容再批准。",
       "taskCoversScript": "本任务内允许只覆盖这个目录里完全相同的命令和脚本。",
       "networkOff": "网络已关闭",
-      "onceCoversWatch": "允许一次即覆盖这次监视，直到它被取消或本次任务结束",
-      "scheduledCommand": "定时命令“{name}”运行 {command}",
-      "onceCoversScheduledCommand": "允许一次即覆盖这个定时命令，直到它被取消或本次任务结束",
+      "onceCoversWatch": "允许一次只覆盖这次监视的触发，直到它被取消，不覆盖其他读取",
+      "onceCoversPage": "允许一次即覆盖这个页面，直到它离开 {host}",
+      "onceCoversFile": "允许一次即覆盖这个文件，直到它被关闭",
+      "scheduledCommand": "订阅“{name}”请求{command}",
+      "onceCoversScheduledCommand": "允许一次后，该订阅后续触发时也可使用此权限，直到取消订阅",
       "access": { "read": "读取", "read_write": "写入" },
       "allowOnce": "允许一次",
       "allowTicked": { one: "允许勾选的 {count} 项", other: "允许勾选的 {count} 项" },
@@ -121,7 +115,6 @@ export const zhCNChat = {
     },
     "approvalDecision": { "lifetime": "期限", "declineEffect": "这次请求被拒绝，没有被记住。", "allowedOnce": "已允许一次", "allowedForTask": "已在本次任务中允许", "once": "只限这一次", "alwaysAllowed": "已始终允许", "denied": "已拒绝", "allowedByPolicy": "已自动允许", "deniedByPolicy": "已自动拒绝", "settled": "已决定", "expand": "查看决定详情", "reason": "原因", "scope": "范围", "note": "说明" },
     "addNote": "补充说明",
-    "hideNote": "收起说明",
     "confirmationRequestBadge": "确认请求",
     "inputRequestBadge": "输入请求",
     "secretRequestBadge": "密钥请求",
@@ -136,8 +129,13 @@ export const zhCNChat = {
     "invalidResponseBadge": "响应异常",
     "invalidResponseTitle": "无法关联交互响应",
     "deliveryFailedBadge": "投递失败",
+    "deliveryUnconfirmedBadge": "未确认送达",
+    "deliveryUnconfirmedDetail": "不确定此卡片是否已送达（{category}）：{detail}",
     "unanswerableBadge": "已无法回复",
     "unanswerableDetail": "发起该请求的 Run 已不在运行，回复无法再送达。",
+    "codeEndedDetail": "发起该请求的代码已结束，且只有那段代码能使用它。没有执行任何操作。",
+    "takenBackDetail": "Agent 已撤回该请求。没有执行任何操作。",
+    "codeEndedNote": "发起该请求的代码已结束。若您允许，它仍会执行，Agent 会读到结果。",
     "deliveryFailedDetail": "频道服务商投递失败（{category}）：{detail}",
     "duplicateResponse": "多个响应指向同一请求：{ids}",
     "orphanResponse": "找不到父请求：{id}",
@@ -161,12 +159,12 @@ export const zhCNChat = {
     "durationSandbox": "允许一次只放行这一项。始终允许会留在这台机器上，直到你撤销。",
     "durationDomain": "允许一次仅覆盖此工作区的当前任务。始终允许会持续适用于此工作区及其后代工作区，直到再次修改。",
     "durationMixed": "允许一次覆盖这次任务。始终允许会把对象权限保留在此工作区及其后代工作区，并把沙箱权限保留在这台机器上。",
-    "blockedGrant": "已有一条拒绝挡住这次请求。允许会替换这条拒绝。",
+    "blockedGrant": "一条权限规则禁止这样做，其他许可也不能放行。要允许，请修改下面这条规则。",
     "attemptStopped": "这次尝试已经停止。这里的选择只作用于以后的尝试。",
     "owner": "所有者",
     "askedBy": "请求方",
     "recordedBy": "记录方",
-    "refusalDuration": "拒绝期限",
+    "refusalDuration": "规则期限",
     "thisWorkspace": "此工作区",
     "anotherWorkspace": "另一个工作区",
     "ownerHost": "这台机器",
@@ -202,7 +200,7 @@ export const zhCNChat = {
     "openComposerMenu": "打开操作菜单",
     "addFromFile": "从文件添加",
     "delegateWorkMenuItem": "委派工作",
-    "delegateWorkGoalLabel": "目标",
+    "delegateWorkGoalLabel": "指令",
     "delegateWorkGoalPlaceholder": "新 Context 要做什么？",
     "delegateWorkArgsLabel": "参数（可选）",
     "delegateWorkArgsPlaceholder": "例：range=7d",

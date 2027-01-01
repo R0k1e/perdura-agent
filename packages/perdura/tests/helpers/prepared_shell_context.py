@@ -12,8 +12,8 @@ from unittest.mock import MagicMock
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRuleDraft,
     PermissionLevel,
@@ -132,7 +132,7 @@ def recorded_shell_context(
             context_id=context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Recorded Shell transport",
+            instructions="Recorded Shell transport",
         )
     )
     context.live_permissions = ContextLivePermissions(context_id, current)

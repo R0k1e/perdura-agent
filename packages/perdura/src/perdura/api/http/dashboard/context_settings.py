@@ -19,7 +19,11 @@ from perdura.contracts.dashboard.context_resources import (
     DashboardContextResourceGrantsView,
 )
 from perdura.contracts.dashboard.scopes import DashboardScopedSettingsDocumentView
-from perdura.primitive.identities import ContextId, RunId, SecretName
+from perdura.contracts.dashboard.task_permissions import (
+    DashboardRevokeTaskPermissionRequest,
+    DashboardTaskPermissionRevokeReceipt,
+)
+from perdura.primitive.identities import ContextId, InferenceAddress, SecretName
 
 router = APIRouter(
     prefix="/ui-api/v1/contexts", responses=APPLICATION_PROBLEM_RESPONSES
@@ -39,16 +43,21 @@ async def read_context_scoped_settings_endpoint(
 
 
 @router.get(
-    "/{context_id}/runs/{run_id}/settings",
+    "/{context_id}/inferences/{inference_id}/settings",
     response_model=DashboardScopedSettingsDocumentView,
 )
-async def read_run_scoped_settings_endpoint(
-    request: Request, context_id: str, run_id: str, services: ApplicationServicesDep
+async def read_inference_scoped_settings_endpoint(
+    request: Request,
+    context_id: str,
+    inference_id: str,
+    services: ApplicationServicesDep,
 ) -> DashboardScopedSettingsDocumentView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
-        services.context_settings.read(call, ContextId(context_id), RunId(run_id)),
+        services.context_settings.read(
+            call, ContextId(context_id), InferenceAddress(inference_id)
+        ),
     )
 
 
@@ -148,17 +157,20 @@ async def patch_context_resource_grants_endpoint(
 
 
 @router.get(
-    "/{context_id}/runs/{run_id}/permissions",
+    "/{context_id}/inferences/{inference_id}/permissions",
     response_model=DashboardContextPermissionsView,
 )
-async def read_run_permissions_endpoint(
-    request: Request, context_id: str, run_id: str, services: ApplicationServicesDep
+async def read_inference_permissions_endpoint(
+    request: Request,
+    context_id: str,
+    inference_id: str,
+    services: ApplicationServicesDep,
 ) -> DashboardContextPermissionsView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
         services.context_settings.permissions(
-            call, ContextId(context_id), RunId(run_id)
+            call, ContextId(context_id), InferenceAddress(inference_id)
         ),
     )
 
@@ -176,4 +188,29 @@ async def patch_context_permissions_endpoint(
     return await invoke_application(
         request,
         services.context_settings.patch_permissions(call, ContextId(context_id), body),
+    )
+
+
+@router.post(
+    "/{context_id}/task-permissions/revoke",
+    response_model=DashboardTaskPermissionRevokeReceipt,
+    operation_id="dashboard.revoke_task_permission",
+)
+async def revoke_context_task_permission_endpoint(
+    request: Request,
+    context_id: str,
+    body: DashboardRevokeTaskPermissionRequest,
+    services: ApplicationServicesDep,
+    call: DashboardMutationContextDep,
+) -> DashboardTaskPermissionRevokeReceipt:
+    receipt = await invoke_application(
+        request,
+        services.context_settings.revoke_task_permission(
+            call, ContextId(context_id), body.entry
+        ),
+    )
+    return DashboardTaskPermissionRevokeReceipt(
+        context_id=receipt.context_id,
+        entry=receipt.entry,
+        revoked=receipt.revoked,
     )

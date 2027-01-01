@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "released-calls-and-package-names-return"
+
+[change.source]
+kind = "agent_direction"
+summary = "A comparison of v0.1.4 with the present public interface found calls and names that were lost for a reason that does not hold. Personal can no longer cancel a subscription of a workspace: the design took that for a duplicate of unsubscribe, which reaches only one's own. An Agent can no longer read the capabilities of an Agent it opened, nor list the runs of one subscription. Of perdura.abi.plugin, whose released names all stay, three types, two fields of the Channel views and three methods are gone, and no check noticed. The SDK no longer exports four general types."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner's standing decisions are that this consolidation loses no function users have and that no v0.1.4 name of perdura.abi.plugin disappears. On 2026-12-27 the coordinating Agent, not the owner, compared the losses with the approved design and asked for these to return in the form of that design. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "c37a1890188e0013069dd4bccc61c03811772f38" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Personal cancels a subscription of a workspace, and an Agent reads the capabilities of an Agent it opened."
+acceptance = ["AgentHandle.cancel_subscription takes an item of state()['active_subscriptions'] or its id, submits the command the person's cancel submits, and only Personal may call it.", "AgentHandle.capabilities gives what me.capabilities gives, for the Agent it names; only that Agent and the one that opened it may read it."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The runs of one subscription are listed from its Handle."
+acceptance = ["EventSubscriptionHandle.history lists each firing that ran something, with the fields me.history gives for the same code, through the same reader.", "The commands a v0.1.4 subscription ran are listed after the upgrade."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Every name, member and field v0.1.4 published in perdura.abi.plugin is there, and a check computed from v0.1.4's own source holds it."
+acceptance = ["A package written for v0.1.4 imports the returned types, builds them and reads their fields on a real Host.", "A test compares the present modules with a stored reading of the v0.1.4 source; the reading is generated, not written by hand.", "The unused-code checks protect the names of that reading, so a name only packages use is not deleted as unused."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The SDK exports the released general types whose subject the product still has."
+acceptance = ["JsonObject, JsonScalar, UsageMetrics and CostBasis are exported and generated from the types the product uses."]
+
+[change.contract.autonomy]
+allowed = ["Replace the entries of the released ABI list that the stored reading holds"]
+requires_confirmation = ["Losing any user-visible feature or anything a released store kept", "Removing a name of the Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Show the three lost calls on a real Host and return them through the existing cancel command, capability query and history reader."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003", "REQ-004"]
+action = "Store the reading of v0.1.4's plugin interface, compare the present one with it, return what is missing and export the SDK types again."

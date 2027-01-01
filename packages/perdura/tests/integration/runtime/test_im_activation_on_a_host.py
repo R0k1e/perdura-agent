@@ -13,9 +13,13 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
+from helpers.context_view import view_context
+from helpers.conversation_runs import post_directed_message
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.im_activation import (
+    ACTIVATION_ASKED,
     BOT_FIRST_ACTIVATE_TURN,
     DELAYED_ACTIVATE_TURN,
     DELAYED_REPORT_TURN,
@@ -60,18 +64,10 @@ from perdura.kernel.communication.messages import (
     PreparedAccountDeliveryBinding,
 )
 from perdura.kernel.communication.models import ImEndpointDescriptor, TextMessageContent
-from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
-
-pytestmark = pytest.mark.contract_family("runtime.gateway")
 
 
 async def _run(
@@ -101,14 +97,17 @@ async def _run(
 
         monkeypatch.setattr(IMDiscoverySource, "consume", consume_after_gate)
     doubles = install_feishu_doubles(monkeypatch, scanned)
-    async with activation_host(store_root, monkeypatch, turns, report_turn) as (
-        host,
-        inference,
-    ):
+    async with activation_host(
+        store_root,
+        monkeypatch,
+        turns,
+        report_turn,
+        asked=ACTIVATION_ASKED if scans else "",
+    ) as (host, inference):
         client = host.sdk
         created = await client.contexts.create(
             ContextCreateRequest(
-                goal="connect feishu",
+                instructions="connect feishu",
                 spec=ContextCreateSpec(
                     model_id=SCRIPTED_MODEL_ID,
                     mcp_servers=[],
@@ -120,14 +119,34 @@ async def _run(
         context_id = ContextId(str(created.unwrap().context_id))
         if scans:
             await marked(store_root, context_id, SETTLED_MARKER)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context_id),
+                predicate=lambda current: len(current.code_run_ends) >= len(turns) - 1
+                and current.active_inference is None,
+                what="the code that settles the scanned setup to end",
+            )
             scanned.set()
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context_id),
+                predicate=lambda current: any(
+                    admission.account.profile_name == "work"
+                    for configuration in current.record.declarations.plugin_configurations
+                    if str(configuration.name) == "feishu"
+                    for admission in configuration.credential_admissions
+                ),
+                what="the scanned account to be configured",
+            )
+            # The person scanned; asking for the activation wakes the Agent.
+            await post_directed_message(host, str(context_id), ACTIVATION_ASKED)
         ready = await anyio.to_thread.run_sync(
             inference.activation_requested.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
         )
-        snapshot = host_server_state(host.app).services.runtime.resident_state(
-            context_id
+        snapshot = await view_context(
+            host_server_state(host.app).services.runtime, context_id
         )
-        assert ready, [repr(step.terminal) for step in snapshot.steps]
+        assert ready, [n.text for n in snapshot.notes]
         [account] = [
             admission.account
             for configuration in snapshot.record.declarations.plugin_configurations
@@ -148,11 +167,11 @@ async def _run(
         assert not any(
             isinstance(endpoint.endpoint.descriptor, ImEndpointDescriptor)
             and endpoint.endpoint.descriptor.platform == "feishu"
-            for endpoint in snapshot.communication.endpoints
+            for endpoint in snapshot.endpoints
         )
         assert not any(
             operation.request.name == "im.activation"
-            for operation in snapshot.operations.operations
+            for operation in snapshot.operations
         )
         discovery = first_message or FIRST_MESSAGE.model_copy(
             update={"sender_id": SCANNER_OPEN_ID, "message_id": "om_scanner-first"}
@@ -169,13 +188,13 @@ async def _run(
                     work.ingress_consumed.wait(),
                     timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
                 )
-            before_authorization = host_server_state(
-                host.app
-            ).services.runtime.resident_state(context_id)
+            before_authorization = await view_context(
+                host_server_state(host.app).services.runtime, context_id
+            )
             assert not any(
                 isinstance(message.content, TextMessageContent)
                 and message.content.text == discovery.text
-                for message in before_authorization.communication.messages
+                for message in before_authorization.messages
             )
         counterpart = MessagingCounterpartPermissionObject(
             instance_id=account.instance_id,
@@ -209,14 +228,14 @@ async def _run(
         if pause_consumption:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await source_committed.wait()
-            committed = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            committed = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             assert (
                 sum(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == discovery.text
-                    for message in committed.communication.messages
+                    for message in committed.messages
                 )
                 == 1
             )
@@ -235,15 +254,15 @@ async def _run(
         if delayed_send:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await work.send_entered.wait()
-            pending = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            pending = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             (pending_activation,) = [
                 operation
-                for operation in pending.operations.operations
+                for operation in pending.operations
                 if operation.request.name == "im.activation"
             ]
-            assert pending_activation.outcome is None
+            assert pending_activation.outcome is None, pending_activation.error
             assert pending_activation.result is None
             assert (len(work.greeted) if bot_first else len(work.sent)) == 1
             assert work.receipts == []
@@ -256,13 +275,13 @@ async def _run(
             try:
                 work.send_release.set()
                 while True:
-                    state = host_server_state(host.app).services.runtime.resident_state(
-                        context_id
+                    state = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
                     )
                     if any(
                         operation.request.name == "im.activation"
                         and operation.outcome is not None
-                        for operation in state.operations.operations
+                        for operation in state.operations
                     ):
                         break
                     await subscription.receive()
@@ -275,13 +294,13 @@ async def _run(
         try:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while True:
-                    state = host_server_state(host.app).services.runtime.resident_state(
-                        context_id
+                    state = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
                     )
                     if any(
                         operation.request.name == "im.activation"
                         and operation.outcome is not None
-                        for operation in state.operations.operations
+                        for operation in state.operations
                     ):
                         break
                     await subscription.receive()
@@ -293,12 +312,12 @@ async def _run(
                 inference.report_requested.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
             )
             assert reporting
-            bound = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            bound = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             destinations = [
                 endpoint.endpoint
-                for endpoint in bound.communication.endpoints
+                for endpoint in bound.endpoints
                 if isinstance(endpoint.endpoint.descriptor, ImEndpointDescriptor)
                 and endpoint.endpoint.descriptor.platform == account.platform
                 and endpoint.endpoint.descriptor.connection == account.profile_name
@@ -311,7 +330,7 @@ async def _run(
             assert destination.descriptor.owner_context_id == context_id
             (activation_operation,) = [
                 operation
-                for operation in bound.operations.operations
+                for operation in bound.operations
                 if operation.request.name == "im.activation"
                 and operation.result is not None
             ]
@@ -326,68 +345,71 @@ async def _run(
             )
             try:
                 while True:
-                    verified = host_server_state(
-                        host.app
-                    ).services.runtime.resident_state(context_id)
+                    verified = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
+                    )
                     deliveries = [
                         delivery
-                        for delivery in verified.delivery.deliveries
+                        for delivery in verified.sends
                         if delivery.message_id == verification_message_id
                     ]
                     assert len(deliveries) <= 1, deliveries
                     if deliveries:
                         verification = deliveries[0]
-                        assert verification.phase is not DeliveryPhase.ABANDONED, (
-                            verification.model_dump_json()
+                        assert verification.progress != "abandoned", (
+                            verification.operation.model_dump_json()
                         )
-                        if verification.phase is DeliveryPhase.SUCCEEDED:
+                        if verification.delivered:
                             break
                     await subscription.receive()
             finally:
                 with anyio.CancelScope(shield=True):
                     await subscription.aclose()
             if not bot_first:
-                assert verification.endpoint_id == destination.endpoint_id
-            assert isinstance(verification.provider_target, ImDeliveryTarget)
+                assert verification.delivery.endpoint_id == destination.endpoint_id
+            assert isinstance(verification.delivery.provider_target, ImDeliveryTarget)
             if bot_first:
-                assert verification.provider_target.chat_id is None
-                assert verification.provider_target.setup_person == SCANNER_OPEN_ID
+                assert verification.delivery.provider_target.chat_id is None
+                assert (
+                    verification.delivery.provider_target.setup_person
+                    == SCANNER_OPEN_ID
+                )
             else:
-                assert verification.provider_target.chat_id == discovery.chat_id
+                assert (
+                    verification.delivery.provider_target.chat_id == discovery.chat_id
+                )
             assert (
-                verification.provider_target.profile_id
+                verification.delivery.provider_target.profile_id
                 == destination.descriptor.profile_id
             )
-            assert verification.provider_target.profile_owner == account.owner
+            assert verification.delivery.provider_target.profile_owner == account.owner
             assert isinstance(
-                verification.provider_target.binding, PreparedAccountDeliveryBinding
+                verification.delivery.provider_target.binding,
+                PreparedAccountDeliveryBinding,
             )
-            assert verification.provider_target.binding.account == account
-            assert verification.completed_attempts == 1
-            assert verification.provider_receipt is not None
+            assert verification.delivery.provider_target.binding.account == account
+            assert verification.delivery.attempts == 1
+            assert verification.receipt is not None
             if bot_first:
                 assert work.sent == []
                 assert work.greeted == [SCANNER_OPEN_ID]
                 assert len(work.greeting_receipts) == 1
                 assert (
-                    verification.provider_receipt.receipt_id
+                    verification.receipt.receipt_id
                     == work.greeting_receipts[0].message_id
                 )
-                assert (
-                    verification.provider_receipt.im_conversation_id
-                    == discovery.chat_id
-                )
+                assert verification.receipt.im_conversation_id == discovery.chat_id
             else:
                 assert len(work.sent) == len(work.receipts) == 1
                 assert work.receipts[0].status is IMSendStatus.SENT
                 assert (
-                    verification.provider_receipt.receipt_id
+                    verification.receipt.receipt_id
                     == work.receipts[0].message_ref.message_id
                 )
-            assert verification.provider_receipt.refused_recipients == ()
+            assert verification.receipt.refused_recipients == ()
             (greeting,) = [
                 message
-                for message in verified.communication.messages
+                for message in verified.messages
                 if message.message_id == verification_message_id
             ]
             assert isinstance(greeting.content, TextMessageContent)
@@ -416,48 +438,49 @@ async def _run(
             work.inbound.put_nowait(incoming)
             await work.ingress_consumed.wait()
             inference.report_released.set()
-            completed = await wait_for_context_result(
+            completed = await wait_for_context_completion(
                 client, SdkContextId(str(context_id))
             )
         if not isinstance(completed, Success):
-            observed = host_server_state(host.app).services.runtime.resident_state(
-                context_id
+            observed = await view_context(
+                host_server_state(host.app).services.runtime, context_id
             )
             raise AssertionError(
                 (
                     completed,
-                    [(run.phase.value, repr(run.error)) for run in observed.runs],
-                    [repr(step.terminal) for step in observed.steps],
+                    observed.inference_facts,
                 )
             )
-        assert completed.unwrap().status is ContextGoalStatus.RETURNED, (
+        assert completed.unwrap().status is RunOutcomeStatus.RETURNED, (
             completed.unwrap()
         )
-        settled = host_server_state(host.app).services.runtime.resident_state(
-            context_id
+        settled = await view_context(
+            host_server_state(host.app).services.runtime, context_id
         )
         received = [
             message
-            for message in settled.communication.messages
+            for message in settled.messages
             if isinstance(message.content, TextMessageContent)
             and message.content.text == incoming.text
         ]
         assert len(received) == 1, json.dumps(
             {
                 "incoming": incoming.model_dump(mode="json"),
-                "communication": settled.communication.model_dump(mode="json"),
+                "communication": [
+                    message.model_dump(mode="json") for message in settled.messages
+                ],
                 "activations": [
                     operation.model_dump(mode="json")
-                    for operation in settled.operations.operations
+                    for operation in settled.operations
                     if operation.request.name == "im.activation"
                 ],
-                "goal": completed.unwrap().model_dump(mode="json"),
+                "instructions": completed.unwrap().output,
             }
         )
         assert received[0].sender_endpoint_id == destination.endpoint_id
         discovered_messages = [
             message
-            for message in settled.communication.messages
+            for message in settled.messages
             if isinstance(message.content, TextMessageContent)
             and message.content.text == discovery.text
         ]
@@ -467,7 +490,7 @@ async def _run(
         assert (
             sum(
                 operation.request.name == "im.activation"
-                for operation in settled.operations.operations
+                for operation in settled.operations
             )
             == 1
         )
@@ -475,7 +498,6 @@ async def _run(
             store_root,
             context_id,
             context="IM activation report",
-            step_index=len(turns),
         )
         assert report.pop("verification_message_id") == verification_message_id
         assert (
@@ -542,7 +564,7 @@ async def test_scanned_profile_attaches_only_the_explicitly_granted_discovered_c
 
 
 @pytest.mark.anyio
-async def test_an_activation_is_not_readable_until_its_provider_acknowledges(
+async def test_an_activation_has_no_outcome_until_its_provider_acknowledges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     report, doubles = await _run(
@@ -555,7 +577,7 @@ async def test_an_activation_is_not_readable_until_its_provider_acknowledges(
         delayed_send=True,
     )
     assert report == {
-        "pending_read_refused": True,
+        "pending_wait_expired": True,
         "activation_refusals": ["missing", "unknown"],
         "status": "connected",
         "session": "oc_direct",

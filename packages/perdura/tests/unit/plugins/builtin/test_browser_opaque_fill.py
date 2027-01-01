@@ -2,7 +2,7 @@
 
 import asyncio
 import traceback
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,7 +16,7 @@ from perdura.abi.plugin.secret_boundary import (
 from perdura.abi.plugin.security import SecretMaskedError, secret_mask
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.plugins.builtin.browser.driver import BrowserDriver, BrowserResource
-from perdura.plugins.builtin.browser.locator_surface_generated import LOCATOR_MEMBERS
+from perdura.plugins.builtin.browser.locator_surface import LOCATOR_MEMBERS
 
 
 class _Page:
@@ -38,8 +38,11 @@ class _Page:
 
 
 class _Resource:
-    async def check(self, _page):
+    def check(self, _page):
         pass
+
+    def serving(self, _page):
+        return nullcontext()
 
     @property
     def navigation_policy(self):

@@ -153,18 +153,19 @@ function RuntimeGauges({
           })}
         />
         <Metric
-          label={t("observability.runtime.runsLabel")}
-          value={fmtNum(stats.runs.total)}
-          detail={t("observability.runtime.runsDetail", {
-            running: fmtNum(stats.runs.running),
-            suspended: fmtNum(stats.runs.suspended),
+          label={t("observability.runtime.inferencesLabel")}
+          value={fmtNum(stats.inferences.total)}
+          detail={t("observability.runtime.inferencesDetail", {
+            running: fmtNum(stats.inferences.running),
+            suspended: fmtNum(stats.inferences.suspended),
           })}
         />
         <Metric
-          label={t("observability.runtime.stepsLabel")}
-          value={fmtNum(stats.steps.total)}
-          detail={t("observability.runtime.stepsDetail", {
-            today: fmtNum(stats.steps.active_today),
+          label={t("observability.runtime.codeRunsLabel")}
+          value={fmtNum(stats.code_runs.total)}
+          detail={t("observability.runtime.codeRunsDetail", {
+            running: fmtNum(stats.code_runs.running),
+            today: fmtNum(stats.code_runs.settled_today),
           })}
         />
         <Metric

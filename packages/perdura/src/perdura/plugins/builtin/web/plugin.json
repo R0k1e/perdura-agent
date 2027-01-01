@@ -11,12 +11,6 @@
         "en": "Lets Agents search the web and fetch pages.",
         "zh-CN": "让 Agent 搜索网络并获取网页。"
       },
-      "definitions": [
-        {
-          "name": "plugin.tool-web.tool_result",
-          "schema_version": 1
-        }
-      ],
       "config": {
         "optional": [
           {

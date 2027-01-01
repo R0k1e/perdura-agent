@@ -35,9 +35,6 @@ from perdura.infra.process.process_liveness import (
     process_identity_still_alive,
 )
 from perdura.infra.runtime.sandbox.shell import PersistentShell, ShellInvocation
-from perdura.plugins.builtin.shell.driver import ShellResource
-
-pytestmark = pytest.mark.contract_family("runtime.shell")
 
 
 class _ReleaseGate:
@@ -107,9 +104,8 @@ async def test_cancelled_session_close_is_joined_before_it_reports_release(
             task_dotenv=CapturedTaskDotenv(job_text=None, task_text=None),
         )
         shell.start(str(tmp_path))
-        resource = ShellResource(close_session=shell.stop)
         invocation = await shell.spawn(("sleep", "600"), None)
-        first_close = asyncio.create_task(resource.close())
+        first_close = asyncio.create_task(shell.stop())
         second_close: asyncio.Task[None] | None = None
         try:
             async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -122,7 +118,7 @@ async def test_cancelled_session_close_is_joined_before_it_reports_release(
 
             async def join_close() -> None:
                 second_started.set()
-                await resource.close()
+                await shell.stop()
 
             second_close = asyncio.create_task(join_close())
             await second_started.wait()
@@ -541,8 +537,8 @@ async def test_both_streams_are_read_while_the_command_runs_and_in_arrival_order
                 "bash",
                 "-c",
                 f"echo o1; {gate.wait_command}; echo e1 >&2; {gate.wait_command}; "
-                f"echo o2; {gate.wait_command}; printf 'e2\\n\\n' >&2; "
-                f"{gate.wait_command}; printf open; {gate.wait_command}",
+                f"echo o2; {gate.wait_command}; echo e2 >&2; {gate.wait_command}; "
+                f"echo >&2; {gate.wait_command}; printf open; {gate.wait_command}",
             ),
             None,
         )
@@ -550,6 +546,7 @@ async def test_both_streams_are_read_while_the_command_runs_and_in_arrival_order
             ("o1", ""),
             ("o1", "e1"),
             ("o1\no2", "e1"),
+            ("o1\no2", "e1\ne2"),
             ("o1\no2", "e1\ne2\n"),
         ):
             async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -573,7 +570,9 @@ async def test_both_streams_are_read_while_the_command_runs_and_in_arrival_order
             (ShellStream.STDOUT, 1),
             (ShellStream.STDERR, 1),
             (ShellStream.STDOUT, 1),
-            (ShellStream.STDERR, 2),
+            # Each entry is what one read brought, so two writes are two.
+            (ShellStream.STDERR, 1),
+            (ShellStream.STDERR, 1),
         ]
         gate.release()
         result = await asyncio.wait_for(

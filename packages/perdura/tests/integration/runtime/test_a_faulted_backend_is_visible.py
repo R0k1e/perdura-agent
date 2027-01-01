@@ -18,7 +18,6 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.application_services import ApplicationServices
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
     ScopedSettingsPatch,
 )
 from perdura.app.health import HealthItem
@@ -56,9 +55,7 @@ async def _patch_default_model(services: ApplicationServices, key: str, model_id
     return await services.settings.dashboard_patch_instance(
         _mutation_context(key),
         services.runtime,
-        ScopedSettingsPatch(
-            models=ScopedModelsSettingsPatch(default_model_id=model_id)
-        ),
+        ScopedSettingsPatch.of({"default_model_id": model_id}),
     )
 
 
@@ -71,16 +68,16 @@ def _runtime_phase_status(report_items: tuple[HealthItem, ...]) -> HealthStatus:
     )
 
 
-def _install_actor_state_root_abort_trigger(database_path: Path) -> None:
+def _refuse_facts(database_path: Path) -> None:
     """Make the next instance commit fail through SQLite's real error path."""
 
     with sqlite_transaction(database_path) as connection:
         connection.execute(
             """
-            CREATE TRIGGER reject_actor_state_root
-            BEFORE UPDATE ON actor_state_root
+            CREATE TRIGGER refuse_facts
+            BEFORE INSERT ON message_log
             BEGIN
-                SELECT RAISE(ABORT, 'injected instance commit_batch failure');
+                SELECT RAISE(ABORT, 'injected append failure');
             END
             """
         )
@@ -119,7 +116,7 @@ async def test_a_faulted_backend_is_visible(tmp_path: Path) -> None:
             assert isinstance(still_alive, Success), still_alive
 
             database_path = tmp_path / "_instance" / "db" / "domain.db"
-            _install_actor_state_root_abort_trigger(database_path)
+            _refuse_facts(database_path)
             faulting = await _patch_default_model(
                 services, "instance-c", "model-faulted"
             )
@@ -127,7 +124,7 @@ async def test_a_faulted_backend_is_visible(tmp_path: Path) -> None:
             assert faulting.failure().kind is RemoteProblemKind.UNAVAILABLE
 
             with sqlite_transaction(database_path) as connection:
-                connection.execute("DROP TRIGGER reject_actor_state_root")
+                connection.execute("DROP TRIGGER refuse_facts")
 
             after_fault = await _patch_default_model(
                 services, "instance-d", "model-after-fault"
@@ -137,6 +134,3 @@ async def test_a_faulted_backend_is_visible(tmp_path: Path) -> None:
 
             post_fault_health = await services.health.check(HealthProfile.STARTUP)
             assert _runtime_phase_status(post_fault_health.items) is not HealthStatus.OK
-
-
-pytestmark = pytest.mark.contract_family("runtime.execution")

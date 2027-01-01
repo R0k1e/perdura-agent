@@ -17,7 +17,7 @@ type Navigate = (target: ContextTarget, page?: ContextPage, focus?: ContextFocus
 
 /**
  * A Work page with its tabs, or recorded execution evidence whose location
- * path is the top bar. Context details, a Step among them, open in the shared
+ * path is the top bar. Context details, a CodeRun among them, open in the shared
  * layer above whichever of these is showing.
  */
 export function WorkRouteView() {
@@ -26,9 +26,9 @@ export function WorkRouteView() {
   const focus = useWorkspaceStore((state) => state.contextFocus);
   const { openContext } = useWorkspaceNavigation();
   if (target === null) return <WorkDirectoryRoute connectionId={null} onNavigate={openContext} />;
-  if (target.runId === null && page === "records") return <WorkHistoryRoute target={target} focus={focus} onNavigate={openContext} />;
-  if (target.runId === null && focus?.kind === "receipt") return <WorkReceiptPage key={JSON.stringify([target.connectionId, target.contextId, focus.workItemId])} target={target} workItemId={focus.workItemId} onNavigate={openContext} />;
-  if (target.runId !== null) return <ProductPage><WorkDestination target={target} page={page} focus={focus} onNavigate={openContext} /></ProductPage>;
+  if (target.inferenceId === null && page === "records") return <WorkHistoryRoute target={target} focus={focus} onNavigate={openContext} />;
+  if (target.inferenceId === null && focus?.kind === "receipt") return <WorkReceiptPage key={JSON.stringify([target.connectionId, target.contextId, focus.workItemId])} target={target} workItemId={focus.workItemId} onNavigate={openContext} />;
+  if (target.inferenceId !== null) return <ProductPage><WorkDestination target={target} page={page} focus={focus} onNavigate={openContext} /></ProductPage>;
   return <WorkContextLayoutRoute target={target} page={page} onNavigate={openContext}><WorkDestination target={target} page={page} focus={focus} onNavigate={openContext} /></WorkContextLayoutRoute>;
 }
 

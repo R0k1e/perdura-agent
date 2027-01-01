@@ -1,4 +1,4 @@
-"""Personal operates a workspace as the person does: title, goal, subscriptions, deletion.
+"""Personal operates a workspace as the person does: title, instructions, subscriptions, deletion.
 
 Each operation reaches a direct child of Personal through Personal's own
 AgentHandle and submits the same Context command the person's surfaces submit.
@@ -10,12 +10,14 @@ from collections.abc import Callable
 from typing import Protocol
 
 from perdura.abi.context import ContextLifecycle, ContextTitleSource
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
-from perdura.abi.plugin.events import CANCEL_EVENT_SUBSCRIPTION, CancelEventSubscription
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
@@ -25,12 +27,17 @@ from perdura.app.reclaimed_workspace_reopening import (
     reaching,
 )
 from perdura.kernel.context.display_title import project_context_title
+from perdura.kernel.context.events.commands import (
+    cancel_subscription_command,
+    ended_before_cancel,
+)
+from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
+from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.scheduling.models import SubscriptionId
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -62,18 +69,22 @@ def _command_id(kind: str, caller: ContextCaller, context_id: ContextId) -> Comm
     )
 
 
-def _title(state: ContextState) -> str:
+def _title(state: ContextNow) -> str:
     record = state.record
     return project_context_title(
-        record.context_id, record.layer, record.title, record.title_source, record.goal
+        record.context_id,
+        record.layer,
+        record.title,
+        record.title_source,
+        record.instructions,
     )
 
 
-def _reading(state: ContextState) -> JsonObject:
+def _reading(state: ContextNow) -> JsonObject:
     return {
         "context_id": state.record.context_id,
         "title": _title(state),
-        "goal": state.record.goal,
+        "instructions": state.record.instructions,
         "lifecycle": state.record.lifecycle.value,
         "revision": state.record.revision,
     }
@@ -126,9 +137,9 @@ class ContextAgentWorkspaces:
         context_id: ContextId,
         arguments: JsonObject,
         title: str | None = None,
-        goal: str | None = None,
+        instructions: str | None = None,
     ) -> JsonObject:
-        """Rename a workspace or revise its goal, as the person's rename does.
+        """Rename a workspace or revise its instructions, as the person's rename does.
 
         A workspace Perdura reclaimed reopens first, as for a message; one the
         person archived stays closed and the change is refused.
@@ -136,9 +147,7 @@ class ContextAgentWorkspaces:
 
         command_id = _command_id(f"context.agent.{operation.value}", caller, context_id)
 
-        async def deliver(
-            source: ContextState, restored: ContextState | None
-        ) -> JsonObject:
+        async def deliver(_admitted: None, restored: ContextNow | None) -> JsonObject:
             state = (
                 restored
                 if restored is not None
@@ -159,14 +168,12 @@ class ContextAgentWorkspaces:
                             expected_revision=state.record.revision,
                             title=title,
                             title_source=ContextTitleSource.MANUAL,
-                            goal=goal,
+                            instructions=instructions,
                             message_id=derive_message_id(command_id, 0),
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(
                                 kind=MessageSourceKind.ENDPOINT,
-                                endpoint_id=source.run(
-                                    caller.run_id
-                                ).responsible_endpoint_id,
+                                endpoint_id=context_endpoint_id(caller.context_id),
                             ),
                         ),
                     ),
@@ -175,62 +182,51 @@ class ContextAgentWorkspaces:
                 await self._access.target(caller, context_id, FileAccess.READ_ONLY)
             )
 
-        async def admit() -> tuple[ContextState, ContextId]:
-            source = await self._access.validate_call(caller, operation, arguments)
+        async def admit() -> tuple[None, ContextId]:
+            await self._access.validate_call(caller, operation, arguments)
             require_personal_workspace(self._directory(), caller, context_id)
-            return await reaching(source, context_id)
+            return await reaching(None, context_id)
 
         return await deliver_to_workspace(
             self._coordinator.hold, self._senders(caller), admit, deliver
         )
 
     async def cancel_subscription(
-        self, caller: ContextCaller, *, context_id: ContextId, subscription_id: str
+        self,
+        caller: ContextCaller,
+        *,
+        context_id: ContextId,
+        subscription_id: SubscriptionId,
+        arguments: JsonObject,
     ) -> JsonObject:
-        """Cancel one of the workspace's own subscriptions, as the person's cancel does."""
+        """Cancel a subscription of the workspace, as the person's cancel does."""
 
+        operation = ContextHostOperation.CANCEL_SUBSCRIPTION
         async with self._coordinator.hold():
-            await self._access.validate_call(
-                caller,
-                ContextHostOperation.CANCEL_SUBSCRIPTION,
-                {"context_id": context_id, "subscription_id": subscription_id},
-            )
+            await self._access.validate_call(caller, operation, arguments)
             require_personal_workspace(self._directory(), caller, context_id)
-            state = await self._access.target(caller, context_id, FileAccess.READ_ONLY)
-            identity = SubscriptionId(subscription_id)
-            record = state.events.get(identity)
-            if record is None or record.subscription.owner_context_id != context_id:
-                raise ValueError(
+            await self._access.target(caller, context_id, FileAccess.READ_ONLY)
+            record = await self._access.read(
+                context_id, lambda rows: readable_subscription(rows, subscription_id)
+            )
+            if record is None:
+                raise LookupError(
                     f"This workspace has no subscription {subscription_id!r}; "
                     "its state() lists active_subscriptions"
                 )
-            if not record.cancelled:
-                command_id = _command_id(
-                    f"context.agent.cancel_subscription.{subscription_id}",
+            ended = ended_before_cancel(record)
+            if not ended:
+                await self._access.submit_target(
                     caller,
                     context_id,
+                    cancel_subscription_command(
+                        _command_id(f"context.{operation.value}", caller, context_id),
+                        subscription_id,
+                        self._clock(),
+                    ),
                 )
-                if (
-                    await self._access.read_target_command_receipt(
-                        caller, context_id, command_id
-                    )
-                    is None
-                ):
-                    await self._access.submit_target(
-                        caller,
-                        context_id,
-                        Command(
-                            command_id=command_id,
-                            name=CANCEL_EVENT_SUBSCRIPTION,
-                            data=CancelEventSubscription(
-                                subscription_id=identity,
-                                event_message_id=derive_message_id(command_id, 0),
-                                schedule_message_id=derive_message_id(command_id, 1),
-                                occurred_at=self._clock(),
-                            ),
-                        ),
-                    )
-            return {"subscription_id": subscription_id, "status": "cancelled"}
+        state = ControlState.ALREADY_ENDED if ended else ControlState.CANCELLED
+        return {"subscription_id": str(subscription_id), **control_status(state)}
 
     async def deletion_target(
         self, caller: ContextCaller, *, context_id: ContextId

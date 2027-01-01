@@ -37,6 +37,10 @@ class ShellRefusalKind(StrEnum):
     """A write the Host's system tree refused: the Task's view mounts it
     read-only for the ordinary Shell and ``shell.sudo`` alike."""
 
+    PROTECTED_PATH = "protected_path"
+    """A protected key or credential path: a command in the sandbox never opens
+    one, and an approved ``shell.external`` command does."""
+
 
 class ShellRefusalRoute(StrEnum):
     """The surface that does what a refused command could not."""
@@ -50,7 +54,7 @@ class ShellBoundaryDenialDetails(BaseModel):
     Process output remains available on the failure. Only a refusal from the
     live permission boundary carries a validated automatic-request identity;
     stderr classification supplies no permission object or approval request.
-    A scheduled command's refused firing names ``denied_path`` to the live
+    A subscription's refused firing names ``denied_path`` to the live
     policy as a write of that exact path; the policy, not stderr, decides
     whether a person is asked for it. ``refusal_kind`` names a recognised
     refusal shape, and ``route`` the surface that does what it refused.
@@ -105,7 +109,7 @@ def _boundary_notices(data: Mapping[str, object]) -> tuple[str, ...]:
 
 
 def shell_command_result(data: Mapping[str, object]) -> ShellCommandResult:
-    """The result ``get()`` returns for an invocation that was not refused."""
+    """The result awaiting the Handle returns for an invocation that was not refused."""
 
     return ShellCommandResult.model_validate(
         {

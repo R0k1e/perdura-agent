@@ -34,6 +34,7 @@ class ToolInvoker(Protocol):
         call_args: tuple[object, ...],
         call_kwargs: dict[str, object],
         doc_name: str | None = None,
+        released_names: tuple[str, ...] = (),
     ) -> object: ...
 
 

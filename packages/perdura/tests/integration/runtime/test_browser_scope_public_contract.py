@@ -60,7 +60,7 @@ from perdura.abi.plugin.ui import (
 from perdura.abi.tool.results import KernelError
 from perdura.infra.runtime.sandbox import network_egress as native_egress
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -446,7 +446,6 @@ _CHILD_HTML = b"""<!doctype html>
   </body>
 </html>
 """
-
 
 _PLUGIN_ASSET_PATH = "/_app/assets/dashboard/index.html"
 _PLUGIN_FRAME_TITLE = "Calculator Workbench"
@@ -1225,6 +1224,3 @@ async def test_browser_create_preserves_the_exact_network_denial() -> None:
         ).object
     )
     assert request.level is PermissionLevel.READ_WRITE
-
-
-pytestmark = pytest.mark.contract_family("runtime.browser")

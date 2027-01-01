@@ -21,8 +21,8 @@ from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.abi.execution.agent_signal import AgentSignal
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest, SyscallResult
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.host_ports import (
@@ -137,7 +137,7 @@ async def _opened_context(
             assert personal.status_code == 200, personal.text
             result_created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Open a Context for scoped operations",
+                    instructions="Open a Context for scoped operations",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("scoped-operations-context"),
@@ -335,9 +335,6 @@ class _Context:
     )
     step_id: StepId = field(default_factory=lambda: StepId("step-1"))
     work_item_id: str = ""
-    effective_sandbox_profile: SandboxProfile = field(
-        default_factory=lambda: SandboxProfile(profile_id="test")
-    )
     pending_signals: set[AgentSignal] = field(default_factory=set)
 
     async def lineage(self, context_id):
@@ -353,7 +350,7 @@ class _Context:
                     layer=(AgentRole.PERSONAL, AgentRole.WORKSPACE, AgentRole.CHILD)[
                         min(index, 2)
                     ],
-                    goal="Read the selected scoped version",
+                    instructions="Read the selected scoped version",
                 )
                 for index, owner in enumerate(self.context_lineage)
             )
@@ -433,6 +430,7 @@ class _VersionRegistrar:
                 provider,
                 prepare=prepare,
                 module=_SCOPED_OPERATION_MODULE,
+                ceiling=SyscallCeiling.INLINE,
             ),
         )
 
@@ -663,7 +661,7 @@ def _declare_provider_version(
         name=_SCOPED_PROVIDER_PACKAGE,
         plugin_version=version,
     )
-    registry.register_provider(
+    registry.provider_registry.register(
         ProviderSpec(
             name=_SCOPED_PROVIDER_PACKAGE,
             provider_names=(_SCOPED_PROVIDER_NAME,),
@@ -904,6 +902,3 @@ async def test_model_listing_resolves_the_provider_package_the_scope_bound() -> 
             context_lineage=_lineage("another-parent", "another-child")
         )
     ) == ("scoped-model-1.0.0",)
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

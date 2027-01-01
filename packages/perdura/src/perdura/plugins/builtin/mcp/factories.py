@@ -15,6 +15,7 @@ def build_mcp_driver(ctx: PluginRuntimeContext) -> MCPDriver:
             "host_cli_executor",
             None,
         ),
+        sign_in=ctx.mcp_sign_in,
     )
 
 

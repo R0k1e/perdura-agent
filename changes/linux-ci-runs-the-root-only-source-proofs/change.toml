@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "linux-ci-runs-the-root-only-source-proofs"
+
+[change.source]
+kind = "agent_direction"
+summary = "The root cases of test_linux_code_run_source_leases.py skip themselves for an ordinary user, and no CI job runs that file as root, so they have never run in CI. A green Linux job also does not say which tests it skipped."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-25
+statement = "Directed that each test required on Linux is in the Linux selection of the CI workflow. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "fd0ff2622563e344e19536dc659a40f184c145e9" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Linux package-manager job runs the source lease tests of a CodeRun as a root Host, and every Linux test job names each skipped test with its reason."
+acceptance = ["The root step of the Linux package-manager job names test_linux_code_run_source_leases.py.", "The unit, integration, installation and package-manager jobs on Linux print skipped tests and still print failures and errors in the summary.", "The checks of the workflow pass."]
+
+[change.contract.autonomy]
+allowed = ["Choose the step and the report option"]
+requires_confirmation = ["Any change of the product or of a test", "Removal of a test from a CI job"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Add the file to the root step and the report option to the Linux jobs."

@@ -30,4 +30,4 @@ def test_a_ref_no_bound_view_holds_keeps_its_place() -> None:
         UnlocatedWorkRef(message_id="msg-description"),
         UnlocatedWorkRef(message_id="msg-observation"),
     )
-    assert "no Mailbox bound in this Step holds it" in repr(refs[0])
+    assert "read it with me.get(message_id)" in repr(refs[0])

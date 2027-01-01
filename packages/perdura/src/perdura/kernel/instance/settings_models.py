@@ -18,8 +18,9 @@ from perdura.abi.notice.message import (
     ExternalProtocolData,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.abi.plugin.ownership import OwnerScopeKind, PluginBinding
 from perdura.abi.plugin.provider import ReasoningEffort
+from perdura.abi.runtime_diagnostics import DEFAULT_RETENTION_MAX_TRACES
 from perdura.kernel.instance.plugins import InstancePluginConfiguration
 from perdura.primitive.identities import (
     CommandName,
@@ -40,6 +41,7 @@ from pydantic import (
 )
 
 CHANGE_INSTANCE_SETTINGS_NAME = CommandName("instance.change_settings")
+CHANGE_ALWAYS_ALLOW_NAME = CommandName("instance.change_always_allow")
 SET_INSTANCE_SECRET_BINDING_NAME = CommandName("instance.set_secret_binding")
 REMOVE_INSTANCE_SECRET_BINDING_NAME = CommandName("instance.remove_secret_binding")
 
@@ -65,6 +67,9 @@ class ResolvedSettings:
     values: ExecutionSettings
     origin: Mapping[str, OwnerScopeKind | None]
     plugin_configurations: tuple[InstancePluginConfiguration, ...] = ()
+    # The shipped core bindings. A Context whose stored disable removed the only
+    # binding of a core plugin resolves it from these.
+    core_bindings: tuple[PluginBinding, ...] = ()
 
 
 @unique
@@ -75,7 +80,6 @@ class InstanceSettingField(StrEnum):
     MODELS = "models"
     CONTEXT_BUDGET_MEASURED_FACTOR = "context_budget_measured_factor"
     CONTEXT_BUDGET_ESTIMATED_FACTOR = "context_budget_estimated_factor"
-    CODE_CONTEXT_KEEP_STEPS = "code_context_keep_steps"
     OBSERVATION_WINDOW = "observation_window"
     OBSERVATION_WINDOW_CEILING = "observation_window_ceiling"
     USER_TIMEZONE = "user_timezone"
@@ -84,6 +88,7 @@ class InstanceSettingField(StrEnum):
     RETRY = "retry"
     TRACE_ENABLED = "trace_enabled"
     RETENTION_MAX_TRACES = "retention_max_traces"
+    RETENTION_MAX_DIAGNOSTICS = "retention_max_diagnostics"
     EVALUATION_PRESET = "evaluation_preset"
     SANDBOX = "sandbox"
     APPROVAL = "approval"
@@ -237,14 +242,14 @@ class InstanceSettingsState(BaseModel):
     models: tuple[InstanceModelRecord, ...] = ()
     context_budget_measured_factor: float = Field(default=0.95, gt=0.0, le=1.0)
     context_budget_estimated_factor: float = Field(default=0.92, gt=0.0, le=1.0)
-    code_context_keep_steps: int = Field(default=10, ge=0)
     observation_window: int = Field(default=10, ge=0)
     observation_window_ceiling: int = Field(default=40, ge=0)
     user_timezone: str | None = None
     interaction_popup_enabled: bool = True
     interaction_sound_enabled: bool = False
     trace_enabled: bool = True
-    retention_max_traces: int = Field(default=500, ge=1)
+    retention_max_traces: int = Field(default=DEFAULT_RETENTION_MAX_TRACES, ge=1)
+    retention_max_diagnostics: int = Field(default=500, ge=1)
     evaluation_preset: bool = False
     retry: InstanceRetrySettings = InstanceRetrySettings()
     sandbox: SandboxMode = SandboxMode.WORKSPACE_WRITE
@@ -310,6 +315,9 @@ class InstanceSettingsState(BaseModel):
             return None
         return admitted
 
+    def secret_binding(self, name: SecretName) -> InstanceSecretBinding | None:
+        return next((item for item in self.secret_bindings if item.name == name), None)
+
     @model_validator(mode="after")
     def _require_valid_setting_relationships(self) -> Self:
         self._validate_setting_relationships()
@@ -346,7 +354,6 @@ class InstanceSettingsPatch(BaseModel):
     models: tuple[InstanceModelSettings, ...] | None = None
     context_budget_measured_factor: float | None = Field(default=None, gt=0.0, le=1.0)
     context_budget_estimated_factor: float | None = Field(default=None, gt=0.0, le=1.0)
-    code_context_keep_steps: int | None = Field(default=None, ge=0)
     observation_window: int | None = Field(default=None, ge=0)
     observation_window_ceiling: int | None = Field(default=None, ge=0)
     user_timezone: str | None = None
@@ -354,6 +361,7 @@ class InstanceSettingsPatch(BaseModel):
     interaction_sound_enabled: bool | None = None
     trace_enabled: bool | None = None
     retention_max_traces: int | None = Field(default=None, ge=1)
+    retention_max_diagnostics: int | None = Field(default=None, ge=1)
     evaluation_preset: bool | None = None
     retry: InstanceRetrySettings | None = None
     sandbox: SandboxMode | None = None
@@ -423,6 +431,28 @@ class ChangeInstanceSettings(BaseModel):
     caused_by: MessageId | None
 
 
+class ChangeAlwaysAllow(BaseModel):
+    """Add and remove single Always allow entries.
+
+    The Instance applies both to the entries it holds when it decides, so a
+    removal and an addition that start from the same page both stay.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    add: tuple[AlwaysAllowEntry, ...] = ()
+    remove: tuple[AlwaysAllowEntry, ...] = ()
+    message_id: MessageId
+    occurred_at: OccurredAt
+    caused_by: MessageId | None
+
+    @model_validator(mode="after")
+    def _require_change(self) -> Self:
+        if not self.add and not self.remove:
+            raise ValueError("ChangeAlwaysAllow: expected an entry to add or remove")
+        return self
+
+
 class SetInstanceSecretBinding(BaseModel):
     """Redacted result of an idempotent secret-backend set operation."""
 
@@ -462,54 +492,24 @@ class RemoveInstanceSecretBinding(BaseModel):
         return _validated_secret_name(value)
 
 
-class InstanceSettingsFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    patch: InstanceSettingsPatch
-
-
-class InstanceSecretBindingSetFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: SecretName
-    binding_identity: SecretBindingId = Field(min_length=1)
-    secret_revision: SecretRevision
-
-
-class InstanceSecretBindingRemoveFingerprint(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: SecretName
-
-
-def project_instance_settings_fingerprint(
-    change: ChangeInstanceSettings,
-) -> InstanceSettingsFingerprint:
-    return InstanceSettingsFingerprint(patch=change.patch)
-
-
-def project_instance_secret_set_fingerprint(
-    change: SetInstanceSecretBinding,
-) -> InstanceSecretBindingSetFingerprint:
-    return InstanceSecretBindingSetFingerprint(
-        name=change.name,
-        secret_revision=change.secret_revision,
-        binding_identity=change.binding_identity,
-    )
-
-
-def project_instance_secret_remove_fingerprint(
-    change: RemoveInstanceSecretBinding,
-) -> InstanceSecretBindingRemoveFingerprint:
-    return InstanceSecretBindingRemoveFingerprint(name=change.name)
-
-
 class InstanceSettingsChanged(BaseModel):
     """The only durable instance settings patch payload."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     patch: InstanceSettingsPatch
+
+    @field_validator("patch", mode="before")
+    @classmethod
+    def _drop_retired_window(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        retired = "code_context_keep_steps"
+        patch = {key: item for key, item in value.items() if key != retired}
+        reset = patch.get("reset_fields")
+        if isinstance(reset, list):
+            patch["reset_fields"] = [name for name in reset if name != retired]
+        return patch
 
 
 class InstanceSecretBindingSet(BaseModel):
@@ -578,29 +578,25 @@ def _canonical_model_settings[Model: InstanceModelSettings](
 
 
 __all__ = [
+    "CHANGE_ALWAYS_ALLOW_NAME",
     "CHANGE_INSTANCE_SETTINGS_NAME",
     "INSTANCE_SECRET_BINDING_REMOVED_NAME",
     "INSTANCE_SECRET_BINDING_SET_NAME",
     "INSTANCE_SETTINGS_CHANGED_NAME",
     "REMOVE_INSTANCE_SECRET_BINDING_NAME",
     "SET_INSTANCE_SECRET_BINDING_NAME",
+    "ChangeAlwaysAllow",
     "ChangeInstanceSettings",
     "InstanceModelRecord",
     "InstanceModelSettings",
     "InstanceRetrySettings",
     "InstanceSecretBinding",
-    "InstanceSecretBindingRemoveFingerprint",
     "InstanceSecretBindingRemoved",
     "InstanceSecretBindingSet",
-    "InstanceSecretBindingSetFingerprint",
     "InstanceSettingField",
     "InstanceSettingsChanged",
-    "InstanceSettingsFingerprint",
     "InstanceSettingsPatch",
     "InstanceSettingsState",
     "RemoveInstanceSecretBinding",
     "SetInstanceSecretBinding",
-    "project_instance_secret_remove_fingerprint",
-    "project_instance_secret_set_fingerprint",
-    "project_instance_settings_fingerprint",
 ]

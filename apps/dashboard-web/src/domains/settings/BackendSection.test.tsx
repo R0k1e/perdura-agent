@@ -77,12 +77,14 @@ let productUpdateSummary: ProductUpdateSummary = {
 };
 let productUpdateData: ProductUpdateSummary | null | undefined;
 let productUpdateError: unknown = null;
+let productUpdateFetching = false;
 
 vi.mock("@/app/useProductUpdateSummary", () => ({
   useProductUpdateSummary: () => ({
     data: productUpdateData === undefined ? productUpdateSummary : productUpdateData,
     error: productUpdateError,
-    isFetching: false,
+    isLoading: false,
+    isFetching: productUpdateFetching,
     refetch: refetchSummary,
   }),
 }));
@@ -100,12 +102,14 @@ function sectionWith(access: BackendAccessView): BackendSectionView {
 }
 
 let sectionObservation: "loaded" | "loading" | "failed" = "loaded";
+let sectionFetching = false;
 
 vi.mock("@/infra/query/backendSectionQuery", () => ({
   useBackendSectionQuery: () => ({
     data: sectionObservation === "loaded" ? sectionWith(accessView) : undefined,
     error: sectionObservation === "failed" ? new Error("Connection interrupted") : null,
     isLoading: sectionObservation === "loading",
+    isFetching: sectionFetching,
   }),
 }));
 
@@ -119,6 +123,7 @@ const disableRemoteAccess = vi.hoisted(() => vi.fn());
 const revokeDevice = vi.hoisted(() => vi.fn());
 const renameDevice = vi.hoisted(() => vi.fn());
 const enableRemoteAccess = vi.hoisted(() => vi.fn());
+const loginRemoteAccess = vi.hoisted(() => vi.fn());
 const pendingPairingRead = vi.hoisted(() => vi.fn());
 const allowPairing = vi.hoisted(() => vi.fn());
 const denyPairing = vi.hoisted(() => vi.fn());
@@ -130,6 +135,8 @@ vi.mock("@/generated/ui/client", async (importOriginal) => ({
     disableRemoteAccess,
   enableBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessEnablePost:
     enableRemoteAccess,
+  loginBackendRemoteAccessEndpointUiApiV1BackendRemoteAccessLoginPost:
+    loginRemoteAccess,
   backendPendingPairing: pendingPairingRead,
   allowBackendPairingEndpointUiApiV1BackendPairingPairingIdAllowPost: allowPairing,
   denyBackendPairingEndpointUiApiV1BackendPairingPairingIdDenyPost: denyPairing,
@@ -169,6 +176,7 @@ function buttonWithText(
 
 type MountedSurface = {
   container: HTMLElement;
+  refresh: () => Promise<void>;
   unmount: () => Promise<void>;
 };
 
@@ -189,7 +197,14 @@ async function mountConnections(): Promise<MountedSurface> {
   await act(async () => {
     await Promise.resolve();
   });
-  return { container, unmount: () => unmountRoot(root) };
+  const refresh = async () => {
+    await act(async () => root.render(
+      <QueryClientProvider client={queryClient}>
+        <ConnectionsGroupHarness />
+      </QueryClientProvider>,
+    ));
+  };
+  return { container, refresh, unmount: () => unmountRoot(root) };
 }
 
 async function unmountRoot(root: Root): Promise<void> {
@@ -388,8 +403,12 @@ describe("BackendSection remote access phases", () => {
     runtimeMode = "web-browser";
     accessView = DEMO_BACKEND_SECTIONS.disabled.access;
     sectionObservation = "loaded";
+    sectionFetching = false;
+    productUpdateFetching = false;
     disableRemoteAccess.mockReset();
     enableRemoteAccess.mockReset();
+    loginRemoteAccess.mockReset();
+    refetchSummary.mockReset().mockResolvedValue(undefined);
     pendingPairingRead.mockReset().mockResolvedValue([]);
     qrToDataUrl.mockClear();
   });
@@ -412,7 +431,7 @@ describe("BackendSection remote access phases", () => {
       expect(nextStep(container) !== null).toBe(contract.nextStepBeforeChoice);
       await chooseRemote(container);
       expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe(
-        String(accessView.mapping !== "unknown"),
+        String(accessView.mapping !== "unknown" && accessView.primary_action !== "enable"),
       );
       expect(nextStep(container) !== null).toBe(contract.nextStep);
 
@@ -616,15 +635,20 @@ describe("BackendSection remote access phases", () => {
   });
 
   it.each(["approval-required", "failed"] as const)(
-    "keeps the choice during %s when the mapping is confirmed off",
+    "reports a closed mapping during %s and retries on the next click",
     async (phase) => {
-      const { container, unmount } = await mountConnections();
+      const { container, refresh, unmount } = await mountConnections();
       accessView = { ...DEMO_BACKEND_SECTIONS[phase].access, mapping: "closed" };
       enableRemoteAccess.mockResolvedValue(accessView);
       await chooseRemote(container);
+      await refresh();
       const { local, remote } = scopeOptions(container);
-      expect(remote.getAttribute("aria-pressed")).toBe("true");
+      expect(remote.getAttribute("aria-pressed")).toBe("false");
       expect(nextStep(container)?.textContent).not.toContain(t("settings.backendSection.access.maybePublic"));
+      expect(nextStep(container)?.textContent).not.toContain("Access from anywhere is ready.");
+      expect(nextStep(container)?.textContent).toContain(t(WALKTHROUGH_CONTRACT[phase].reasonKey));
+      await act(async () => remote.click());
+      expect(enableRemoteAccess).toHaveBeenCalledTimes(2);
       await act(async () => {
         await vi.waitFor(() => expect(local.disabled).toBe(false), untilObserved);
       });
@@ -634,6 +658,36 @@ describe("BackendSection remote access phases", () => {
       await unmount();
     },
   );
+
+  it("retries Anywhere after a sign-in ends with closed access", async () => {
+    accessView = DEMO_BACKEND_SECTIONS["signed-out"].access;
+    const { container, refresh, unmount } = await mountConnections();
+    await chooseRemote(container);
+    const login = buttonWithText(container, t("settings.backendSection.access.actions.login"));
+    loginRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.disabled.access);
+    await act(async () => login.click());
+    expect(loginRemoteAccess).toHaveBeenCalledTimes(1);
+    accessView = DEMO_BACKEND_SECTIONS.disabled.access;
+    await refresh();
+    expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe("false");
+    expect(nextStep(container)).toBeNull();
+    expect(container.textContent).not.toContain("Access from anywhere is ready.");
+    enableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.enabled.access);
+    await act(async () => scopeOptions(container).remote.click());
+    expect(enableRemoteAccess).toHaveBeenCalledTimes(1);
+    await unmount();
+  });
+
+  it("clears the closed-access instructions once the Host confirms the opening", async () => {
+    const { container, refresh, unmount } = await mountConnections();
+    enableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.enabled.access);
+    await chooseRemote(container);
+    accessView = DEMO_BACKEND_SECTIONS.enabled.access;
+    await refresh();
+    expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe("true");
+    expect(nextStep(container)).toBeNull();
+    await unmount();
+  });
 
   it("offers exactly one control that turns remote access off", async () => {
     accessView = DEMO_BACKEND_SECTIONS.enabled.access;
@@ -716,6 +770,145 @@ describe("BackendSection remote access phases", () => {
     expect(nextStepControls(container)).toBeNull();
 
     await unmount();
+  });
+
+  it("offers Anywhere only once the first answer says what choosing it does", async () => {
+    sectionObservation = "loading";
+    try {
+      const { container, unmount } = await mountConnections();
+      const { remote } = scopeOptions(container);
+      expect(remote.disabled).toBe(true);
+      await act(async () => remote.click());
+      expect(remote.getAttribute("aria-pressed")).toBe("false");
+      await unmount();
+    } finally {
+      sectionObservation = "loaded";
+    }
+  });
+
+  it("sends disable when switching to Local only while sign-in waits", async () => {
+    accessView = {
+      ...DEMO_BACKEND_SECTIONS["signed-out"].access,
+      phase: "approval-required",
+      primary_action: null,
+      authorization_url: "https://login.tailscale.com/a/waiting",
+    };
+    disableRemoteAccess.mockResolvedValue(accessView);
+    const { container, unmount } = await mountConnections();
+
+    await chooseRemote(container);
+    const options = scopeOptions(container);
+    expect(options.remote.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => options.local.click());
+    expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+    expect(options.local.getAttribute("aria-pressed")).toBe("true");
+
+    await unmount();
+  });
+
+  it.each([Locale.EN, Locale.ZH_CN])("leaves access unconfirmed when the status cannot be read in %s", async (locale) => {
+    setLocale(locale);
+    for (const kind of ["funnel-status-unavailable", "funnel-status-malformed", "no-answer"] as const) {
+      sectionObservation = kind === "no-answer" ? "failed" : "loaded";
+      if (kind !== "no-answer") {
+        accessView = {
+          ...DEMO_BACKEND_SECTIONS.failed.access,
+          reason: { kind },
+          mapping: "unknown",
+          primary_action: "disable",
+        };
+      }
+      disableRemoteAccess.mockClear();
+      enableRemoteAccess.mockClear();
+      disableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.disabled.access);
+      const { container, unmount } = await mountConnections();
+      const { local, remote } = scopeOptions(container);
+      expect(local.getAttribute("aria-pressed")).toBe("false");
+      expect(remote.getAttribute("aria-pressed")).toBe("false");
+      expect(nextStep(container)?.textContent).toContain(
+        locale === Locale.EN ? "may still be reachable" : "可能仍可",
+      );
+      await act(async () => remote.click());
+      expect(enableRemoteAccess).not.toHaveBeenCalled();
+      await act(async () => local.click());
+      expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+      await unmount();
+    }
+  });
+
+  it.each(["unavailable", "daemon-not-running"] as const)("keeps a known local scope for %s", async (kind) => {
+    accessView = {
+      ...DEMO_BACKEND_SECTIONS.unavailable.access,
+      reason: { kind: kind === "unavailable" ? "client-not-installed" : kind },
+    };
+    const { container, unmount } = await mountConnections();
+    expect(scopeOptions(container).local.getAttribute("aria-pressed")).toBe("true");
+    expect(nextStep(container)?.textContent ?? "").not.toContain("may still be reachable");
+    await unmount();
+  });
+
+  it("does not show Local only as reached until the closing is confirmed", async () => {
+    accessView = {
+      ...DEMO_BACKEND_SECTIONS.failed.access,
+      mapping: "unknown",
+      reason: { kind: "funnel-closing-unconfirmed", detail: "access denied" },
+      primary_action: "disable",
+    };
+    disableRemoteAccess.mockResolvedValue(accessView);
+    enableRemoteAccess.mockResolvedValue(accessView);
+    const { container, unmount } = await mountConnections();
+
+    const options = scopeOptions(container);
+    expect(options.local.getAttribute("aria-pressed")).toBe("false");
+    expect(nextStep(container)?.textContent).toContain(
+      t("settings.backendSection.access.reasons.funnelClosingUnconfirmed"),
+    );
+    await act(async () => options.local.click());
+    expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+    expect(options.local.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => options.remote.click());
+    expect(enableRemoteAccess).toHaveBeenCalledTimes(1);
+
+    await unmount();
+  });
+
+  it("does not swallow Start sign-in or update recheck clicks during a background refetch", async () => {
+    accessView = DEMO_BACKEND_SECTIONS["signed-out"].access;
+    sectionObservation = "loaded";
+    sectionFetching = true;
+    loginRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS["approval-required"].access);
+    const { container, unmount } = await mountConnections();
+
+    await chooseRemote(container);
+    const startButton = buttonWithText(
+      container,
+      t("settings.backendSection.access.actions.login"),
+    );
+    const recheckButton = buttonWithText(
+      container,
+      t("settings.backendSection.access.recheck"),
+    );
+    expect(startButton.disabled).toBe(false);
+    expect(recheckButton.disabled).toBe(false);
+    await act(async () => startButton.click());
+    expect(loginRemoteAccess).toHaveBeenCalledTimes(1);
+    await unmount();
+
+    productUpdateFetching = true;
+    const updateContainer = document.createElement("div");
+    document.body.appendChild(updateContainer);
+    const updateRoot = createRoot(updateContainer);
+    await act(async () => {
+      updateRoot.render(<ProductUpdatesGroup anchorId="update" />);
+    });
+    const updateRecheck = buttonWithText(
+      updateContainer,
+      t("settings.backendSection.updates.recheck"),
+    );
+    expect(updateRecheck.disabled).toBe(false);
+    await act(async () => updateRecheck.click());
+    expect(refetchSummary).toHaveBeenCalledTimes(1);
+    await unmountRoot(updateRoot);
   });
 });
 
@@ -1100,7 +1293,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     const rowLabels = Array.from(
@@ -1136,7 +1329,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     expect(container.textContent).toContain("0.0.2");
@@ -1160,7 +1353,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     const summary = container.querySelector(".settings-update-summary");
@@ -1190,7 +1383,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     const summary = container.querySelector(".settings-update-summary");
@@ -1213,7 +1406,7 @@ describe("BackendSection backend connections", () => {
     setLocale(Locale.ZH_CN);
     productUpdateSummary = { ...productUpdateSummary, status, latest_product_version: "0.0.2", detail: "Backend release diagnostic text." };
     const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
-    await act(async () => root.render(<ProductUpdatesGroup anchorId="update" title="Update" />));
+    await act(async () => root.render(<ProductUpdatesGroup anchorId="update" />));
     expect(container.querySelector(".settings-update-summary .settings-update-line > span")?.textContent).toBe(t(key, { version }));
     await unmountRoot(root);
   });
@@ -1234,7 +1427,7 @@ describe("BackendSection backend connections", () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<ProductUpdatesGroup anchorId="update" title="Update" />);
+      root.render(<ProductUpdatesGroup anchorId="update" />);
     });
 
     expect(container.querySelectorAll(".failure-note")).toHaveLength(1);
@@ -1252,7 +1445,6 @@ function ConnectionsGroupHarness() {
     <ConnectionsGroup
       anchorId="settings-group-connections"
       sectionQuery={sectionQuery}
-      title="Connections"
     />
   );
 }

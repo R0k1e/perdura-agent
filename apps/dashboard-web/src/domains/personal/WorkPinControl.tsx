@@ -4,12 +4,12 @@ import { isWorkPinned, useWorkDirectoryPreferences } from "@/app/workDirectoryPr
 import { t } from "@/infra/i18n/t";
 import { WorkPinButton } from "./WorkPageLayout";
 
-export function WorkPinControl({ target, onAction, role }: { target: ContextTarget; onAction?: () => void; role?: "menuitem" }) {
+export function WorkPinControl({ target, onAction }: { target: ContextTarget; onAction?: () => void }) {
   const { pins, togglePin } = useWorkDirectoryPreferences();
   const { pushNotice } = useNoticeStore();
   const pinTarget = { connectionId: target.connectionId, contextId: target.contextId };
   const pinned = isWorkPinned(pins, pinTarget);
-  return <WorkPinButton role={role} pinned={pinned} label={t(pinned ? "personal.unpin" : "personal.pin")} onToggle={() => {
+  return <WorkPinButton pinned={pinned} label={t(pinned ? "personal.unpin" : "personal.pin")} onToggle={() => {
     if (togglePin(pinTarget)) onAction?.();
     else pushNotice(t("personal.pinNotSaved"), "info");
   }} />;

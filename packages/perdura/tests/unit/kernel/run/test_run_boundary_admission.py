@@ -21,7 +21,7 @@ def test_a_refusal_round_trips_its_complete_holder_set(
     held = RunBoundaryHeldBy(
         work_item_id=WorkItemId("held-item"),
         goal="Wait for the prerequisite",
-        phase=WorkPhase.READY,
+        phase=WorkPhase.ACTIVE,
         next_action=RunBoundaryNextAction.NEVER_STARTED,
     )
     refusal = RunBoundaryRefusal(

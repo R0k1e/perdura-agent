@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-view-retention"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member lets a native CodeRun keep a directory it took from its filesystem view on Linux, as Step code could."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "6ff9da87fb603ff8fbf2d310d1c32f9d11a1116c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "On Linux a native CodeRun can retain a directory from its namespace view for a file watch, a shell working directory and package preparation, with the lease owned by the CodeRun instead of a Run."
+acceptance = ["Linux tests show each of the three uses working from native code; the CodeRun's end releases the lease."]
+
+[change.contract.autonomy]
+allowed = ["Change the native sandbox, view and lease code and their tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Key the source-owner lease by CodeRun and set it up at native launch."

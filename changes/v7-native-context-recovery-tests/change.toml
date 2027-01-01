@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-context-recovery-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue the approved v7 Runtime convergence plan, including suspension-only recovery and ownership integration tests."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "721c679267b5504035f53e62e02c662934136ed1" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The selected recovery and ownership integration scenarios exercise native Inference and CodeRun evidence."
+acceptance = ["Preserve public lifecycle, durable state, authorization, timing and ownership assertions when replacing Step-only suspension. Retain unconverted legacy tests where native behavior has no equivalent."]
+
+[change.contract.autonomy]
+allowed = ["Migrate selected suspension-only integration tests and fixtures, preserving behavioral evidence"]
+requires_confirmation = ["Changing product behavior or removing acceptance evidence without its native replacement"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Migrate recovery and ownership programs and observe corresponding native facts, then run targeted tests."

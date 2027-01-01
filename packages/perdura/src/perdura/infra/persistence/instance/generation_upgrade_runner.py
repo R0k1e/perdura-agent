@@ -7,6 +7,10 @@ from pathlib import Path
 
 from anyio import to_thread
 from loguru import logger
+from perdura.infra.persistence.context.layout import is_context_store_directory
+from perdura.infra.persistence.instance.upgrade_progress import (
+    tell_upgrade_progress,
+)
 from perdura.infra.persistence.message_log.generation_materialization import (
     publish_message_log_upgrade,
 )
@@ -17,6 +21,7 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     default_generation_migrator_chain,
 )
 from perdura.infra.persistence.message_log.schema import (
+    is_unwritten_earlier_store,
     read_store_generation,
 )
 from pydantic import BaseModel, ConfigDict
@@ -46,6 +51,8 @@ class GenerationUpgradeReport(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     upgrades: tuple[GenerationUpgradeRecord, ...]
+    # Context stores left in their format: an upgrade step failed on them.
+    not_upgraded: tuple[InstanceStoreViolation, ...] = ()
 
 
 async def run_message_log_generation_upgrades(
@@ -62,25 +69,6 @@ async def run_message_log_generation_upgrades(
             upgrade_message_log_generations,
             instance_root,
             database_paths,
-            chain=resolved_chain,
-        )
-    )
-
-
-async def run_message_log_generation_upgrade(
-    instance_root: Path,
-    database_path: Path,
-    *,
-    chain: GenerationMigratorChain | None = None,
-) -> GenerationUpgradeRecord | None:
-    """Upgrade one already-declared live MessageLog under the Instance lock."""
-
-    resolved_chain = default_generation_migrator_chain() if chain is None else chain
-    return await to_thread.run_sync(
-        partial(
-            upgrade_message_log_generation,
-            instance_root,
-            database_path,
             chain=resolved_chain,
         )
     )
@@ -110,9 +98,21 @@ def upgrade_message_log_generations(
     *,
     chain: GenerationMigratorChain,
 ) -> GenerationUpgradeReport:
-    """Plan every declared store, reject before any write, then publish."""
+    """Plan every declared store, reject before any write, then publish.
 
-    databases = tuple(dict.fromkeys(database_paths))
+    A step that fails on a Context store leaves that store as it was: the
+    upgrade works on a copy. Only that Context is unavailable then, and a later
+    start upgrades it once it reads.
+    """
+
+    # The Instance store goes first: it takes the always-allow entries of the
+    # grants each Context store drops when it is published.
+    databases = tuple(
+        sorted(
+            dict.fromkeys(database_paths),
+            key=lambda path: is_context_store_directory(instance_root, path.parent),
+        )
+    )
     upgrade_targets: list[tuple[Path, int, UpgradePlan]] = []
     rejections: list[InstanceStoreViolation] = []
     superseded: list[SupersededStore] = []
@@ -137,8 +137,36 @@ def upgrade_message_log_generations(
     if rejections or superseded:
         raise_store_refusal(instance_root, rejections, superseded)
     records: list[GenerationUpgradeRecord] = []
-    for database_path, generation, plan in upgrade_targets:
-        publish_message_log_upgrade(database_path, plan=plan)
+    not_upgraded: list[InstanceStoreViolation] = []
+    total = len(upgrade_targets)
+    for position, (database_path, generation, plan) in enumerate(upgrade_targets):
+        tell_upgrade_progress("converting this Instance", position, total)
+        if is_context_store_directory(
+            instance_root, database_path.parent
+        ) and is_unwritten_earlier_store(database_path):
+            # Host start makes it anew when it finishes the Context's creation.
+            continue
+        try:
+            publish_message_log_upgrade(database_path, plan=plan)
+        except Exception as error:
+            if not is_context_store_directory(instance_root, database_path.parent):
+                raise
+            logger.opt(exception=error).error(
+                "generation_upgrade_runner: a Context store could not be upgraded "
+                "and keeps its format; only its Context is unavailable; "
+                "store={!r} from_generation={} to_generation={}",
+                database_path.relative_to(instance_root).as_posix(),
+                generation,
+                plan.to_generation,
+            )
+            not_upgraded.append(
+                InstanceStoreViolation(
+                    relative_path=database_path.relative_to(instance_root),
+                    kind=InstanceStoreViolationKind.NON_UPGRADABLE_GENERATION,
+                    reason=f"upgrade_failed error={type(error).__name__}: {error}",
+                )
+            )
+            continue
         records.append(
             GenerationUpgradeRecord(
                 relative_path=database_path.relative_to(instance_root),
@@ -146,7 +174,9 @@ def upgrade_message_log_generations(
                 to_generation=plan.to_generation,
             )
         )
-    report = GenerationUpgradeReport(upgrades=tuple(records))
+    report = GenerationUpgradeReport(
+        upgrades=tuple(records), not_upgraded=tuple(not_upgraded)
+    )
     if report.upgrades:
         logger.info(
             "generation_upgrade_runner: inherited below-current stores in place; "
@@ -184,7 +214,6 @@ def _rejection_violation(
 __all__ = [
     "GenerationUpgradeRecord",
     "GenerationUpgradeReport",
-    "run_message_log_generation_upgrade",
     "run_message_log_generation_upgrades",
     "upgrade_message_log_generation",
     "upgrade_message_log_generations",

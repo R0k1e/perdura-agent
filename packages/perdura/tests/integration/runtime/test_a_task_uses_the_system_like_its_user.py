@@ -29,7 +29,7 @@ from perdura.abi.execution.process_environment import (
     HostExecutionPolicy,
     HostExecutionSnapshot,
 )
-from perdura.abi.plugin.shell_runtime import StepShellLaunchOwner
+from perdura.abi.plugin.shell_runtime import AgentShellLaunchOwner
 from perdura.abi.tool.results import ShellResult
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
@@ -50,13 +50,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("runtime.execution"),
-    pytest.mark.skipif(
-        platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
-        reason="the Seatbelt boundary and the macOS system software are macOS facts",
-    ),
-]
+pytestmark = pytest.mark.skipif(
+    platform.system() != "Darwin" or shutil.which("sandbox-exec") is None,
+    reason="the Seatbelt boundary and the macOS system software are macOS facts",
+)
 
 # What a user runs every day, spelled as a user spells it. The `/usr/bin`
 # spellings are the developer shims whichever tool `PATH` finds first.
@@ -113,7 +110,7 @@ async def _run_in_context_shell(
                 workdir=workdir,
                 shared_dir=None,
                 context_id=ContextId("system-software-context"),
-                owner=StepShellLaunchOwner(RunId("system-software-run")),
+                owner=AgentShellLaunchOwner(RunId("system-software-run")),
                 process_boundary=SHARED_LOOPBACK_BOUNDARY,
                 sandbox_profile=_shell_launch.plan.profile,
                 process_home_registry=process_home_registry,

@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from perdura.kernel.instance.rows import InstanceTransaction
+
 from typing import TypedDict
 
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.primitive.identities import (
     CommandName,
     LogPosition,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
 )
 from perdura.primitive.setup_phase import SetupPhase
 from pydantic import BaseModel, ConfigDict
@@ -118,46 +115,22 @@ def _next_setup_phase(source: SetupPhase, target: SetupPhase) -> SetupPhase:
     return target
 
 
-def decide_setup_phase_change(
-    change: ChangeSetupPhase,
-    state: InstanceSetupState,
-) -> SetupPhaseChanged:
-    """Decide one legal setup transition against the setup state slice."""
-
-    next_phase = _next_setup_phase(state.phase, change.phase)
-    return SetupPhaseChanged(phase=next_phase)
-
-
-def build_setup_phase_changed_message(
-    change: ChangeSetupPhase,
-    payload: SetupPhaseChanged,
-) -> Message:
-    """Build the deterministic canonical Message for one decided setup fact."""
-
-    return Message(
-        meta=MessageMeta(
-            id=change.message_id,
-            name=SETUP_PHASE_CHANGED_NAME,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("actor:backend"),
-            ),
-            at=change.occurred_at,
-            caused_by=change.caused_by,
-        ),
-        data=payload,
+def change_setup_phase(tx: InstanceTransaction, data: ChangeSetupPhase) -> None:
+    if (
+        data.expected_instance_position is not None
+        and data.expected_instance_position != tx.rows.log_position
+    ):
+        raise SetupConfigurationChanged(
+            "setup completion expected instance position "
+            f"{data.expected_instance_position}, found {tx.rows.log_position}"
+        )
+    phase = _next_setup_phase(tx.rows.setup.phase, data.phase)
+    tx.put(InstanceSetupState(phase=phase))
+    tx.fact(
+        SETUP_PHASE_CHANGED_NAME,
+        SetupPhaseChanged(phase=phase),
+        caused_by=data.caused_by,
     )
-
-
-def reduce_setup_phase_changed(
-    state: InstanceSetupState,
-    payload: SetupPhaseChanged,
-) -> InstanceSetupState:
-    """Reduce one setup payload during deterministic Command processing."""
-
-    next_phase = _next_setup_phase(state.phase, payload.phase)
-    return InstanceSetupState(phase=next_phase)
 
 
 __all__ = [
@@ -167,7 +140,5 @@ __all__ = [
     "InstanceSetupState",
     "SetupConfigurationChanged",
     "SetupPhaseChanged",
-    "build_setup_phase_changed_message",
-    "decide_setup_phase_change",
-    "reduce_setup_phase_changed",
+    "change_setup_phase",
 ]

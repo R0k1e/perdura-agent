@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "webhook-and-observe-tests-seed-present-forms"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure of the consolidation plan: the webhook ingress and diagnostics tests that still use replaced forms are corrected."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "The core keeps one form per fact, by replacement, with no feature lost."
+
+[change.contract]
+version = 1
+approved_base = "f7325dd33e1f645d9ea49a47c87e46cf3dfdd583" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Webhook ingress and diagnostics tests run on the present forms."
+acceptance = ["The webhook ingress test and the CLI observe test run.", "The diagnostic fixtures seed native work.", "The product does not change."]
+
+[change.contract.autonomy]
+allowed = ["Change tests and their helpers", "Drop the cases that only prove chat accounts delivering through a webhook, which nothing can reach"]
+requires_confirmation = ["The product changes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Drop the webhook chat-reply case, seed Inferences in the diagnostic fixtures and expect the facts they record."

@@ -33,8 +33,10 @@ class PreparedEffectAdmission:
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
+        needs_its_code: bool = False,
         claim: EffectClaim,
     ) -> GrantedObject | None:
         del requirements, reason, ownership, disclosure, refusal_aliases, display
+        del needs_its_code
         await claim()
         return None

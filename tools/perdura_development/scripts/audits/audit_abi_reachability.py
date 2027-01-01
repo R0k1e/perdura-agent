@@ -30,6 +30,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.perdura_development.scripts.audits.released_public_abi import (  # noqa: E402
+    load_released_public_abi,
+)
 
 _ABI_SUBPATH = "packages/perdura-abi/src/perdura/abi"
 _CONSUMER_SUBPATHS = (
@@ -250,11 +256,18 @@ def main() -> int:
     edges = {name: idents & universe for name, idents in body_identifiers.items()}
     public = {name for name, d in definitions.items() if d.public}
 
+    released = load_released_public_abi(tree_under_audit.repository)
+    if released.errors:
+        for error in released.errors:
+            print(error)
+        return 1
+    released_seeds = released.abi_module_identities() & universe
+
     production_seeds = _referenced_symbols(tree_under_audit.consumer_roots, universe)
     test_seeds = _referenced_symbols(tree_under_audit.test_roots, universe)
 
-    live = _closure(production_seeds, edges)
-    live_or_test = _closure(production_seeds | test_seeds, edges)
+    live = _closure(production_seeds | released_seeds, edges)
+    live_or_test = _closure(production_seeds | released_seeds | test_seeds, edges)
 
     dead = sorted(public - live_or_test)
     test_only = sorted((live_or_test - live) & public)

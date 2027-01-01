@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-full-context-late-message"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member keeps a message that arrives while the Context fills answered after Maintenance on the integrated test branch."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "9067547c952bacd7dbcaca28574a7262a04dfe4c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A message that arrives while the Context fills, or waits behind a full Context, is read with its text and answered after Maintenance."
+acceptance = ["test_a_full_context_leads_to_maintenance.py passes on the integrated test branch, three runs in a row."]
+
+[change.contract.autonomy]
+allowed = ["Change native runtime code and its tests"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Find which admitted change stopped the chapters from being reached and fix it in the owner of the rule."

@@ -13,8 +13,8 @@ from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.execution.verified_route import VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionDeniedError,
     PermissionLevel,

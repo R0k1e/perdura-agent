@@ -75,18 +75,12 @@ _INSTALLED_DEPENDENCIES = "node_modules"
 # sources of it even though they sit above the front-end root.
 _DEPENDENCY_MANIFESTS = ("package.json", "package-lock.json")
 _GENERATION_INPUTS = (
-    "schemas/openapi/public-v1.json",
     "schemas/openapi/ui-v1.json",
     "schemas/openapi/bridge-v1.json",
     "apps/dashboard-web/orval.config.ts",
     "apps/dashboard-web/scripts/finalize-generated-api.mjs",
 )
 _LOCKFILE_NAME = "package-lock.json"
-# npm writes this inside the tree it installed, as its own record of what it put
-# there. It is the only observable that moves when and only when the install
-# moves; the directories under `node_modules` are npm's layout decision, and the
-# lockfile alone says nothing about whether anybody ran an install.
-_INSTALL_RECORD_NAME = ".package-lock.json"
 # A shortfall of 449 reads as noise, and the first few name the cause as well as
 # all of them do. The full count is reported beside them.
 _NAMED_SHORTFALL_LIMIT = 10
@@ -107,7 +101,7 @@ class _LockedPackage(BaseModel):
 
 
 class _Lockfile(BaseModel):
-    """Either lockfile: what a checkout pins, or what an install holds."""
+    """What a checkout pins, keyed by the directory each package installs into."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -115,6 +109,7 @@ class _Lockfile(BaseModel):
 
 
 _LOCKFILE = TypeAdapter(_Lockfile)
+_INSTALLED_PACKAGE = TypeAdapter(_LockedPackage)
 
 
 class NpmInstallState(StrEnum):
@@ -127,12 +122,10 @@ class NpmInstallState(StrEnum):
 class NpmInstall(BaseModel):
     """The npm dependency tree one checkout reaches, judged against its lockfile.
 
-    `package-lock.json` says what this checkout pins; `node_modules/.package-
-    lock.json` is npm's record of what it installed. They agree exactly when the
-    install is this checkout's, and disagree the moment a delivery moves the
-    lockfile past an install, a worktree is never provisioned, or a worktree
-    reaches an install belonging to another tree. Those are three descriptions
-    of one disagreement, which is why one comparison answers all of them.
+    `package-lock.json` says what this checkout pins; each installed package's
+    own `package.json` says what is there. npm's record of the tree,
+    `node_modules/.package-lock.json`, is not read: a lock-only update rewrites
+    it without installing anything.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -153,10 +146,6 @@ class NpmInstall(BaseModel):
         return self.checkout_root / _LOCKFILE_NAME
 
     @property
-    def install_record(self) -> Path:
-        return self.installed_tree / _INSTALL_RECORD_NAME
-
-    @property
     def install_root(self) -> Path:
         """The checkout an install would have to run in to change this tree.
 
@@ -168,51 +157,47 @@ class NpmInstall(BaseModel):
             return self.checkout_root
         return self.installed_tree.resolve().parent
 
-    def _packages(self, path: Path) -> dict[str, _LockedPackage]:
-        if not path.is_file():
-            return {}
-        return _LOCKFILE.validate_python(
-            json.loads(path.read_text(encoding="utf-8"))
-        ).packages
+    def _pinned(self, lockfile: Path) -> dict[str, _LockedPackage]:
+        """Every package an install of `lockfile` has to hold.
 
-    def _pinned(self) -> dict[str, _LockedPackage]:
-        """Every package an install of this checkout has to hold.
-
-        npm keys the checkout itself under the empty string; it is not a
-        directory under `node_modules` and is never installed.
+        The other keys are the checkout and its workspaces, which are sources
+        rather than installed directories.
         """
+        if not lockfile.is_file():
+            return {}
+        packages = _LOCKFILE.validate_python(
+            json.loads(lockfile.read_text(encoding="utf-8"))
+        ).packages
         return {
             name: package
-            for name, package in self._packages(self.lockfile).items()
-            if name != "" and not package.optional
+            for name, package in packages.items()
+            if _INSTALLED_DEPENDENCIES in name.split("/") and not package.optional
         }
 
-    def shortfall(self) -> tuple[str, ...]:
-        """Every reason this install does not hold what the lockfile pins.
+    def shortfall(self, lockfile: Path | None = None) -> tuple[str, ...]:
+        """Every reason this install does not hold what a lockfile pins.
 
-        Empty for a checkout that pins nothing: every pinned package is
-        installed is vacuously true of an empty lockfile, and that is what keeps
-        a checkout with no npm dependencies from being refused for having no
-        `node_modules`.
+        The lockfile is this checkout's unless another is named. Empty for a
+        lockfile that pins nothing, so a checkout with no npm dependencies is
+        not refused for having no `node_modules`.
         """
-        pinned = self._pinned()
+        pinned = self._pinned(lockfile or self.lockfile)
         if not pinned:
             return ()
         if not self.installed_tree.is_dir():
             return (f"no installed dependency tree at {self.installed_tree}",)
-        if not self.install_record.is_file():
-            return (f"no npm install record at {self.install_record}",)
-        installed = self._packages(self.install_record)
         reasons: list[str] = []
         for name, package in sorted(pinned.items()):
-            held = installed.get(name)
-            if held is None:
+            manifest = self.checkout_root / name / "package.json"
+            if not manifest.is_file():
                 reasons.append(f"{name}@{package.version} is not installed")
                 continue
-            if held.version != package.version:
-                reasons.append(
-                    f"{name}@{package.version} is installed at {held.version}"
-                )
+            if package.version is None:
+                # A workspace link pins a directory, not a release.
+                continue
+            held = _INSTALLED_PACKAGE.validate_json(manifest.read_bytes()).version
+            if held != package.version:
+                reasons.append(f"{name}@{package.version} is installed at {held}")
         return tuple(reasons)
 
     def state(self) -> NpmInstallState:

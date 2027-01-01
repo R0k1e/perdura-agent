@@ -2,7 +2,7 @@
 
 Every test drives the real ``SandboxProcess`` public surface (start, control
 commands, syscall dispatch, close) plus the real workdir artifacts it owns. The
-ZMQ hub and the launch command are the only stand-ins: they are the true
+channel and the launch command are the only stand-ins: they are the true
 external edges (transport and OS process image). A test whose contract is a
 resource the real sandbox image itself creates keeps both edges real instead.
 """
@@ -10,13 +10,11 @@ resource the real sandbox image itself creates keeps both edges real instead.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
-import secrets
 import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,41 +22,78 @@ from typing import Any
 
 import anyio
 import pytest
+from helpers.context_view import view_context
+from helpers.native_external_runs import native_external_runs
+from helpers.native_run_execution import (
+    CallbackCodeRuns,
+    build_native_scheduler,
+)
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
+from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.sandbox_channel import StandInChannel
 from helpers.sandbox_process_launch import (
     bootstrap_peer,
     compile_sandbox_process_launch,
 )
 from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from loguru import logger
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextSendRequest
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
+from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
-from perdura.abi.execution.sandbox import SandboxPeerCapability
+from perdura.abi.execution.python_value import PythonValueRef
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
     SandboxSyscallRequest,
+    SyscallRequest,
     SyscallResult,
 )
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.plugin.sandbox_bindings import (
     CallableBindingSpec,
 )
+from perdura.app.code_run_submission import (
+    read_model_inference,
+    record_inference_end,
+    submit_model_code,
+)
+from perdura.app.context_maintenance import request_maintenance
+from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_runtime_root,
-    sandbox_boot_path,
+    context_store_root,
+    core_dump_root,
     sandbox_patch_config_path,
 )
 from perdura.infra.process.managed_process import ProcessRegistry
-from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxFinishOutcome
+from perdura.infra.runtime.effects.runner import ContextEffects
+from perdura.infra.runtime.effects.running import RunningEffects
+from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
+from perdura.infra.runtime.python_value_repository import (
+    FilesystemPythonValueRepository,
+)
 from perdura.infra.runtime.sandbox import process as sandbox_module
-from perdura.infra.runtime.sandbox.blob_store import decode_uid, open_shared_memory
+from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunExit
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -69,28 +104,53 @@ from perdura.infra.runtime.sandbox.process import (
     SandboxProcessState,
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
-from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    new_post,
+)
+from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSubmission,
+    InferenceExecution,
+)
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
+from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
+    HeldNamespaceBuffer,
     NamespaceGenerationManifest,
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
     NamespacePayloadChecksum,
 )
-from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_namespace_restore,
+)
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
-from perdura.kernel.operation.deadline import LocalDeadline
+from perdura.kernel.execution.termination import CoreDump, core_dump_path
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    InferenceAddress,
     MessageId,
     OccurredAt,
     OperationId,
     RunId,
     StepId,
-    StepSeq,
 )
 
 _TASK_ID = "task-sandbox-boundary"
@@ -99,78 +159,6 @@ _RUN_ID = RunId("sandbox-boundary-run")
 _SANDBOX_STDERR_PREFIX = "[sandbox stderr] "
 
 type BoundaryMessage = dict[str, Any]
-type Responder = Callable[[BoundaryMessage], BoundaryMessage | None]
-
-
-class _BoundaryHub:
-    """Stand-in for the ZMQ transport between host and sandbox subprocess."""
-
-    def __init__(
-        self,
-        *,
-        ready: bool = True,
-        responder: Responder | None = None,
-    ) -> None:
-        self.cmd_addr = "ipc:///tmp/perdura-recovered-boundary-cmd.sock"
-        self.evt_addr = "ipc:///tmp/perdura-recovered-boundary-evt.sock"
-        self.sent: list[BoundaryMessage] = []
-        self.handlers: dict[str, Callable[[BoundaryMessage], None]] = {}
-        self.sent_event = asyncio.Event()
-        self._ready = ready
-        self._responder = responder
-        self._never_ready = anyio.Event()
-
-    async def ensure_started(self) -> None:
-        return None
-
-    async def stop(self) -> None:
-        return None
-
-    def register(
-        self, task_id: str, handler: Callable[[BoundaryMessage], None]
-    ) -> SandboxPeerCapability:
-        self.handlers[task_id] = handler
-        return SandboxPeerCapability(token="a" * 43)
-
-    def unregister(self, task_id: str) -> None:
-        self.handlers.pop(task_id, None)
-
-    async def await_connected(self, task_id: str, timeout: float) -> BoundaryMessage:
-        del task_id, timeout
-        if self._ready:
-            return {"type": "zmq_connected"}
-        await self._never_ready.wait()
-        raise RuntimeError("unreachable CONNECTED wait")
-
-    async def await_ready(self, task_id: str, timeout: float) -> BoundaryMessage:
-        del task_id, timeout
-        if self._ready:
-            return {"type": "sandbox_ready"}
-        await self._never_ready.wait()
-        raise RuntimeError("unreachable READY wait")
-
-    async def send_to(
-        self, task_id: str, msg: BoundaryMessage, *, deadline: LocalDeadline
-    ) -> None:
-        del deadline
-        self.sent.append(msg)
-        self.sent_event.set()
-        if self._responder is None:
-            return
-        reply = self._responder(msg)
-        handler = self.handlers.get(task_id)
-        if reply is None or handler is None:
-            return
-        handler(reply)
-
-    def messages_of_type(self, message_type: str) -> list[BoundaryMessage]:
-        return [msg for msg in self.sent if msg.get("type") == message_type]
-
-    async def wait_for_type(self, message_type: str) -> BoundaryMessage:
-        while not self.messages_of_type(message_type):
-            self.sent_event.clear()
-            await self.sent_event.wait()
-        return self.messages_of_type(message_type)[0]
 
 
 class _LogWatch:
@@ -222,14 +210,14 @@ def _managed_boundary() -> ResolvedProcessBoundary:
         kind=ProcessBoundaryKind.MANAGED_PROCESS,
         guarantees=(
             ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,
-            ProcessBoundaryGuarantee.ZMQ_HANDSHAKE_TIMEOUT,
+            ProcessBoundaryGuarantee.HANDSHAKE_TIMEOUT,
         ),
     )
 
 
 async def _sandbox(
     workdir: Path,
-    hub: _BoundaryHub,
+    channel: StandInChannel,
     registry: ProcessRegistry,
     *,
     monkeypatch: pytest.MonkeyPatch,
@@ -238,6 +226,7 @@ async def _sandbox(
     egress_socket_path: Path | None = None,
     exports_view: bool = True,
 ) -> SandboxProcess:
+    channel.install(monkeypatch)
     workdir.mkdir(parents=True, exist_ok=True)
     runtime_root = context_runtime_root(workdir.parent, _CONTEXT_ID)
     runtime_artifacts_root = context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID)
@@ -276,7 +265,6 @@ async def _sandbox(
                 sandbox_silence_timeout=silence_timeout,
             ),
             runtime_identity=_TASK_ID,
-            zmq_hub=hub,
             silence_timeout=silence_timeout,
             process_boundary=_managed_boundary(),
             process_registry=registry,
@@ -300,7 +288,6 @@ async def _sandbox(
 
 _IDLE_CHILD = "import signal; signal.pause()"
 
-
 _STDERR_LEVEL_CHILD = (
     "import signal, sys\n"
     "sys.stderr.write("
@@ -313,7 +300,6 @@ _STDERR_LEVEL_CHILD = (
     "sys.stderr.flush()\n"
     "signal.pause()\n"
 )
-
 
 _CRASHING_CHILD = (
     "import sys\n"
@@ -375,13 +361,33 @@ def _stored_value_graph(generation_read: NamespaceGenerationRead) -> bytes:
     return payload
 
 
+async def _start_code(
+    sandbox: SandboxProcess, channel: StandInChannel, tmp_path: Path
+) -> None:
+    """Have one CodeRun running, whose calls the Host then accepts."""
+
+    running = asyncio.create_task(
+        sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("step-boundary"),
+                ordinal=0,
+            ),
+            canonical_code="await tools.call()",
+            context=await _code_run_context(_CONTEXT_ID, tmp_path)(),
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+        )
+    )
+    # The end of the sandbox ends it, and no test here reads how.
+    running.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+    await channel.wait_for_type("code_run_start")
+
+
 def _syscall_request_message(*, operation_id: str, name: str) -> BoundaryMessage:
     return {
         "type": "syscall_request",
         "operation_id": operation_id,
         "step_id": "step-boundary",
-        "execution_sequence": 1,
-        "deadline_at": time.time() + 30.0,
         "name": name,
         "tool_name": None,
         "arguments": {},
@@ -393,11 +399,11 @@ async def test_sandbox_stderr_levels_stay_observable_after_boot(
     tmp_path: Path,
     process_registry: ProcessRegistry,
 ) -> None:
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_STDERR_LEVEL_CHILD,
@@ -442,10 +448,14 @@ async def test_buffered_crash_snippet_survives_child_exit_before_handshake(
     process_registry: ProcessRegistry,
 ) -> None:
     workdir = tmp_path / "workdir"
-    hub = _BoundaryHub(ready=False)
+    channel = StandInChannel(connected=False)
     registry = process_registry
     sandbox = await _sandbox(
-        workdir, hub, registry, monkeypatch=monkeypatch, child_program=_CRASHING_CHILD
+        workdir,
+        channel,
+        registry,
+        monkeypatch=monkeypatch,
+        child_program=_CRASHING_CHILD,
     )
 
     try:
@@ -456,15 +466,6 @@ async def test_buffered_crash_snippet_survives_child_exit_before_handshake(
 
     assert "bwrap: No permissions to create new namespace" in str(failure.value)
     assert "See https://deb.li/bubblewrap" in str(failure.value)
-    boot_state = json.loads(
-        sandbox_boot_path(
-            context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID),
-            _TASK_ID,
-        ).read_text(encoding="utf-8")
-    )
-    bounded_stderr = boot_state["boot_error"]["bounded_stderr"]
-    assert "bwrap: No permissions to create new namespace" in bounded_stderr
-    assert "See https://deb.li/bubblewrap" in bounded_stderr
 
 
 async def test_a_launcher_that_exits_before_the_view_export_reports_its_stderr(
@@ -473,10 +474,10 @@ async def test_a_launcher_that_exits_before_the_view_export_reports_its_stderr(
     process_registry: ProcessRegistry,
 ) -> None:
     workdir = tmp_path / "workdir"
-    hub = _BoundaryHub(ready=False)
+    channel = StandInChannel(connected=False)
     sandbox = await _sandbox(
         workdir,
-        hub,
+        channel,
         process_registry,
         monkeypatch=monkeypatch,
         child_program=_CRASHING_CHILD,
@@ -491,16 +492,7 @@ async def test_a_launcher_that_exits_before_the_view_export_reports_its_stderr(
 
     assert failure.value.returncode == 7
     assert "bwrap: No permissions to create new namespace" in str(failure.value)
-    boot_state = json.loads(
-        sandbox_boot_path(
-            context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID),
-            _TASK_ID,
-        ).read_text(encoding="utf-8")
-    )
-    assert boot_state["boot_error"]["child_returncode"] == 7
-    bounded_stderr = boot_state["boot_error"]["bounded_stderr"]
-    assert "bwrap: No permissions to create new namespace" in bounded_stderr
-    assert "See https://deb.li/bubblewrap" in bounded_stderr
+    assert "See https://deb.li/bubblewrap" in str(failure.value)
 
 
 async def test_expected_termination_is_orderly_and_keeps_pending_work_alive(
@@ -508,11 +500,11 @@ async def test_expected_termination_is_orderly_and_keeps_pending_work_alive(
     tmp_path: Path,
     process_registry: ProcessRegistry,
 ) -> None:
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -526,9 +518,11 @@ async def test_expected_termination_is_orderly_and_keeps_pending_work_alive(
     try:
         with _log_watch(_saw_expected_exit) as watch:
             await sandbox.start()
-            pending = asyncio.create_task(sandbox.check_code("value = 1"))
+            pending = asyncio.create_task(
+                sandbox.observe_data_plane_namespace(value_limit=1)
+            )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await hub.wait_for_type("check_code")
+                await channel.wait_for_type("observe_data_plane_namespace")
 
             assert sandbox.lifecycle_state is SandboxProcessState.CONNECTED
             sandbox.kill_process(reason="exec_step_cancelled")
@@ -557,11 +551,11 @@ async def test_patch_configuration_exists_only_under_the_run_artifacts_root(
     workdir = tmp_path / "workdir"
     workdir.mkdir(parents=True)
     record_path = tmp_path / "patch-config-observed.json"
-    hub = _BoundaryHub(ready=False)
+    channel = StandInChannel(connected=False)
     registry = process_registry
     sandbox = await _sandbox(
         workdir,
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_patch_config_probe_child(record_path),
@@ -592,10 +586,10 @@ async def test_patch_configuration_is_cleaned_after_the_sandbox_boots(
     process_registry: ProcessRegistry,
 ) -> None:
     workdir = tmp_path / "workdir"
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
-        workdir, hub, registry, monkeypatch=monkeypatch, child_program=_IDLE_CHILD
+        workdir, channel, registry, monkeypatch=monkeypatch, child_program=_IDLE_CHILD
     )
     patch_config_path = sandbox_patch_config_path(
         context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID),
@@ -644,20 +638,21 @@ async def test_malformed_control_payload_raises_contextual_boundary_failure(
     tmp_path: Path,
     process_registry: ProcessRegistry,
 ) -> None:
-    def _malformed_exec_module(msg: BoundaryMessage) -> BoundaryMessage | None:
-        if msg.get("type") != "exec_module":
+    def _malformed_dump(msg: BoundaryMessage) -> BoundaryMessage | None:
+        if msg.get("type") != "dump_current_task_namespace":
             return None
         return {
-            "type": "exec_module_ok",
+            "type": "dump_current_task_namespace_ok",
             "_seq": msg["_seq"],
-            "tools": "not-a-list",
+            "attachments": [b"envelope"],
+            "buffers": "not-a-list",
         }
 
-    hub = _BoundaryHub(responder=_malformed_exec_module)
+    channel = StandInChannel(responder=_malformed_dump)
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -667,15 +662,14 @@ async def test_malformed_control_payload_raises_contextual_boundary_failure(
         await sandbox.start()
 
         with pytest.raises(SandboxControlProtocolError) as failure:
-            await sandbox.exec_module("helper", "value = 1")
+            await sandbox.dump_current_task_namespace()
     finally:
         await sandbox.aclose()
 
     error = failure.value
-    assert error.operation == "exec_module"
+    assert error.operation == "dump_current_task_namespace"
     assert error.location == "perdura.infra.runtime.sandbox.process.SandboxProcess"
-    assert error.reason == "control response field 'tools' must be a list"
-    assert "tools_type='str'" in error.context
+    assert error.reason.startswith("control response must attach the envelope")
     assert f"task_id={_TASK_ID!r}" in error.context
 
 
@@ -711,11 +705,11 @@ async def test_media_reference_results_cross_the_boundary_as_data(
         ) -> None:
             del step_id, deadline_at, writes
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -724,12 +718,13 @@ async def test_media_reference_results_cross_the_boundary_as_data(
     try:
         await sandbox.start()
         sandbox.set_syscall_handler(_Handler())
-        hub.handlers[_TASK_ID](
+        await _start_code(sandbox, channel, tmp_path)
+        channel.deliver(
             _syscall_request_message(operation_id="operation-media", name="file.read")
         )
 
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            result_message = await hub.wait_for_type("syscall_result")
+            result_message = await channel.wait_for_type("syscall_result")
     finally:
         await sandbox.aclose()
 
@@ -769,11 +764,11 @@ async def test_a_resolved_write_that_rode_an_earlier_message_survives_the_kill(
             del deadline_at
             carried.append((step_id, writes))
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -782,6 +777,7 @@ async def test_a_resolved_write_that_rode_an_earlier_message_survives_the_kill(
     try:
         await sandbox.start()
         sandbox.set_syscall_handler(_Handler())
+        await _start_code(sandbox, channel, tmp_path)
         message = _syscall_request_message(
             operation_id="operation-write-carry", name="file.read"
         )
@@ -796,10 +792,10 @@ async def test_a_resolved_write_that_rode_an_earlier_message_survives_the_kill(
                 "after_text": None,
             }
         ]
-        hub.handlers[_TASK_ID](message)
+        channel.deliver(message)
 
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await hub.wait_for_type("syscall_result")
+            await channel.wait_for_type("syscall_result")
 
         # The Host has already recorded the write -- confirmed before the
         # kill below, not inferred from the kill's absence of effect.
@@ -836,11 +832,11 @@ async def test_late_syscall_request_after_close_is_dropped(
         ) -> None:
             del step_id, deadline_at, writes
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -848,7 +844,8 @@ async def test_late_syscall_request_after_close_is_dropped(
 
     await sandbox.start()
     sandbox.set_syscall_handler(_Handler())
-    transport_handler = hub.handlers[_TASK_ID]
+    await _start_code(sandbox, channel, tmp_path)
+    transport_handler = channel.deliver
     await sandbox.aclose()
 
     transport_handler(
@@ -856,7 +853,7 @@ async def test_late_syscall_request_after_close_is_dropped(
     )
 
     assert invoked == []
-    assert hub.messages_of_type("syscall_result") == []
+    assert channel.messages_of_type("syscall_result") == []
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
 
@@ -887,11 +884,11 @@ async def test_in_flight_syscall_result_after_close_never_reaches_transport(
         ) -> None:
             del step_id, deadline_at, writes
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -899,7 +896,8 @@ async def test_in_flight_syscall_result_after_close_never_reaches_transport(
 
     await sandbox.start()
     sandbox.set_syscall_handler(_Handler())
-    hub.handlers[_TASK_ID](
+    await _start_code(sandbox, channel, tmp_path)
+    channel.deliver(
         _syscall_request_message(operation_id="operation-inflight", name="file.read")
     )
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -908,7 +906,7 @@ async def test_in_flight_syscall_result_after_close_never_reaches_transport(
     await sandbox.aclose()
     release.set()
 
-    assert hub.messages_of_type("syscall_result") == []
+    assert channel.messages_of_type("syscall_result") == []
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
 
@@ -926,7 +924,7 @@ async def test_closing_a_sandbox_returns_while_an_egress_connection_is_open(
     for it: the close has to end them, not wait for them.
     """
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     with TemporaryDirectory() as socket_root:
         # Not `tmp_path`: a Unix socket path has a hard length limit that the
@@ -934,7 +932,7 @@ async def test_closing_a_sandbox_returns_while_an_egress_connection_is_open(
         egress_socket = Path(socket_root) / "task.sock"
         sandbox = await _sandbox(
             tmp_path / "workdir",
-            hub,
+            channel,
             registry,
             monkeypatch=monkeypatch,
             child_program=_IDLE_CHILD,
@@ -957,7 +955,7 @@ async def test_closing_a_sandbox_returns_while_an_egress_connection_is_open(
     assert not egress_socket.exists()
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
-    assert hub.handlers == {}
+    assert not channel.is_open
 
 
 async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_cancel(
@@ -1009,11 +1007,11 @@ async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_ca
         ) -> None:
             del step_id, deadline_at, writes
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -1021,7 +1019,8 @@ async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_ca
 
     await sandbox.start()
     sandbox.set_syscall_handler(_SettlingHandler())
-    hub.handlers[_TASK_ID](
+    await _start_code(sandbox, channel, tmp_path)
+    channel.deliver(
         _syscall_request_message(operation_id="operation-settling", name="file.read")
     )
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -1038,7 +1037,7 @@ async def test_closing_a_sandbox_returns_while_a_syscall_handler_outlives_its_ca
             await settled.wait()
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
-    assert hub.handlers == {}
+    assert not channel.is_open
 
 
 async def test_closing_twice_concurrently_closes_once_and_both_callers_return(
@@ -1052,11 +1051,11 @@ async def test_closing_twice_concurrently_closes_once_and_both_callers_return(
     exactly this, and so does ``start``'s own failure branch.
     """
 
-    hub = _BoundaryHub()
+    channel = StandInChannel()
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -1071,7 +1070,7 @@ async def test_closing_twice_concurrently_closes_once_and_both_callers_return(
 
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
-    assert hub.handlers == {}
+    assert not channel.is_open
 
 
 async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
@@ -1081,11 +1080,11 @@ async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
 ) -> None:
     """A close issued against a pending handshake settles both it and ``start``."""
 
-    hub = _BoundaryHub(ready=False)
+    channel = StandInChannel(connected=False)
     registry = process_registry
     sandbox = await _sandbox(
         tmp_path / "workdir",
-        hub,
+        channel,
         registry,
         monkeypatch=monkeypatch,
         child_program=_IDLE_CHILD,
@@ -1094,8 +1093,7 @@ async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
 
     start_task = asyncio.create_task(sandbox.start())
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while _TASK_ID not in hub.handlers or sandbox.pid is None:
-            await asyncio.sleep(0.05)
+        await channel.opened.wait()
 
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         await sandbox.aclose()
@@ -1106,41 +1104,22 @@ async def test_closing_a_sandbox_whose_handshake_never_completed_terminates(
     assert isinstance(settled[0], BaseException)
     assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
     assert registry.live_count == 0
-    assert hub.handlers == {}
-
-
-class _ShmCreationRecordingHub(ZMQHub):
-    """The real transport, recording every segment the sandbox announces."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.created_purposes: dict[str, str] = {}
-
-    def register(
-        self, task_id: str, handler: Callable[[BoundaryMessage], None]
-    ) -> SandboxPeerCapability:
-        def _recording(msg: BoundaryMessage) -> None:
-            if msg.get("type") == "shm_created":
-                self.created_purposes[str(msg["uid"])] = str(msg["purpose"])
-            handler(msg)
-
-        return super().register(task_id, _recording)
+    assert not channel.is_open
 
 
 async def _live_sandbox(
     runtime_root: Path,
-    hub: ZMQHub,
     registry: ProcessRegistry,
     *,
+    context_id: ContextId = _CONTEXT_ID,
     process_boundary: ResolvedProcessBoundary | None = None,
-    shared_blob_owners_root: Path | None = None,
 ) -> SandboxProcess:
     runtime_root.mkdir(parents=True, exist_ok=True)
     boundary = process_boundary or _managed_boundary()
     prepared = await compile_sandbox_process_launch(
         process_registry=registry,
         workdir=runtime_root,
-        context_id=_CONTEXT_ID,
+        context_id=context_id,
         run_id=_RUN_ID,
         boundary=boundary,
         runtime_root=runtime_root / "runtime",
@@ -1164,12 +1143,10 @@ async def _live_sandbox(
             media_inputs_root=(runtime_root / "runtime") / "media-inputs",
             workdir=runtime_root,
             private_root=runtime_root / ".perdura",
-            shared_blob_owners_root=shared_blob_owners_root,
-            context_id=_CONTEXT_ID,
+            context_id=context_id,
             run_id=_RUN_ID,
             security_config=SecurityConfig(sandbox_silence_timeout=30.0),
             runtime_identity=_TASK_ID,
-            zmq_hub=hub,
             silence_timeout=30.0,
             process_boundary=boundary,
             process_registry=registry,
@@ -1182,42 +1159,11 @@ async def _live_sandbox(
     )
 
 
-async def test_successful_sandbox_close_retires_its_allocation_domain(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, process_registry: ProcessRegistry
-) -> None:
-    owners = tmp_path / "owners"
-    hub = ZMQHub()
-    sandbox = await _live_sandbox(
-        tmp_path / "live", hub, process_registry, shared_blob_owners_root=owners
-    )
-    try:
-        for _ in range(2):
-            await sandbox.start()
-            assert len(tuple(owners.iterdir())) == 1
-            await sandbox.aclose()
-            assert sandbox.lifecycle_state is SandboxProcessState.CLOSED
-            assert tuple(owners.iterdir()) == ()
-    finally:
-        await sandbox.aclose()
-        await hub.stop()
-
-
-class _DeterminismSyscalls:
-    """The kernel edge a plain Step reaches: its per-Step entropy."""
+class _PlainSandboxSyscalls:
+    """No-op syscall edge for code that makes no external calls."""
 
     async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
-        match str(request.name):
-            case "entropy.bytes":
-                requested = int(request.arguments["n"])
-                value: dict[str, object] = {
-                    "data_b64": base64.b64encode(bytes(requested)).decode("ascii")
-                }
-            case other:
-                raise AssertionError(f"unexpected syscall from a plain Step: {other}")
-        return SandboxSyscallReply(
-            operation_id=request.operation_id,
-            outcome=RecordedSyscallSuccess(result=SyscallResult(value=value)),
-        )
+        raise AssertionError(f"unexpected syscall from plain code: {request.name}")
 
     async def record_resolved_writes(
         self,
@@ -1229,16 +1175,674 @@ class _DeterminismSyscalls:
         del step_id, deadline_at, writes
 
 
-def _segment_exists(uid: str) -> bool:
-    shm_name, _, _ = decode_uid(uid)
-    try:
-        segment = open_shared_memory(
-            name=shm_name, namespace=shm_name.rsplit("_", 1)[0]
+def _code_run_context(
+    context_id: ContextId, root: Path
+) -> Callable[[], Awaitable[CodeRunContextBinding]]:
+    """A fixed ``me`` binding for CodeRuns started outside a Context host."""
+
+    async def binding() -> CodeRunContextBinding:
+        return CodeRunContextBinding(
+            context_id=context_id,
+            instructions="",
+            workspace=root,
+            agentdir=root,
+            userdir=root,
+            dashboard_channel_id=operator_channel_id(context_id),
         )
-    except FileNotFoundError:
-        return False
-    segment.close()
-    return True
+
+    return binding
+
+
+async def test_native_code_submission_settles_through_the_live_sandbox(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    owner = ContextId("personal")
+    root = tmp_path / "instance"
+    sandbox = await _live_sandbox(tmp_path / "code", process_registry, context_id=owner)
+    entered = anyio.Event()
+    release = anyio.Event()
+    origins: list[CodeRunOperationOrigin] = []
+
+    class GatedSend:
+        async def __call__(
+            self,
+            request: SyscallRequest,
+            *,
+            operation_id: OperationId,
+            origin: CodeRunOperationOrigin,
+            entry: EffectEntry,
+        ) -> RecordedSyscallSuccess:
+            await entry.start(None)
+            if request.name == ContextHostOperation.SEND:
+                if not entered.is_set():
+                    origins.append(origin)
+                    entered.set()
+                    await release.wait()
+                    # The gated send only has to stay in flight; the Context
+                    # it names is not authorized for it at this point.
+                    return RecordedSyscallSuccess(
+                        result=SyscallResult(value={"message_id": "gated"})
+                    )
+                message_id = await opened.conversation.send_from_code_operation(
+                    owner,
+                    origin,
+                    operation_id,
+                    ContextSendRequest.model_validate(request.arguments),
+                )
+                return RecordedSyscallSuccess(
+                    result=SyscallResult(value={"message_id": str(message_id)})
+                )
+            raise AssertionError(f"unexpected syscall name={request.name!r}")
+
+    values = FilesystemPythonValueRepository(context_store_root(root, owner))
+    released = anyio.Event()
+
+    @asynccontextmanager
+    async def resident(
+        first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[CallbackCodeRuns]:
+        assert first_submission.context_id == file_policy.context_id == owner
+        try:
+            await sandbox.start()
+            yield CallbackCodeRuns(
+                ResidentCodeRunExecutor(
+                    first_submission.context_id,
+                    sandbox,
+                    values,
+                    lambda: OccurredAt(time.time()),
+                    _code_run_context(owner, root),
+                )
+            )
+        finally:
+            with anyio.CancelScope(shield=True):
+                await sandbox.aclose()
+                released.set()
+
+    try:
+        async with native_external_runs(root) as opened:
+            contexts = opened.contexts
+            created = await opened.client.post(
+                "/api/v1/contexts",
+                headers={"Idempotency-Key": "sandbox-invoice-handoff"},
+                json={
+                    "instructions": "Invoices",
+                    "spec": {"model_id": "model", "mcp_servers": []},
+                },
+            )
+            assert created.status_code == 200, created.text
+            workspace = ContextCreated.model_validate_json(created.content).context_id
+            sandbox.bind_python_value_repository(values)
+            sandbox.set_syscall_handler(
+                ContextEffects(
+                    context_id=owner,
+                    contexts=contexts,
+                    running=RunningEffects(),
+                    carry_out=GatedSend(),
+                    registry=PluginRegistry(),
+                    grants=HostApprovalGrants(),
+                    values=values,
+                    clock=lambda: OccurredAt(time.time()),
+                )
+            )
+
+            code_submitted = anyio.Event()
+            inference_ids: list[OperationId] = []
+            route_inferences: list[OperationId] = []
+            route_anchor = MessageId("dashboard-invoice-handoff")
+
+            async def infer(
+                context_id: ContextId, execution: InferenceExecution
+            ) -> None:
+                state = await view_context(contexts, context_id)
+                origin = execution.admission.origin
+                if execution.admission.maintenance:
+                    maintained = await submit_model_code(
+                        opened.commands,
+                        context_id=owner,
+                        inference_id=origin.operation_id,
+                        inference_origin=origin,
+                        maintenance=True,
+                        goal_revision=state.goal_revision,
+                        completion=ModelCompletion(
+                            usage=UsageMetrics(),
+                            finish_reason="tool_calls",
+                            tool_calls=(
+                                ModelToolCall(
+                                    name="code",
+                                    call_id="edit-history",
+                                    arguments={
+                                        "code": "'The invoice is still under review.'"
+                                    },
+                                ),
+                            ),
+                        ),
+                        occurred_at=OccurredAt(time.time()),
+                        admission_deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        turn=0,
+                    )
+                    # The inference waits for its code, then ends on a turn
+                    # without a call; that end publishes the revision.
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while not any(
+                            item.claim.code_run_id == maintained.code_run_id
+                            for item in (
+                                await view_context(contexts, owner)
+                            ).code_run_ends
+                        ):
+                            await anyio.sleep(0.05)
+                    await record_inference_end(
+                        opened.commands,
+                        context_id=owner,
+                        inference_id=origin.operation_id,
+                        inference_origin=origin,
+                        goal_revision=state.goal_revision,
+                        completion=ModelCompletion(
+                            content="Curated.",
+                            usage=UsageMetrics(),
+                            finish_reason="stop",
+                        ),
+                        occurred_at=OccurredAt(time.time()),
+                        admission_deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        turn=1,
+                    )
+                    return
+                assert state.running_code
+                assert not release.is_set()
+                if origin.input_message_id == route_anchor:
+                    now = OccurredAt(time.time())
+                    await submit_model_code(
+                        opened.commands,
+                        context_id=owner,
+                        inference_id=origin.operation_id,
+                        inference_origin=origin,
+                        goal_revision=state.goal_revision,
+                        completion=ModelCompletion(
+                            usage=UsageMetrics(),
+                            finish_reason="tool_calls",
+                            tool_calls=(
+                                ModelToolCall(
+                                    name="code",
+                                    call_id="call-judgment",
+                                    arguments={
+                                        "code": (
+                                            "from perdura.abi.tool.agent_handle import AgentHandle\n"
+                                            f"target = AgentHandle(context_id={str(workspace)!r})\n"
+                                            "receipt = await target.send('Check the invoice')\n"
+                                            "assert receipt\n"
+                                            "raise NeedsDecision('Pick an invoice')"
+                                        )
+                                    },
+                                ),
+                            ),
+                        ),
+                        occurred_at=now,
+                        admission_deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        conversation_anchor=origin.input_message_id,
+                    )
+                    route_inferences.append(origin.operation_id)
+                    code_submitted.set()
+                    return
+                prompt = state.ask(
+                    lambda rows: render_inference_prompt(rows, execution, origin)
+                ).snapshot
+                assert prompt.context_segments is not None
+                assert "How is the task going?" in "".join(prompt.context_segments.tail)
+                assert prompt.current_inbox_message_ids == (origin.input_message_id,)
+                inference_ids.append(origin.operation_id)
+                # Ending the inference ends this call: the supervisor stops an
+                # execution once its inference is terminal.
+                await record_inference_end(
+                    opened.commands,
+                    context_id=owner,
+                    inference_id=origin.operation_id,
+                    goal_revision=state.goal_revision,
+                    completion=ModelCompletion(
+                        content="Still working",
+                        finish_reason="stop",
+                        usage=UsageMetrics(),
+                    ),
+                    occurred_at=OccurredAt(time.time()),
+                    admission_deadline=create_local_deadline(
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    ),
+                    inference_origin=origin,
+                )
+
+            async with build_native_scheduler(
+                contexts,
+                root,
+                owner=owner,
+                code_runtime_factory=resident,
+                execute_inference=infer,
+            ) as supervisor:
+                await supervisor.start(owner)
+                now = OccurredAt(time.time())
+                receipt = await submit_model_code(
+                    opened.commands,
+                    context_id=owner,
+                    inference_id=OperationId("inference-code"),
+                    goal_revision=0,
+                    completion=ModelCompletion(
+                        usage=UsageMetrics(),
+                        finish_reason="tool_calls",
+                        tool_calls=(
+                            ModelToolCall(
+                                name="code",
+                                call_id="call-code",
+                                arguments={
+                                    "code": (
+                                        "from perdura.abi.tool.agent_handle import AgentHandle\n"
+                                        f"target = AgentHandle(context_id={str(workspace)!r})\n"
+                                        "await target.send('Prepare the invoice')\n"
+                                        "42"
+                                    )
+                                },
+                            ),
+                        ),
+                    ),
+                    occurred_at=now,
+                    admission_deadline=create_local_deadline(
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    ),
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+                current = await view_context(contexts, owner)
+                assert current.running_code
+                assert current.running_code[0].code_run_id == receipt.code_run_id
+                assert origins == [
+                    CodeRunOperationOrigin(
+                        claim_message_id=current.running_code[0].claim_id
+                    )
+                ]
+                assert not current.code_run_ends
+                anchor = MessageId("dashboard-code-status-request")
+                await opened.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId("dashboard-code-status"),
+                        name=POST_MESSAGE,
+                        data=new_post(
+                            anchor,
+                            channel_id=operator_channel_id(owner),
+                            sender=dashboard_endpoint_id(owner),
+                            says="How is the task going?",
+                            at=OccurredAt(time.time()),
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                await opened.conversation.dispatch_pending_context_conversation(owner)
+                subscription = contexts.subscribe(owner)
+                try:
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while True:
+                            replied = await view_context(contexts, owner)
+                            answered = [
+                                fact
+                                for fact in replied.inference_facts
+                                if inference_ids
+                                and fact.inference_id
+                                == InferenceAddress(str(inference_ids[0]))
+                                and fact.settled_at is not None
+                            ]
+                            if answered:
+                                break
+                            await subscription.receive()
+                finally:
+                    await subscription.aclose()
+                await opened.conversation.dispatch_pending_context_conversation(owner)
+                replied = await view_context(contexts, owner)
+                assert answered[0].phase is RunPhase.SUCCEEDED
+                assert replied.inferences_reading(anchor)
+                await opened.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId("dashboard-invoice-handoff"),
+                        name=POST_MESSAGE,
+                        data=new_post(
+                            route_anchor,
+                            channel_id=operator_channel_id(owner),
+                            sender=dashboard_endpoint_id(owner),
+                            says="Check an invoice",
+                            at=OccurredAt(time.time()),
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                await opened.conversation.dispatch_pending_context_conversation(owner)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await code_submitted.wait()
+                assert not release.is_set()
+                subscription = contexts.subscribe(owner)
+                try:
+                    release.set()
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while True:
+                            state = await view_context(contexts, owner)
+                            if len(state.code_run_ends) == 2:
+                                break
+                            await subscription.receive()
+                finally:
+                    await subscription.aclose()
+                subscription = contexts.subscribe(owner)
+                try:
+                    await request_maintenance(
+                        opened.commands,
+                        context_id=owner,
+                        request_id=MessageId("invoice-maintenance"),
+                        reason="The invoice was routed",
+                        occurred_at=OccurredAt(time.time()),
+                        deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                    )
+                    await opened.conversation.reconcile_idle_maintenance(
+                        owner, OccurredAt(time.time() + 3600)
+                    )
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while not (
+                            await view_context(contexts, owner)
+                        ).sections.head.published_version:
+                            await subscription.receive()
+                finally:
+                    await subscription.aclose()
+            assert released.is_set()
+        async with native_external_runs(root, recover=True) as recovered:
+            state = await view_context(recovered.contexts, owner)
+            submission = await read_model_inference(
+                recovered.contexts,
+                context_id=owner,
+                inference_id=OperationId("inference-code"),
+            )
+            assert submission is not None
+            assert submission.receipt == receipt
+            assert submission.completion.tool_calls[0].call_id == "call-code"
+            reply = await read_model_inference(
+                recovered.contexts,
+                context_id=owner,
+                inference_id=inference_ids[0],
+            )
+            assert reply is not None
+            assert reply.receipt is None
+            assert reply.completion.content == "Still working"
+            # The model's text is its own: nothing answers the request.
+            assert not any(item.reply_to == anchor for item in state.messages)
+            assert [note.text for note in state.notes] == [
+                "Still working",
+                "Curated.",
+            ]
+            # The two released CodeRuns run at once, so either may settle first.
+            *released_runs, maintenance = state.code_run_ends
+            (settlement,) = (
+                item
+                for item in released_runs
+                if item.claim.code_run_id == receipt.code_run_id
+            )
+            (judgment,) = (item for item in released_runs if item is not settlement)
+            assert maintenance.outcome is CodeRunOutcome.SUCCEEDED, maintenance.detail
+            assert maintenance.value_excerpt == repr(
+                "The invoice is still under review."
+            )
+            assert state.sections.head.published_version > 0
+            assert any(
+                str(route_anchor) in item.sources for item in state.sections.tail
+            )
+            for terminal in (settlement, judgment):
+                (sent,) = tuple(
+                    record
+                    for record in state.operations
+                    if record.request.name == ContextHostOperation.SEND
+                    and record.origin
+                    == CodeRunOperationOrigin(claim_message_id=terminal.claim.claim_id)
+                )
+                assert sent.run_id is None
+                assert sent.outcome is OperationOutcome.SUCCEEDED
+            route = await read_model_inference(
+                recovered.contexts, context_id=owner, inference_id=route_inferences[0]
+            )
+            assert route is not None and route.receipt is not None
+            (handoff_record,) = tuple(
+                record
+                for record in state.operations
+                if record.request.name == ContextHostOperation.SEND
+                and record.origin
+                == CodeRunOperationOrigin(claim_message_id=judgment.claim.claim_id)
+            )
+            assert handoff_record.origin == CodeRunOperationOrigin(
+                claim_message_id=judgment.claim.claim_id
+            )
+            assert handoff_record.outcome is OperationOutcome.SUCCEEDED
+            assert judgment.claim.code_run_id == route.receipt.code_run_id
+            target = await view_context(recovered.contexts, workspace)
+            assert handoff_record.result is not None
+            send_result = handoff_record.result.value
+            assert isinstance(send_result, dict) and isinstance(
+                send_result.get("message_id"), str
+            )
+            posted_handoff = target.message(MessageId(str(send_result["message_id"])))
+            assert posted_handoff.sender_endpoint_id == context_endpoint_id(owner)
+            assert posted_handoff.content == TextMessageContent(
+                kind=MessageContentKind.TEXT, text="Check the invoice"
+            )
+            assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
+            assert judgment.conversation_reply_to == route_anchor
+            assert settlement.claim.code_run_id == receipt.code_run_id
+            assert settlement.outcome is CodeRunOutcome.SUCCEEDED
+            assert isinstance(settlement.result, PythonValueRef)
+            assert materialize_python_value(values.read(settlement.result)) == 42
+    finally:
+        await sandbox.aclose()
+
+
+async def test_managed_code_reuses_one_live_python_process(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    sandbox = await _live_sandbox(tmp_path / "code", process_registry)
+    sandbox.set_syscall_handler(_PlainSandboxSyscalls())
+    try:
+        await sandbox.start()
+        pid = sandbox.pid
+        assert pid is not None
+        context = await _code_run_context(_CONTEXT_ID, tmp_path)()
+        initializing = sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("initialize"),
+                ordinal=0,
+            ),
+            canonical_code=(
+                "import asyncio\n"
+                "values = await asyncio.gather(\n"
+                "    asyncio.sleep(0, result=args['initial']), asyncio.sleep(0, result=2)\n"
+                ")\n"
+                "len(values)\n"
+            ),
+            context=context,
+            code_preparation=CodeRuntimePreparation(
+                args=encoded_python_value({"initial": 40})
+            ),
+        )
+        reusing = sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("reuse"),
+                ordinal=1,
+            ),
+            canonical_code=(
+                "await asyncio.sleep(0, result=sum(values) + args['offset'])\n"
+            ),
+            context=context,
+            code_preparation=CodeRuntimePreparation(
+                args=encoded_python_value({"offset": 1})
+            ),
+        )
+        initialized = await initializing
+        reused = await reusing
+        assert initialized.exit is CodeRunExit.SUCCEEDED
+        assert materialize_python_value(initialized.value) == 2
+        assert reused.exit is CodeRunExit.SUCCEEDED
+        assert materialize_python_value(reused.value) == 43
+        next_code = await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("inputs-are-per-code-run"),
+                ordinal=2,
+            ),
+            canonical_code="assert args == {}\nsum(values)",
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=context,
+        )
+        assert next_code.exit is CodeRunExit.SUCCEEDED
+        assert materialize_python_value(next_code.value) == 42
+        values = FilesystemPythonValueRepository(tmp_path / "values")
+        identity = CodeRunId("read-resident-values")
+        judgment_id = CodeRunId("request-judgment")
+        programs = {
+            identity: "sum(values) * args['factor']",
+            judgment_id: (
+                "raise NeedsDecision('Choose an invoice', evidence=['invoice-v1'])"
+            ),
+        }
+
+        execute = ResidentCodeRunExecutor(
+            _CONTEXT_ID,
+            sandbox,
+            values,
+            lambda: OccurredAt(time.time()),
+            _code_run_context(_CONTEXT_ID, tmp_path),
+        )
+        settlement = await execute(
+            CodeRunSubmission(
+                context_id=_CONTEXT_ID,
+                code_run_id=identity,
+                canonical_code=programs[identity],
+                inputs=CodeRuntimePreparation(args=encoded_python_value({"factor": 2})),
+            ),
+            CodeRunClaim(
+                context_id=_CONTEXT_ID,
+                code_run_id=identity,
+                claim_id=MessageId("read-resident-values-claimed"),
+            ),
+        )
+        assert settlement.outcome is CodeRunOutcome.SUCCEEDED
+        assert isinstance(settlement.result, PythonValueRef)
+        assert materialize_python_value(values.read(settlement.result)) == 84
+        judgment = await execute(
+            CodeRunSubmission(
+                context_id=_CONTEXT_ID,
+                code_run_id=judgment_id,
+                canonical_code=programs[judgment_id],
+                inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+            ),
+            CodeRunClaim(
+                context_id=_CONTEXT_ID,
+                code_run_id=judgment_id,
+                claim_id=MessageId("judgment-claimed"),
+            ),
+        )
+        assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
+        assert judgment.decision is not None
+        assert judgment.decision.reason == "Choose an invoice"
+        assert judgment.decision.evidence == (MessageId("invoice-v1"),)
+        assert sandbox.pid == pid
+        checkpoint = await sandbox.dump_current_task_namespace()
+        assert checkpoint is not None
+        generation = decode_generation(checkpoint)
+        assert not generation.handle_bindings
+        await sandbox.aclose()
+
+        restored = await _live_sandbox(tmp_path / "restored", process_registry)
+        restored.set_syscall_handler(_PlainSandboxSyscalls())
+        try:
+            await restored.start()
+            await restored.restore_current_task_namespace(
+                encode_namespace_restore(generation, handles=())
+            )
+            recovered = await restored.run_code(
+                submission=SandboxSubmission(
+                    kind=SandboxSubmissionKind.CODE_RESOURCE,
+                    token=SubmissionToken("recover"),
+                    ordinal=0,
+                ),
+                canonical_code="sum(values)\n",
+                context=await _code_run_context(_CONTEXT_ID, tmp_path)(),
+                code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            )
+            assert recovered.exit is CodeRunExit.SUCCEEDED
+            assert materialize_python_value(recovered.value) == 42
+        finally:
+            await restored.aclose()
+    finally:
+        await sandbox.aclose()
+
+
+async def test_a_death_between_turns_names_the_code_that_ran_last(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    root = tmp_path / "code"
+    sandbox = await _live_sandbox(root, process_registry)
+    sandbox.set_syscall_handler(_PlainSandboxSyscalls())
+    core_dump_root(root / "runtime", _TASK_ID).mkdir(parents=True)
+    # The second code only wakes the first and waits, so the first runs last. The
+    # two start in no promised order: the second waits until the first can be woken.
+    sources = {
+        "resumed-last": """\
+import asyncio
+import contextvars
+import signal
+woken = asyncio.Event()
+await woken.wait()
+asyncio.get_running_loop().call_soon(
+    signal.raise_signal, signal.SIGABRT, context=contextvars.Context()
+)
+await asyncio.Event().wait()
+""",
+        "started-last": """\
+import asyncio
+while "woken" not in globals():
+    await asyncio.sleep(0.01)
+woken.set()
+await asyncio.Event().wait()
+""",
+    }
+    try:
+        await sandbox.start()
+        context = await _code_run_context(_CONTEXT_ID, tmp_path)()
+        outcomes = await asyncio.gather(
+            *(
+                sandbox.run_code(
+                    submission=SandboxSubmission(
+                        kind=SandboxSubmissionKind.CODE_RESOURCE,
+                        token=SubmissionToken(name),
+                        ordinal=ordinal,
+                    ),
+                    canonical_code=source,
+                    context=context.model_copy(update={"code_run_id": name}),
+                    code_preparation=CodeRuntimePreparation(
+                        args=encoded_python_value({})
+                    ),
+                )
+                for ordinal, (name, source) in enumerate(sources.items())
+            ),
+            return_exceptions=True,
+        )
+    finally:
+        await sandbox.aclose()
+
+    assert all(isinstance(outcome, SandboxCrashError) for outcome in outcomes), outcomes
+    dump = CoreDump.model_validate_json(
+        core_dump_path(root / "runtime", _TASK_ID).read_text(encoding="utf-8")
+    )
+    assert dump.code_run_id == "resumed-last"
+    assert dump.traceback is not None
+    assert "<coderun:resumed-last>" in dump.traceback
 
 
 @pytest.mark.parametrize(
@@ -1253,79 +1857,250 @@ def _segment_exists(uid: str) -> bool:
         ),
     ],
 )
-@pytest.mark.parametrize("blob_namespace", ["A" * 22, "A-_" * 7 + "A"])
-async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
-    tmp_path: Path,
-    process_registry: ProcessRegistry,
-    strict: bool,
-    blob_namespace: str,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_large_values_cross_whole_in_every_direction(
+    tmp_path: Path, process_registry: ProcessRegistry, strict: bool
 ) -> None:
-    """Each Step's namespace generation and finish payload leave no segment behind.
+    """Arguments, a returned value, a dump and a restore, each above the buffers."""
 
-    A live Task produces one namespace-generation segment per snapshot and one
-    finish-payload segment per return. Once the host has read one, nothing may
-    keep it alive until the process closes, or a long Task exhausts the shared
-    memory filesystem.
-    """
-
-    random_token = secrets.token_urlsafe
-
-    def task_token(nbytes: int | None = None) -> str:
-        return blob_namespace if nbytes == 16 else random_token(nbytes)
-
-    monkeypatch.setattr(secrets, "token_urlsafe", task_token)
-    hub = _ShmCreationRecordingHub()
     sandbox = await _live_sandbox(
         tmp_path / "live",
-        hub,
         process_registry,
         process_boundary=SHARED_LOOPBACK_BOUNDARY if strict else None,
     )
-    sandbox.set_syscall_handler(_DeterminismSyscalls())
+    sandbox.set_syscall_handler(_PlainSandboxSyscalls())
+    context = await _code_run_context(_CONTEXT_ID, tmp_path)()
+    large = bytes(range(256)) * (16 * 1024)
+
+    async def run(token: str, code: str, args: dict[str, object]) -> object | None:
+        ended = await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken(token),
+                ordinal=0,
+            ),
+            canonical_code=code,
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value(args)),
+            context=context,
+        )
+        assert ended.exit is CodeRunExit.SUCCEEDED, ended.detail
+        return None if ended.value is None else materialize_python_value(ended.value)
+
     try:
         await sandbox.start()
-        await sandbox.exec_step(
-            step_id=StepId("step-bind"),
-            step_index=StepSeq(0),
-            canonical_code="value = 41\nresult = value + 1\n",
-            first_operation_ordinal=2,
-            deadline_at=OccurredAt(time.time() + 60.0),
-            kill_at=OccurredAt(time.time() + 60.0),
+        bound = await run(
+            "bind", "data = bytearray(args['data'])\nbytes(data)\n", {"data": large}
         )
-        first_snapshot = await sandbox.dump_current_task_namespace()
-        finishing = await sandbox.exec_step(
-            step_id=StepId("step-return"),
-            step_index=StepSeq(1),
-            canonical_code="return result\n",
-            first_operation_ordinal=2,
-            deadline_at=OccurredAt(time.time() + 60.0),
-            kill_at=OccurredAt(time.time() + 60.0),
-        )
-        second_snapshot = await sandbox.dump_current_task_namespace()
-        surviving = {
-            uid: purpose
-            for uid, purpose in hub.created_purposes.items()
-            if _segment_exists(uid)
+        first = decode_generation(await sandbox.dump_current_task_namespace())
+        held = {
+            NamespacePayloadChecksum(sha256(buffer).hexdigest())
+            for buffer in first.value_graph_buffers
+            if isinstance(buffer, bytes)
         }
-        announced = sorted(hub.created_purposes.values())
+        second = decode_generation(
+            await sandbox.dump_current_task_namespace(held_buffers=frozenset(held))
+        )
+        await run("change", "data[:] = b''\n", {})
+        await sandbox.restore_current_task_namespace(
+            encode_namespace_restore(first, handles=())
+        )
+        restored = await run("read", "bytes(data)\n", {})
     finally:
         await sandbox.aclose()
-        await hub.stop()
 
-    assert isinstance(finishing, SandboxFinishOutcome)
-    assert materialize_python_value(finishing.return_value) == 42
-    assert first_snapshot is not None
-    assert second_snapshot is not None
-    assert announced == [
-        "finish_payload",
-        "namespace_generation",
-        "namespace_generation",
-    ]
-    assert surviving == {}
+    assert bound == large
+    assert restored == large
+    # A part of the value graph is a pickle, which holds the value's own bytes.
+    assert any(
+        isinstance(buffer, bytes) and large in buffer
+        for buffer in first.value_graph_buffers
+    )
+    assert all(
+        isinstance(buffer, HeldNamespaceBuffer) for buffer in second.value_graph_buffers
+    )
 
 
-pytestmark = [
-    pytest.mark.asyncio(loop_scope="session"),
-    pytest.mark.contract_family("runtime.sandbox"),
-]
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest.mark.parametrize(
+    ("handle_source", "result"),
+    [
+        pytest.param(
+            "from perdura.plugins.builtin.web.driver import WebDownloadHandle\n"
+            "handle = WebDownloadHandle(operation_id='shared-operation', download_id='download')",
+            "/tmp/download",
+            id="download",
+        ),
+        pytest.param(
+            "from perdura.plugins.builtin.shell.driver import ShellInvocationHandle\n"
+            "handle = ShellInvocationHandle(operation_id='shared-operation', invocation_id='shell')",
+            {"stdout": "42", "stderr": "", "exit_code": 0},
+            id="shell",
+        ),
+    ],
+)
+async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    handle_source: str,
+    result: str | dict[str, str | int],
+) -> None:
+    sandbox = await _live_sandbox(tmp_path / "code", process_registry)
+    reads: list[SandboxSyscallRequest] = []
+    release = anyio.Event()
+
+    class SharedResult(_PlainSandboxSyscalls):
+        async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
+            if request.name == "tool.result":
+                return SandboxSyscallReply(
+                    operation_id=request.operation_id,
+                    outcome=RecordedSyscallSuccess(result=SyscallResult(value=None)),
+                )
+            if request.name != "operation.result.read":
+                return await super().__call__(request)
+            reads.append(request)
+            if len(reads) == 3:
+                release.set()
+            assert request.arguments["settle_seconds"] is None
+            await release.wait()
+            value = {"kind": "succeeded", "result": {"value": result}}
+            return SandboxSyscallReply(
+                operation_id=request.operation_id,
+                outcome=RecordedSyscallSuccess(result=SyscallResult(value=value)),
+            )
+
+    sandbox.set_syscall_handler(SharedResult())
+    try:
+        await sandbox.start()
+        outcome = await sandbox.run_code(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("two-handle-waiters"),
+                ordinal=0,
+            ),
+            canonical_code=f"""\
+import asyncio
+{handle_source}
+
+async def wait(started):
+    started.set()
+    return await handle
+
+first_started = asyncio.Event()
+second_started = asyncio.Event()
+first = asyncio.create_task(wait(first_started))
+second = asyncio.create_task(wait(second_started))
+await first_started.wait()
+await second_started.wait()
+first.cancel()
+try:
+    await first
+except asyncio.CancelledError:
+    pass
+else:
+    raise AssertionError("The first wait was not cancelled")
+
+# A third waiter starts after the cancellation; its read releases the result.
+third = asyncio.create_task(wait(asyncio.Event()))
+value = await second
+assert await third == value
+value
+""",
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            context=await _code_run_context(_CONTEXT_ID, tmp_path)(),
+        )
+        assert outcome.exit is CodeRunExit.SUCCEEDED, outcome.detail
+        assert materialize_python_value(outcome.value) == result
+        assert all(read.arguments["settle_seconds"] is None for read in reads)
+        assert {read.arguments["operation_id"] for read in reads} == {
+            "shared-operation"
+        }
+        assert len({read.operation_id for read in reads}) == 3
+    finally:
+        release.set()
+        await sandbox.aclose()
+
+
+async def _run_plain_code(sandbox: SandboxProcess, root: Path, code: str) -> object:
+    ended = await sandbox.run_code(
+        submission=SandboxSubmission(
+            kind=SandboxSubmissionKind.CODE_RESOURCE,
+            token=SubmissionToken("plain"),
+            ordinal=0,
+        ),
+        canonical_code=code,
+        code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+        context=await _code_run_context(_CONTEXT_ID, root)(),
+    )
+    assert ended.exit is CodeRunExit.SUCCEEDED, ended.detail
+    return None if ended.value is None else materialize_python_value(ended.value)
+
+
+async def test_a_closed_sandbox_starts_again_as_a_fresh_process(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    sandbox = await _live_sandbox(tmp_path / "live", process_registry)
+    sandbox.set_syscall_handler(_PlainSandboxSyscalls())
+    pids: list[object] = []
+    for _ in range(2):
+        await sandbox.start()
+        try:
+            pids.append(
+                await _run_plain_code(
+                    sandbox,
+                    tmp_path,
+                    "assert 'kept' not in globals()\n"
+                    "import os\nkept = os.getpid()\nkept\n",
+                )
+            )
+        finally:
+            await sandbox.aclose()
+
+    assert None not in pids
+    assert pids[0] != pids[1]
+    assert process_registry.live_count == 0
+
+
+# Agent code finds the endpoint its process inherited and writes to it itself.
+_WRITES_ITS_OWN_FRAME = """
+import os, stat, struct
+frame = {frame}
+for descriptor in range(256):
+    try:
+        if stat.S_ISSOCK(os.fstat(descriptor).st_mode):
+            os.write(descriptor, frame)
+    except OSError:
+        pass
+while True:
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    "frame",
+    (
+        "struct.pack('>QQ', 1 << 63, 0)",
+        "struct.pack('>QQ', 2, 1 << 63) + b'{}'",
+        'struct.pack(\'>QQ\', 37, 1) + b\'{"type": "other", "attachments": [1]}\'',
+    ),
+    ids=("text", "attachment", "kind"),
+)
+async def test_a_frame_the_host_never_asked_for_ends_only_its_sandbox(
+    tmp_path: Path, process_registry: ProcessRegistry, frame: str
+) -> None:
+    hostile = await _live_sandbox(tmp_path / "hostile", process_registry)
+    other = await _live_sandbox(tmp_path / "other", process_registry)
+    try:
+        for sandbox in (hostile, other):
+            sandbox.set_syscall_handler(_PlainSandboxSyscalls())
+            await sandbox.start()
+
+        with pytest.raises(SandboxCrashError, match="cannot accept what it sent"):
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await _run_plain_code(
+                    hostile, tmp_path, _WRITES_ITS_OWN_FRAME.format(frame=frame)
+                )
+        assert await _run_plain_code(other, tmp_path, "6 * 7\n") == 42
+    finally:
+        await hostile.aclose()
+        await other.aclose()

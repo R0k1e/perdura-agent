@@ -1,16 +1,20 @@
 """Prepare canonical Channel authority and immutable external delivery targets."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Protocol
+from urllib.parse import urlencode
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
-from perdura.abi.plugin.gateway import IMOperationPort, gateway_profile_id
+from perdura.abi.plugin.gateway import gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_owner
 from perdura.abi.plugin.messaging_identity import (
     owns_setup_counterpart,
     resolve_bound_im_account,
 )
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
     MessagingAccountPermissionObject,
@@ -20,11 +24,11 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.outside_conversations import RequesterConversation
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
 from perdura.app.secret_operations import SecretOperationPort
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.message_commands import DirectDeliveryTarget
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
@@ -37,19 +41,53 @@ from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
 )
-from perdura.kernel.communication.queries import channel_by_id, message_by_id
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     EndpointId,
+    InstanceId,
+    MessageId,
     PluginName,
-    RunId,
+    SecretRevision,
 )
 
 
+@dataclass(frozen=True)
+class StepChannelTargetAuthority:
+    """The sender is the Step whose kernel context this is."""
+
+    ctx: StepKernelCtx
+
+    @property
+    def instance_id(self) -> InstanceId:
+        return self.ctx.instance_id
+
+    def bound_account(
+        self, *, owner: IMProfileOwner, platform: str, name: str
+    ) -> MessagingAccountPermissionObject:
+        return resolve_bound_im_account(
+            self.ctx, owner=owner, platform=platform, name=name
+        )
+
+    async def owns_counterpart(
+        self, account: MessagingAccountPermissionObject, counterpart_id: str
+    ) -> bool:
+        return await owns_setup_counterpart(self.ctx, account, counterpart_id)
+
+
+def context_secret_revisions(state: ContextNow) -> dict[str, SecretRevision]:
+    """The Context's current secret bindings by name."""
+
+    return {
+        str(item.name): item.revision
+        for item in state.record.declarations.secret_bindings
+    }
+
+
 async def channel_target_requirements(
-    ctx: StepKernelCtx,
+    authority: StepChannelTargetAuthority,
     *,
     channel_owner: ContextId,
     channel_id: ChannelId,
@@ -64,7 +102,9 @@ async def channel_target_requirements(
 ]:
     channel = PermissionRequirement(
         object=ChannelPermissionObject(
-            instance_id=ctx.instance_id, context_id=channel_owner, channel_id=channel_id
+            instance_id=authority.instance_id,
+            context_id=channel_owner,
+            channel_id=channel_id,
         ),
         level=level,
     )
@@ -91,8 +131,7 @@ async def channel_target_requirements(
                 raise PermissionError(
                     "External counterpart has no canonical account owner"
                 )
-            account = resolve_bound_im_account(
-                ctx,
+            account = authority.bound_account(
                 owner=descriptor.profile_owner,
                 platform=descriptor.platform,
                 name=descriptor.connection,
@@ -109,7 +148,7 @@ async def channel_target_requirements(
                 )
             counterpart = PermissionRequirement(
                 object=MessagingCounterpartPermissionObject(
-                    instance_id=ctx.instance_id,
+                    instance_id=authority.instance_id,
                     account=account,
                     counterpart_kind=MessagingCounterpartKind.CHAT,
                     counterpart_id=descriptor.session,
@@ -117,7 +156,7 @@ async def channel_target_requirements(
                 level=level,
             )
             requirements.append(counterpart)
-            if await owns_setup_counterpart(ctx, account, descriptor.session):
+            if await authority.owns_counterpart(account, descriptor.session):
                 ownership.append(counterpart)
             binding = PreparedAccountDeliveryBinding(account=account)
         targets.append(
@@ -148,84 +187,93 @@ class PreparedRequesterApprovalRoute:
     members: tuple[EndpointId, ...]
 
 
+@dataclass(frozen=True)
+class RequesterNotice:
+    """What one chat is told of an approval that waits on the Dashboard."""
+
+    channel_id: ChannelId
+    target: DirectDeliveryTarget
+    text: str
+
+
 class RequesterApprovalTargets(Protocol):
     async def prepare(
-        self, state: ContextState, run_id: RunId, reader: CommunicationEndpoint
+        self,
+        now: ContextNow,
+        asked: RequesterConversation,
+        reader: CommunicationEndpoint,
     ) -> PreparedRequesterApprovalRoute | None: ...
 
+    async def notices(
+        self,
+        now: ContextNow,
+        chats: tuple[RequesterConversation, ...],
+        request_message_id: MessageId,
+    ) -> tuple[RequesterNotice, ...]: ...
 
-def requester_approval_source(
-    state: ContextState, run_id: RunId
-) -> tuple[ChannelId, CommunicationEndpoint] | None:
-    run = state.run(run_id)
-    origin = run.invocation.communication_origin
-    if origin is None or origin.source_context_id != state.record.context_id:
-        return None
-    origins = {
-        (item.source_context_id, item.channel_id)
-        for item in state.conversation_inputs
-        if item.assigned_run_id == run_id
-    }
-    origins.add((origin.source_context_id, origin.channel_id))
-    if len(origins) != 1:
-        return None
-    message = message_by_id(state.communication, origin.message_id)
-    if (
-        message is None
-        or message.channel_id != origin.channel_id
-        or message.origin is not None
-    ):
-        return None
-    communication = state.communication
-    channel = channel_by_id(communication, origin.channel_id)
-    if channel is None or not channel.is_open:
-        return None
-    if not communication.is_member(origin.channel_id, message.sender_endpoint_id):
-        return None
-    sender = communication.endpoint(message.sender_endpoint_id).endpoint
-    descriptor = sender.descriptor
-    if (
-        not isinstance(descriptor, ImEndpointDescriptor)
-        or descriptor.platform == DASHBOARD_PLATFORM
-        or descriptor.owner_context_id != state.record.context_id
-        or descriptor.profile_owner is None
-        or descriptor.profile_id is None
-        or not descriptor.session
-        or descriptor.profile_id
-        != gateway_profile_id(
-            descriptor.profile_owner, descriptor.platform, descriptor.connection
+
+def approval_location(dashboard_base_url: str, context_id: ContextId) -> str:
+    """Where a person finds the cards of this Context."""
+
+    return (
+        f"{dashboard_base_url.rstrip('/')}/dashboard/ui?"
+        + urlencode(
+            {"center": "work", "connection": "local", "context": str(context_id)}
         )
-    ):
-        return None
-    # A session is routed to exactly one current Channel. Reattachment must
-    # not send a private approval back to the old conversation.
-    if tuple(
-        member.channel_id
-        for member in communication.memberships
-        if member.endpoint_id == sender.endpoint_id
-    ) != (origin.channel_id,):
-        return None
-    if not communication.is_member(origin.channel_id, run.responsible_endpoint_id):
-        return None
-    return origin.channel_id, sender
+        if dashboard_base_url
+        else f"Dashboard workspace {context_id}"
+    )
+
+
+def approval_review_notice(location: str, request_message_id: str) -> str:
+    """What a chat that cannot collect an approval is told of it."""
+
+    return (
+        f"Review this request on its Dashboard card: {location}\n"
+        f"Request: {request_message_id}\n"
+    )
 
 
 @dataclass(frozen=True)
 class CurrentRequesterApprovalTargets:
-    """Prepare only the authenticated user conversation that admitted this Run."""
+    """Prepare only the authenticated user conversation that asked for this work."""
 
     configurations: ContextRuntimeQueries
-    operations: IMOperationPort
     secret_backend: SecretOperationPort
+    dashboard_base_url: str
 
-    async def prepare(
-        self, state: ContextState, run_id: RunId, reader: CommunicationEndpoint
-    ) -> PreparedRequesterApprovalRoute | None:
-        selected = requester_approval_source(state, run_id)
-        if selected is None:
-            return None
-        channel_id, sender = selected
-        descriptor = sender.descriptor
+    async def notices(
+        self,
+        now: ContextNow,
+        chats: tuple[RequesterConversation, ...],
+        request_message_id: MessageId,
+    ) -> tuple[RequesterNotice, ...]:
+        """What each chat that shares this work is told of its approval."""
+
+        location = approval_location(self.dashboard_base_url, now.record.context_id)
+        notices = []
+        for chat in chats:
+            target = await self._target(now, chat.person)
+            if target is not None:
+                notices.append(
+                    RequesterNotice(
+                        channel_id=chat.channel_id,
+                        target=target,
+                        text=(
+                            "Approval needed\n\n"
+                            + approval_review_notice(location, request_message_id)
+                            + "A chat reply does not grant authority."
+                        ),
+                    )
+                )
+        return tuple(notices)
+
+    async def _target(
+        self, now: ContextNow, person: CommunicationEndpoint
+    ) -> DirectDeliveryTarget | None:
+        """The configured account that reaches this person; its send proves it."""
+
+        descriptor = person.descriptor
         if (
             not isinstance(descriptor, ImEndpointDescriptor)
             or descriptor.profile_owner is None
@@ -233,8 +281,7 @@ class CurrentRequesterApprovalTargets:
             or descriptor.session is None
         ):
             raise ValueError("Canonical requester has no exact IM profile")
-        communication = state.communication
-        configuration = await self.configurations.configuration_for_held(state)
+        configuration = await self.configurations.configuration_for_held(now)
         view = self.configurations.runtime_for(configuration)
         config_service = project_context_runtime_config(
             PluginName(descriptor.platform),
@@ -250,21 +297,13 @@ class CurrentRequesterApprovalTargets:
             for profile in profiles.profiles
             if profile.name == descriptor.connection and profile.enabled
         )
-        if len(matches) != 1 or matches[0].account_identity is None:
+        if len(matches) != 1 or (identity := matches[0].account_identity) is None:
             return None
         owner = resolve_im_profile_owner(
             config_service.read_plugin_config_value_sources(),
             name=descriptor.connection,
         )
         if owner != descriptor.profile_owner:
-            return None
-        try:
-            identity = self.operations.bound_account_permission_identity(
-                profile_id=descriptor.profile_id, owner=owner
-            )
-        except (LookupError, PermissionError):
-            return None
-        if identity != matches[0].account_identity:
             return None
         account = MessagingAccountPermissionObject(
             instance_id=LOCAL_INSTANCE_ID,
@@ -274,38 +313,37 @@ class CurrentRequesterApprovalTargets:
             account_identity=identity.principal,
             service_identity=identity.service,
         )
+        return DirectDeliveryTarget(
+            endpoint_id=person.endpoint_id,
+            provider_target=ImDeliveryTarget(
+                kind=DeliveryTargetKind.IM,
+                provider=descriptor.platform,
+                chat_id=descriptor.session,
+                profile_id=descriptor.profile_id,
+                profile_owner=owner,
+                binding=PreparedAccountDeliveryBinding(account=account),
+            ),
+        )
+
+    async def prepare(
+        self,
+        now: ContextNow,
+        asked: RequesterConversation,
+        reader: CommunicationEndpoint,
+    ) -> PreparedRequesterApprovalRoute | None:
+        target = await self._target(now, asked.person)
+        if target is None:
+            return None
         if (
             not isinstance(reader.descriptor, ImEndpointDescriptor)
             or reader.descriptor.platform != DASHBOARD_PLATFORM
             or reader.descriptor.session is None
         ):
             raise ValueError("Approval reader must be its canonical Dashboard endpoint")
-        members = tuple(
-            sorted(
-                {
-                    *(
-                        item.endpoint_id
-                        for item in communication.memberships
-                        if item.channel_id == channel_id
-                    ),
-                    reader.endpoint_id,
-                }
-            )
-        )
         return PreparedRequesterApprovalRoute(
-            channel_id=channel_id,
+            channel_id=asked.channel_id,
             targets=(
-                DirectDeliveryTarget(
-                    endpoint_id=sender.endpoint_id,
-                    provider_target=ImDeliveryTarget(
-                        kind=DeliveryTargetKind.IM,
-                        provider=descriptor.platform,
-                        chat_id=descriptor.session,
-                        profile_id=descriptor.profile_id,
-                        profile_owner=owner,
-                        binding=PreparedAccountDeliveryBinding(account=account),
-                    ),
-                ),
+                target,
                 DirectDeliveryTarget(
                     endpoint_id=reader.endpoint_id,
                     provider_target=ImDeliveryTarget(
@@ -318,5 +356,5 @@ class CurrentRequesterApprovalTargets:
                     ),
                 ),
             ),
-            members=members,
+            members=tuple(sorted({*asked.members, reader.endpoint_id})),
         )

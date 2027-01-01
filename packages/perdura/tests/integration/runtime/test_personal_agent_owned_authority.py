@@ -1,11 +1,11 @@
 """Owned defaults and approval breadth through real Agent and HTTP boundaries."""
 
-import json
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
@@ -15,30 +15,20 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
     scripted_inference,
 )
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    FilesystemPermissionObject,
-    ObjectPermissionRuleDraft,
-    PermissionLevel,
-    PermissionRuleLifetime,
-    PermissionRulesDraft,
-)
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextGoalStatus, FilesystemNamespace
-from perdura.sdk import ContextId as RemoteContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
     local_launch_effect,
 )
-
-pytestmark = pytest.mark.contract_family("runtime.context")
 
 
 @pytest.fixture
@@ -62,15 +52,12 @@ async def test_the_personal_root_uses_the_workspace_creation_default(
 ) -> None:
     root = tmp_path / "root-owned"
     turns = (
-        execute_python_turn(
+        code_tool_turn(
             "Create from Personal without a grant.",
-            'child = await workspace.open("End child work.")\nawait suspend()',
+            'child = await workspace.open("End child work.")',
         ),
-        execute_python_turn("End child work.", "return"),
-        execute_python_turn(
-            "Observe the child's completion and end Personal's work.",
-            "await child.result()\nreturn",
-        ),
+        "The workspace is open.",
+        "Ready for assigned work.",
     )
     async with scripted_inference(root, monkeypatch, turns):
         async with open_lane_host(root) as host:
@@ -81,36 +68,39 @@ async def test_the_personal_root_uses_the_workspace_creation_default(
             finished = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=personal_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase.value in {"succeeded", "failed"},
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value in {"succeeded", "failed"},
                 what="Personal child creation",
             )
-            assert finished.runs[-1].error is None
+            assert finished.inference_facts[-1].error is None
             directory = host_server_state(host.app).services.runtime.state.contexts
             child_id = next(
                 entry.intent.context_id
                 for entry in directory.entries
                 if entry.intent.parent_context_id == personal_id
             )
+            (code,) = finished.code_run_ends
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
             child = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=child_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase.value in {"succeeded", "failed"},
-                what="Personal child work",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the created Workspace's opening observation to finish",
             )
-            assert child.runs[-1].error is None
+            assert not child.work_items
+            assert not child.code_runs
             assert child.record.parent_context_id == finished.record.context_id
             assert child.record.declarations.permissions.rules == ()
 
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Fixed Python reads use a temporary report outside the workspace. A stale filesystem none is stored and the same read is repeated; no installer is emitted.",
+    reason="Fixed Python reads use a temporary report outside the workspace. no installer is emitted.",
 )
 @pytest.mark.anyio
 @pytest.mark.parametrize("owner_position", ("personal", "workspace"))
-async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_stop_it(
+async def test_an_ordinary_host_read_needs_no_grant(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     owner_position: str,
@@ -118,12 +108,11 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
 ) -> None:
     """An ordinary file outside the workspace is readable without a grant.
 
-    The child stays parked until the filesystem none is stored, because a
-    returned Context closes and will not accept that patch. The child's
-    turns are routed by its rendered ``me.goal`` line. The owner's turns
-    stay on the FIFO script, so neither side can take the other's answer.
-    A stored filesystem none does not stop the second read. Allow once and
-    Always for a real leaving stay in test_approvals_carry_and_cover_the_task.
+    Each Agent reads through its own CodeRun. The timer the child subscribed
+    to keeps it open, because Perdura closes an idle child Agent nothing uses.
+    Its standing instructions route its turns; the owner's turns stay on the
+    FIFO script. Allow once and Always for a real leaving stay in
+    test_approvals_carry_and_cover_the_task.
     """
 
     root = tmp_path / "approval-owner"
@@ -135,37 +124,36 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
         f"value = Path({str(report)!r}).read_text()\n"
         "assert value == 'approved'\n"
     )
-    child_goal = "Read the ordinary host report."
-    child_turns = json.dumps(f'me.goal = "{child_goal}"')[1:-1]
-    child_call = (
-        f"child = await workspace.open({child_goal!r})\n"
-        if owner_position == "personal"
-        else f"child = await agents.create({child_goal!r}, returns=str)\n"
+    subscribe = (
+        "await events.subscribe("
+        "source=events.source.timer.every(3600.0, max_fires=3))\n"
     )
-    child_end = "return value\n" if owner_position == "workspace" else "return\n"
-    owner_end = "return\n" if owner_position == "personal" else "return True\n"
+    child_instructions = "Read the ordinary host report."
+    child_turns = child_instructions
+    child_call = (
+        f"child = await workspace.open({child_instructions!r})\n"
+        if owner_position == "personal"
+        else f"child = await agents.create({child_instructions!r})\n"
+    )
     with GoalRoutedInferenceServer() as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
         async with open_lane_host(root) as host:
             personal_id = await personal_context_id(host)
             inference.enqueue_response(
                 execute_python_turn(
-                    "Read an ordinary host file and open a child.",
-                    read + child_call + "await suspend()\n",
+                    "Read an ordinary host file and open a child.", read + child_call
                 )
             )
-            # The child's return wakes the parked owner. That wake is not a
-            # new grant and must not consume the child's script.
-            inference.enqueue_response(
-                execute_python_turn("The child finished.", owner_end)
-            )
+            inference.enqueue_response("The file was read and the Agent is open.")
+            inference.answer_opening(child_turns, "Ready to read the report.")
             inference.enqueue_for(
                 child_turns,
                 execute_python_turn(
-                    "Read the same ordinary host file and stay open.",
-                    read + "await suspend()\n",
+                    "Read the same ordinary host file and keep a timer.",
+                    read + subscribe,
                 ),
             )
+            inference.enqueue_for(child_turns, "The ordinary file was read.")
             if owner_position == "personal":
                 owner_id = personal_id
                 before = await host.http.get(
@@ -181,7 +169,7 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
                 created = await host.http.post(
                     "/api/v1/contexts",
                     json={
-                        "goal": "Read the report.",
+                        "instructions": "Read the report.",
                         "spec": {"model_id": "fake-model", "mcp_servers": []},
                     },
                     headers=headers("report-owner", "report-owner"),
@@ -196,11 +184,15 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
             waiting = await wait_for_context_state(
                 server,
                 context_id=owner_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase.value in {"waiting", "succeeded"},
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="the ordinary host read and child open",
             )
-            assert waiting.runs[-1].error is None, waiting.runs[-1].error
+            assert waiting.inference_facts[-1].error is None, waiting.inference_facts[
+                -1
+            ].error
+            (owner_code,) = waiting.code_run_ends
+            assert owner_code.outcome is CodeRunOutcome.SUCCEEDED, owner_code.traceback
             assert _approval_cards(waiting) == []
             directory = server.services.runtime.state.contexts
             (child_id,) = (
@@ -208,15 +200,29 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
                 for entry in directory.entries
                 if entry.intent.parent_context_id == owner_id
             )
+            created_child = await wait_for_context_state(
+                server,
+                context_id=child_id,
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the child's opening observation to settle",
+            )
+            assert not created_child.work_items
+            assert not created_child.code_runs
+            await post_directed_message(host, str(child_id), "Read the report first.")
             child = await wait_for_context_state(
                 server,
                 context_id=child_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase.value == "waiting"
-                and state.record.goal_outcome is None,
-                what="the child's parked ordinary host read",
+                predicate=lambda state: len(state.inference_facts)
+                == len(created_child.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the child's ordinary host read",
             )
-            assert child.runs[-1].error is None, child.runs[-1].error
+            assert child.inference_facts[-1].error is None, child.inference_facts[
+                -1
+            ].error
+            (child_code,) = child.code_run_ends
+            assert child_code.outcome is CodeRunOutcome.SUCCEEDED, child_code.traceback
             assert _approval_cards(child) == []
             after = await host.http.get(f"/ui-api/v1/contexts/{owner_id}/permissions")
             assert after.status_code == 200, after.text
@@ -228,84 +234,30 @@ async def test_an_ordinary_host_read_needs_no_grant_and_a_stale_rule_does_not_st
             child_before = await host.http.get(child_policy)
             assert child_before.status_code == 200, child_before.text
             assert child_before.json()["local_permissions"]["rules"] == []
-            changed = await host.http.patch(
-                child_policy,
-                json={
-                    "expected_revision": child_before.json()["revision"],
-                    "permissions": _filesystem_none(report),
-                },
-                headers=headers("stale-filesystem-none", "stale-filesystem-none"),
-            )
-            assert changed.status_code == 200, changed.text
-            stored_rules = changed.json()["local_permissions"]["rules"]
-            assert stored_rules
-            assert stored_rules[0]["level"] == "none"
-            inference.enqueue_for(
-                child_turns,
-                execute_python_turn(
-                    "Read again after a stale filesystem none.",
-                    read + child_end,
-                ),
-            )
-            await post_directed_message(
-                host, str(child_id), "Read the report after the stale rule."
-            )
-            finished = await wait_for_context_state(
-                server,
-                context_id=child_id,
-                predicate=lambda state: len(state.runs) > len(child.runs)
-                and state.runs[-1].phase.value in {"succeeded", "failed"},
-                what="the read after the stale filesystem none",
-            )
-            assert finished.runs[-1].error is None, finished.runs[-1].error
-            result = await host.sdk.contexts.result(RemoteContextId(str(child_id)))
-            if owner_position == "personal":
-                assert result.unwrap().output is None, finished
-            else:
-                assert result.unwrap().output == "approved", finished
             assert report.read_text(encoding="utf-8") == "approved"
 
 
 def _approval_cards(state) -> list[object]:
     return [
         message
-        for message in state.communication.messages
+        for message in state.messages
         if message.content.kind.value == "interaction_request"
         and message.content.request.intent.value == "approval"
     ]
 
 
-def _filesystem_none(path: Path) -> dict[str, object]:
-    return PermissionRulesDraft(
-        rules=(
-            ObjectPermissionRuleDraft(
-                object=FilesystemPermissionObject(
-                    instance_id=LOCAL_INSTANCE_ID,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path=str(path),
-                    extent=FilesystemObjectExtent.EXACT,
-                ),
-                level=PermissionLevel.NONE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            ),
-        )
-    ).model_dump(mode="json")
-
-
 @pytest.mark.anyio
-async def test_a_stored_context_none_does_not_refuse_owned_creation(
+async def test_a_context_none_is_not_stored_and_refuses_no_owned_creation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "explicit-rule"
-    # The created child starts its own Run. Its turn is second on the FIFO
-    # script, after the owner consumes the create.
     turns = (
-        execute_python_turn(
-            "A stored context none does not refuse owned creation.",
-            'await agents.create("Created despite a stored context none.")\nreturn',
+        code_tool_turn(
+            "A context none is not stored, so owned creation goes on.",
+            'await agents.create("Created after a refused context none.")',
         ),
-        execute_python_turn("The created child settles.", "return"),
+        "The child is created.",
+        "Ready for assigned work.",
     )
     async with scripted_inference(root, monkeypatch, turns):
         async with open_lane_host(root) as host:
@@ -319,37 +271,35 @@ async def test_a_stored_context_none_does_not_refuse_owned_creation(
             path = f"/ui-api/v1/contexts/{context_id}/permissions"
             before = await host.http.get(path)
             assert before.status_code == 200, before.text
-            changed = await host.http.patch(
-                path,
-                json={
-                    "expected_revision": before.json()["revision"],
-                    "permissions": {
-                        "rules": [
-                            {
-                                "object": {
-                                    "kind": "context",
-                                    "instance_id": "local",
-                                    "context_id": context_id,
-                                },
-                                "level": "none",
-                                "lifetime": "continuing",
-                            }
-                        ]
-                    },
+            rules = {
+                "expected_revision": before.json()["revision"],
+                "permissions": {
+                    "rules": [
+                        {
+                            "object": {
+                                "kind": "context",
+                                "instance_id": "local",
+                                "context_id": context_id,
+                            },
+                            "level": "none",
+                            "lifetime": "continuing",
+                        }
+                    ]
                 },
-                headers=headers("explicit-none", "explicit-none"),
+            }
+            refused = await host.http.patch(
+                path, json=rules, headers=headers("explicit-none", "explicit-none")
             )
-            assert changed.status_code == 200, changed.text
-            await post_directed_message(
-                host, context_id, "Try the stored context none."
-            )
+            assert refused.status_code == 400, refused.text
+            assert "cannot forbid a workspace" in refused.text
+            await post_directed_message(host, context_id, "Create a child.")
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase.value == "succeeded"
-                and state.runs[-1].error is None,
-                what="owned creation despite the stored context none",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded"
+                and state.inference_facts[-1].error is None,
+                what="owned creation after the refused context none",
             )
             directory = host_server_state(host.app).services.runtime.state.contexts
             child_id = next(
@@ -357,26 +307,28 @@ async def test_a_stored_context_none_does_not_refuse_owned_creation(
                 for entry in directory.entries
                 if entry.intent.parent_context_id == context_id
             )
+            (code,) = state.code_run_ends
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.traceback
             child = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=child_id,
-                predicate=lambda state: state.record.goal_outcome is not None
-                and bool(state.runs)
-                and state.runs[-1].error is None,
-                what="the child created despite the stored context none",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the created child opening observation to settle",
             )
-            assert child.runs[-1].error is None, child.runs[-1].error
-            refused = [
+            assert not child.work_items
+            assert not child.code_runs
+            failed = [
                 operation.error
-                for operation in state.operations.operations
+                for operation in state.operations
                 if operation.request.name == "agents.create"
                 and operation.outcome is not None
                 and operation.outcome.value != "succeeded"
             ]
-            assert refused == [], refused
+            assert failed == [], failed
             stored = await host.http.get(path)
             assert stored.status_code == 200, stored.text
-            assert stored.json()["local_permissions"]["rules"]
+            assert not stored.json()["local_permissions"]["rules"]
 
 
 @local_launch_effect(
@@ -390,15 +342,21 @@ async def test_owned_parent_child_hops_preserve_external_boundaries(
     root = tmp_path / "owned-hops"
     outside = ungranted_host_files / "outside.txt"
     outside.write_text("private", encoding="utf-8")
-    with GoalRoutedInferenceServer(
-        (execute_python_turn("Settle a sibling.", "return True"),)
-    ) as inference:
+    parent_goal = "Own and communicate with a child."
+    child_goal = "Check inherited boundaries and reply."
+    parent_route = parent_goal
+    child_route = child_goal
+    with (
+        GoalRoutedInferenceServer(("Sibling is idle.",)) as inference,
+        WireRecordingOrigin() as origin,
+    ):
         await configure_local_provider(root, inference.port, monkeypatch)
         async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
             sibling = await host.http.post(
                 "/api/v1/contexts",
                 json={
-                    "goal": "An unrelated workspace.",
+                    "instructions": "An unrelated workspace.",
                     "spec": {"model_id": "fake-model", "mcp_servers": []},
                 },
                 headers=headers("owned-sibling", "owned-sibling"),
@@ -406,183 +364,223 @@ async def test_owned_parent_child_hops_preserve_external_boundaries(
             assert sibling.status_code == 200, sibling.text
             sibling_id = sibling.json()["context_id"]
             await wait_for_context_state(
-                host_server_state(host.app),
+                server,
                 context_id=sibling_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
-                what="sibling result",
+                predicate=lambda state: run_outcome(state).status
+                is not RunOutcomeStatus.PENDING,
+                what="sibling inference settled",
             )
             inference.enqueue_for(
-                "Own and communicate with a child.",
-                execute_python_turn(
-                    "Create and message an owned child.",
+                parent_route,
+                code_tool_turn(
+                    "Create an owned child after checking identity refusals.",
                     f"""from perdura.abi.tool.visible_handles import ChannelHandle
 try:
-    await type(me.context)(context_id={sibling_id!r}).history()
+    await type(me.get(me.context_id))(context_id={sibling_id!r}).history()
 except OperationFailed:
     pass
 else:
     raise RuntimeError("Sibling read was authorized")
-forged = ChannelHandle(channel_id="forged", owner_context_id=me.context.context_id)
+forged = ChannelHandle(channel_id="forged", owner_context_id=me.context_id)
 try:
     await forged.send("forged")
 except OperationFailed:
     pass
 else:
     raise RuntimeError("Forged Channel was authorized")
-child = await agents.create("Check inherited boundaries and reply.", returns=int)
-sent = await child.send("Reply through our canonical Channel.")
-await suspend()""",
+child = await agents.create({child_goal!r})""",
                 ),
             )
+            inference.enqueue_for(parent_route, "The child is created.")
+            inference.answer_opening(child_route, "Ready for assigned work.")
             inference.enqueue_for(
-                "Check inherited boundaries and reply.",
-                execute_python_turn(
+                parent_route,
+                code_tool_turn(
+                    "Send the verification request.",
+                    'sent = await child.send("Reply through our canonical Channel.")',
+                ),
+            )
+            inference.enqueue_for(parent_route, "The child has the request.")
+            inference.enqueue_for(
+                child_route,
+                code_tool_turn(
                     "Keep inherited boundaries and reply.",
                     f"""from pathlib import Path
-timer = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=1), action=events.action.msg(text="own timer"))
-watcher = await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]), action=events.action.msg(text="own files"))
-outside_report = await work.create("Outside report", refs=[me.context], done_when="Publish the report")
-await outside_report.start()
+page = await me.parent.messages()
+request = next(row for row in page["messages"] if row["data"].get("text") == "Reply through our canonical Channel.")
+request_id = request["message_id"]
+timer = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=1))
+watcher = await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]))
+outside_report = await work.create("Outside report", refs=[request_id], done_when="Publish the report")
 await outside_report.complete(title="Outside report", files=[{str(outside)!r}])
 for method in ["POST", "GET"]:
     try:
-        await web.request(method, "https://api.example.com/report")
+        await web.request(method, {origin.url("/report")!r})
     except OperationFailed as error:
         assert error.error.code != "object_permission_required", error
-request = next(item for item in me.mailbox[me.step] if item.meta["name"] == "communication.message_posted")
-await request.reply("child-ready")
-await suspend()""",
+await me.get(request_id).reply("child-ready")""",
                 ),
             )
-            # Completing the ordinary outside report wakes this goal once.
-            # That wake is not a new model decision and must stay parked.
+            inference.enqueue_for(child_route, "The inherited boundaries are checked.")
             inference.enqueue_for(
-                "Check inherited boundaries and reply.",
-                execute_python_turn(
-                    "Park after the ordinary outside report completes.",
-                    "await suspend()",
-                ),
-            )
-            inference.enqueue_for(
-                "Own and communicate with a child.",
-                execute_python_turn(
+                parent_route,
+                code_tool_turn(
                     "Read the owned child's state.",
-                    "observed = await child.state()\nassert child.parent_context_id == me.context.context_id\nassert observed['goal'] == 'Check inherited boundaries and reply.'",
+                    "observed = await child.state()\nassert child.parent_context_id == me.context_id\nassert observed['instructions'] == 'Check inherited boundaries and reply.'",
                 ),
             )
-            inference.enqueue_for(
-                "Own and communicate with a child.",
-                execute_python_turn(
-                    "Wait for the verified child result.", "await suspend()"
-                ),
-            )
+            inference.enqueue_for(parent_route, "Child state verified.")
             parent = await host.http.post(
                 "/api/v1/contexts",
                 json={
-                    "goal": "Own and communicate with a child.",
+                    "instructions": parent_goal,
                     "spec": {"model_id": "fake-model", "mcp_servers": []},
                 },
                 headers=headers("owned-parent", "owned-parent"),
             )
             assert parent.status_code == 200, parent.text
             parent_id = parent.json()["context_id"]
-            settled = await wait_for_context_state(
-                host_server_state(host.app),
+            opened = await wait_for_context_state(
+                server,
                 context_id=parent_id,
-                predicate=lambda state: (
-                    len(state.runs) >= 2
-                    and state.runs[-1].phase.value == "waiting"
-                    and state.record.goal_outcome is None
-                )
-                or any(run.phase.value == "failed" for run in state.runs)
-                or any(
-                    step.terminal is not None and step.terminal.error is not None
-                    for step in state.steps
-                ),
-                what="the child's reply and the parent's state read",
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the parent identity refusal checks and child creation",
             )
-            assert all(
-                step.terminal is not None and step.terminal.error is None
-                for step in settled.steps
-            ), settled.steps
-            directory = host_server_state(host.app).services.runtime.state.contexts
-            child_id = next(
+            (opening_code,) = opened.code_run_ends
+            assert opening_code.outcome is CodeRunOutcome.SUCCEEDED, (
+                opening_code.traceback
+            )
+            directory = server.services.runtime.state.contexts
+            (child_id,) = (
                 entry.intent.context_id
                 for entry in directory.entries
                 if entry.intent.parent_context_id == parent_id
             )
-            # Release the child's return after its reply parked the pending parent.
-            # Runtime notices do not reopen a goal the parent already returned.
-            inference.enqueue_for(
-                "Check inherited boundaries and reply.",
-                execute_python_turn("Finish the child's verified goal.", "return 7"),
+            child_opened = await wait_for_context_state(
+                server,
+                context_id=child_id,
+                predicate=lambda state: bool(state.inference_facts)
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the child opening observation before assigned work",
             )
-            inference.enqueue_for(
-                "Own and communicate with a child.",
-                execute_python_turn("The child's handle is ready.", "return True"),
+            assert not child_opened.work_items
+            assert not child_opened.code_runs
+            await post_directed_message(
+                host, parent_id, "Send the verification request"
             )
+            settled = await wait_for_context_state(
+                server,
+                context_id=parent_id,
+                predicate=lambda state: len(state.inference_facts) == 3
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the child reply and parent's state read",
+            )
+            assert len(settled.code_run_ends) == 3
+            for code in settled.code_run_ends:
+                assert code.outcome is CodeRunOutcome.SUCCEEDED, (
+                    code.traceback or code.detail
+                )
+            first_child = await wait_for_context_state(
+                server,
+                context_id=child_id,
+                predicate=lambda state: len(state.inference_facts)
+                == len(child_opened.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the child finishes the inherited boundary checks",
+            )
+            (child_code,) = first_child.code_run_ends
+            assert child_code.outcome is CodeRunOutcome.SUCCEEDED, child_code.traceback
+            assert _approval_cards(first_child) == []
+            reached = [item.method for item in origin.requests_for("/report")]
+            assert reached == ["POST", "GET"]
+            assert (
+                len(
+                    [
+                        event
+                        for event in first_child.subscriptions
+                        if event.subscription.origin.value == "agent"
+                    ]
+                )
+                == 2
+            )
+            (outside_work,) = first_child.work_items
+            assert outside_work.phase.value == "completed"
+            # A child's idle inference makes no implicit return notification.
+            # The child reports the verified result by an ordinary parent-channel Message.
+            inference.enqueue_for(
+                child_route,
+                code_tool_turn(
+                    "Report the verified result to the parent.",
+                    'await me.parent.send("Verified result: 7")\n7',
+                ),
+            )
+            inference.enqueue_for(child_route, "The result is sent.")
+            inference.enqueue_for(
+                parent_route,
+                code_tool_turn(
+                    "Read the child's distinct result notification.",
+                    'assert any(entry["kind"] == "message" and entry["text"].endswith("\\nVerified result: 7") for entry in me.context.tail)\nTrue',
+                ),
+            )
+            inference.enqueue_for(parent_route, "The verified result is received.")
             await post_directed_message(
                 host, str(child_id), "Return the verified result."
             )
             child_state = await wait_for_context_state(
-                host_server_state(host.app),
+                server,
                 context_id=child_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
-                what="child goal result",
+                predicate=lambda state: len(state.inference_facts)
+                == len(first_child.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="child sends the verified result",
             )
             ready = await wait_for_context_state(
-                host_server_state(host.app),
+                server,
                 context_id=parent_id,
-                predicate=lambda state: len(state.runs) > len(settled.runs)
-                and state.runs[-1].phase.value in {"succeeded", "failed"},
-                what="the child Handle's distinct wake of the parked parent",
+                predicate=lambda state: len(state.inference_facts)
+                == len(settled.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="the child Message wakes the idle parent once",
             )
-            assert ready.runs[-1].error is None, ready.runs[-1].error
-            assert all(
-                step.terminal is not None and step.terminal.error is None
-                for step in ready.steps
-            ), ready.steps
-            result = await host.sdk.contexts.result(RemoteContextId(parent_id))
-            assert result.unwrap().status is ContextGoalStatus.RETURNED, (
-                [(run.phase, run.error) for run in ready.runs],
-                [(step.seq, step.terminal) for step in ready.steps],
-            )
-            assert result.unwrap().output is True, ready
-            child_result = await host.sdk.contexts.result(RemoteContextId(child_id))
-            assert child_result.unwrap().output == 7, child_state
+            assert ready.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert child_state.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert run_outcome(ready).output is True, ready
+            assert run_outcome(child_state).output == 7, child_state
             inference.enqueue_for(
-                "Own and communicate with a child.",
-                execute_python_turn(
-                    "Read the child result and send through the Channel.",
-                    f'assert await child.result() == 7\ncanonical = ChannelHandle(channel_id={str(parent_context_channel_id(ContextId(child_id), ContextId(parent_id)))!r}, owner_context_id=me.context.context_id)\nawait canonical.send("follow-up")',
+                parent_route,
+                code_tool_turn(
+                    "Send to the idle child through the Channel.",
+                    f'canonical = ChannelHandle(channel_id={str(parent_context_channel_id(ContextId(child_id), ContextId(parent_id)))!r}, owner_context_id=me.context_id)\nawait canonical.send("follow-up")',
                 ),
             )
+            inference.enqueue_for(parent_route, "Follow-up sent.")
             inference.enqueue_for(
-                "Check inherited boundaries and reply.",
-                execute_python_turn("Receive the canonical follow-up.", "return 7"),
-            )
-            inference.enqueue_for(
-                "Own and communicate with a child.",
-                execute_python_turn(
-                    "Finish the canonical Channel follow-up.", "return True"
+                child_route,
+                code_tool_turn(
+                    "Receive the canonical follow-up.",
+                    'page = await me.parent.messages()\nassert any(row["data"].get("text") == "follow-up" for row in page["messages"])\n7',
                 ),
             )
+            inference.enqueue_for(child_route, "The follow-up is received.")
             await post_directed_message(
                 host, parent_id, "Read the completed child and send again."
             )
             continued = await wait_for_context_state(
-                host_server_state(host.app),
+                server,
                 context_id=parent_id,
-                predicate=lambda state: len(state.runs) > len(ready.runs)
-                and state.runs[-1].phase.value in {"succeeded", "failed"},
-                what="parent result read and Channel send",
+                predicate=lambda state: len(state.inference_facts)
+                == len(ready.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
+                what="parent Channel send",
             )
-            assert len(continued.runs) == len(ready.runs) + 1
-            assert continued.runs[-1].error is None, continued.runs[-1].error
-            await wait_for_context_state(
-                host_server_state(host.app),
+            assert continued.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED
+            last_child = await wait_for_context_state(
+                server,
                 context_id=child_id,
-                predicate=lambda state: len(state.runs) > len(child_state.runs)
-                and state.runs[-1].phase.value == "succeeded",
+                predicate=lambda state: len(state.inference_facts)
+                == len(child_state.inference_facts) + 1
+                and state.inference_facts[-1].phase.value == "succeeded",
                 what="canonical child follow-up",
             )
+            assert last_child.code_run_ends[-1].outcome is CodeRunOutcome.SUCCEEDED

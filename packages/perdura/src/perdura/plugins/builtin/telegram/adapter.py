@@ -13,28 +13,23 @@ Current transport contract:
   - Webhook vs long-poll is selected by transport availability, not a subclass,
     so a single adapter serves both deployments behind the same events() API.
   - Offset tracking advances only after canonical ingress acknowledges each update.
-  - backoff on network errors: exponential backoff up to _MAX_BACKOFF_SECS to
-    avoid hammering the API when the network is flaky.
   - chat_id is stored as a str in IMEvent.chat_id (Telegram uses int64 IDs;
     str avoids overflow in JSON serialization and is consistent with IMAdapter).
   - sender_id / sender_name are taken from message.from (the sending user).
     In group chats, sender_id is the user, chat_id is the group.
   - raw: the full update dict is preserved for callers that need message_id,
-    entities, reply_to, etc., plus a normalized ``quoted_text`` key when the
-    message is a reply, so the transport layer recovers request refs without
-    per-platform parsing.
+    entities, reply_to, etc.
 
 Type-boundary rationale: Any in raw — Telegram update schema is defined by the external Telegram
-Bot API protocol; the full dict is preserved, augmented only with the
-normalized ``quoted_text`` reply projection.
+Bot API protocol; the full dict is preserved.
 """
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import contextlib
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 import httpx
@@ -44,7 +39,6 @@ from perdura.abi.plugin.delivery import (
     DeliveryErrorCategory,
     ProviderDeliveryError,
     ProviderDeliveryFailure,
-    ProviderDeliveryPartialError,
 )
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
@@ -53,22 +47,17 @@ from perdura.abi.plugin.gateway import (
     IMConnectivityProof,
     IMEvent,
     IMMediaKind,
-    IMMessageRef,
     IMSendRequest,
     IMSendResult,
-    IMSendStatus,
     InboundMessageAttachment,
-    RefusedInboundItem,
     ResolvedMessageAttachment,
 )
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.interaction import (
-    ApprovalInteraction,
-    ApprovalKind,
     FormInteraction,
-    FormKind,
     Interaction,
 )
+from perdura.abi.plugin.security import SecretMask, secret_mask
 from perdura.plugins.builtin.telegram.permission_identity import (
     TELEGRAM_SERVICE_ORIGIN,
 )
@@ -78,12 +67,17 @@ from perdura.plugins.gateway.common.attachments import (
     classify_media_kind,
     frame_inbound_attachment,
     read_bounded_media,
-    refused_inbound_item,
+    receive_items,
 )
-from perdura.plugins.gateway.common.poll_failures import (
-    PollFailureStreak,
-    is_permanent_poll_failure,
+from perdura.plugins.gateway.common.outbound import (
+    APPROVAL_ANSWERS,
+    RULE_REVIEW,
+    approval_choices,
+    require_button_interaction,
+    send_in_parts,
+    sent,
 )
+from perdura.plugins.gateway.common.polling import AcceptedPoll
 from perdura.plugins.gateway.common.text_transform import chunk_text
 from perdura.plugins.gateway.common.typing_heartbeat import TypingHeartbeat
 from perdura.plugins.network_httpx import host_configured_client
@@ -103,55 +97,36 @@ type _TelegramUploadPart = tuple[str, bytes, str]
 _BASE_URL = TELEGRAM_SERVICE_ORIGIN + "/bot{token}/{method}"
 _FILE_URL = TELEGRAM_SERVICE_ORIGIN + "/file/bot{token}/{file_path}"
 _POLL_TIMEOUT_SECS = 30
-_MAX_BACKOFF_SECS = 60.0
 _MAX_TEXT_CHARS = 4096
 _MAX_CAPTION_CHARS = 1024
 _MAX_CALLBACK_DATA_BYTES = 64
 
 
 _CHOICE_CALLBACK = "choice"
-
-# The answer each fixed button states, by callback action and value. The card
-# builder and the callback parser both read this table, so a card cannot carry
-# a button whose press parses to another answer, or to another intent than the
-# request it renders.
-_FIXED_CALLBACK_RESPONSES: dict[ApprovalKind, tuple[str, dict[str, JsonObject]]] = {
-    ApprovalKind.APPROVAL: (
-        "approval",
-        {
-            "approve": {"intent": "approval", "decision": "approve"},
-            "always": {"intent": "approval", "decision": "always"},
-            "deny": {"intent": "approval", "decision": "deny"},
-        },
-    ),
-    ApprovalKind.CONFIRMATION: (
-        "confirmation",
-        {
-            "confirm": {"intent": "confirmation", "confirmed": True},
-            "cancel": {"intent": "confirmation", "confirmed": False},
-        },
-    ),
-}
+# A choice by the number of its option in the request the button names.
+_OPTION_CALLBACK = "option"
 
 
-_RULE_REVIEW_CALLBACK = "rule_review"
-_RULE_REVIEW_RESPONSES: dict[str, JsonObject] = {
-    "change": {"intent": "approval", "decision": "always"},
-    "keep": {"intent": "approval", "decision": "deny", "termination": "keep_blocked"},
-}
+def _telegram_interaction_callback(
+    action: str, *, value: str, number: int, request_message_id: str
+) -> str:
+    """Build one button's callback data: what it answers, and which request.
 
-
-def _telegram_interaction_callback(action: str, *, value: str) -> str:
-    """Build one button's callback data: the action and the value it answers.
-
-    The request is not named here. A press arrives with the message it was
-    pressed on, and the request's delivery record resolves that message to the
-    request, so the 64 bytes are spent on the answer alone.
+    A press can arrive before the send that delivered its card is recorded, so
+    the button names the request itself. A choice then names its option by its
+    number, which always fits. A request with an id of an earlier release, a
+    whole digest, leaves no room: its press names the request only by the
+    message it was pressed on, as the cards of those releases do.
     """
 
+    choice = action == _CHOICE_CALLBACK
+    answer = f"{_OPTION_CALLBACK}|{number}" if choice else f"{action}|{value}"
+    callback_data = f"{answer}|{request_message_id}"
+    if len(callback_data.encode("utf-8")) <= _MAX_CALLBACK_DATA_BYTES:
+        return callback_data
     encoded_value = (
         base64.urlsafe_b64encode(value.encode("utf-8")).decode("ascii").rstrip("=")
-        if action == _CHOICE_CALLBACK
+        if choice
         else value
     )
     callback_data = f"{action}|{encoded_value}"
@@ -198,21 +173,6 @@ def _sent_message_id(value: object, *, context: str) -> str:
     return str(_dict_object(value, context=context).get("message_id") or "")
 
 
-def _interaction_send_result(
-    chat_id: str,
-    result: dict[str, Any],
-) -> IMSendResult:
-    return IMSendResult(
-        status=IMSendStatus.SENT,
-        message_ref=IMMessageRef(
-            platform="telegram",
-            chat_id=chat_id,
-            message_id=str(result.get("message_id") or ""),
-        ),
-        raw=result,
-    )
-
-
 def _str_dict(value: object) -> dict[str, Any]:
     """Coerce *value* to a str-keyed dict, or {} when it is not a mapping."""
     if not isinstance(value, dict):
@@ -226,15 +186,6 @@ def _dict_list_object(value: object, *, context: str) -> list[dict[str, Any]]:
             f"TelegramAdapter.{context}: expected list result, got {type(value).__name__}"
         )
     return [_dict_object(item, context=context) for item in value]
-
-
-def _supports_inline_choice(interaction: FormInteraction) -> bool:
-    if interaction.form_kind is not FormKind.CHOOSE_ONE:
-        return False
-    if len(interaction.fields) != 1:
-        return False
-    first_field = interaction.fields[0]
-    return len(first_field.options) > 0
 
 
 def _authenticated_account_identity(
@@ -262,6 +213,7 @@ async def verify_telegram_connectivity(
         return Failure(
             "[telegram.verify_connectivity] bot token missing from setup fields"
         )
+    mask = secret_mask((token,))
     url = _BASE_URL.format(token=token, method="getMe")
     try:
         async with host_configured_client(egress, TELEGRAM_SERVICE_ORIGIN) as client:
@@ -270,12 +222,12 @@ async def verify_telegram_connectivity(
     except httpx.HTTPError as exc:
         return Failure(
             f"[telegram.verify_connectivity] getMe transport error: "
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}: {mask.text(str(exc))}"
         )
     if not payload.get("ok"):
         return Failure(
             "[telegram.verify_connectivity] getMe rejected the token: "
-            f"{payload.get('description') or payload}"
+            f"{mask.text(str(payload.get('description') or payload))}"
         )
     me = _str_dict(payload.get("result"))
     try:
@@ -358,9 +310,7 @@ class TelegramAdapter:
             raise ValueError("TelegramAdapter: connection_name must be non-empty")
         self._client: httpx.AsyncClient | None = None
         self._offset: int = 0
-        self._pending_event: IMEvent | None = None
-        self._pending_offset: int | None = None
-        self._stopped = False
+        self._poll = AcceptedPoll("telegram", secret=self._token, raise_permanent=True)
         self._agent_identity = ""
         self._account_identity: IMAccountPermissionIdentity | None = None
         self._typing = TypingHeartbeat(self._send_typing_action)
@@ -387,7 +337,7 @@ class TelegramAdapter:
     async def connect(self) -> None:
         """Open the one Telegram egress client and verify the token."""
         self._client = host_configured_client(self._egress, TELEGRAM_SERVICE_ORIGIN)
-        self._stopped = False
+        self._poll = AcceptedPoll("telegram", secret=self._token, raise_permanent=True)
         self._account_identity = None
         me = _dict_object(await self._call("getMe"), context="connect.getMe")
         # Retained, not only logged: deciding whether a group message names this
@@ -401,7 +351,7 @@ class TelegramAdapter:
 
     async def disconnect(self) -> None:
         """Signal the events() loop to stop and tear down the inbound transport."""
-        self._stopped = True
+        self._poll.stop()
         await self._typing.stop_all()
         client = self._client
         self._client = None
@@ -418,65 +368,8 @@ class TelegramAdapter:
             )
         return client
 
-    async def _send_attachments(
-        self,
-        chat_id: str,
-        text: str,
-        attachments: list[ResolvedMessageAttachment],
-    ) -> IMSendResult:
-        """Send supported local attachments, binding caption text to the first item."""
-        chunks = _split_telegram_text(text)
-        pending_caption = ""
-        if len(text) <= _MAX_CAPTION_CHARS:
-            pending_caption = text
-            chunks = []
-        message_id = ""
-        try:
-            for chunk in chunks:
-                message_id = _sent_message_id(
-                    await self._call(
-                        "sendMessage", json={"chat_id": chat_id, "text": chunk}
-                    ),
-                    context="sendMessage",
-                )
-            for index, attachment in enumerate(attachments):
-                message_id = await self._send_attachment(
-                    chat_id,
-                    attachment,
-                    caption=pending_caption if index == 0 else "",
-                )
-        except Exception as error:
-            if message_id:
-                raise ProviderDeliveryPartialError(error) from error
-            raise
-        logger.debug(
-            f"[telegram] sent attachments chat_id={chat_id!r} text_len={len(text)} "
-            f"attachment_count={len(attachments)}"
-        )
-        return IMSendResult(
-            status=IMSendStatus.SENT,
-            message_ref=IMMessageRef(
-                platform="telegram", chat_id=chat_id, message_id=message_id
-            ),
-            raw={},
-        )
-
     def require_interaction_supported(self, interaction: Interaction) -> None:
-        if isinstance(interaction, ApprovalInteraction):
-            return
-        if isinstance(interaction, FormInteraction) and _supports_inline_choice(
-            interaction
-        ):
-            return
-        form_kind = (
-            interaction.form_kind.value
-            if isinstance(interaction, FormInteraction)
-            else type(interaction).__name__
-        )
-        raise ValueError(
-            "TelegramAdapter.require_interaction_supported: interaction has no "
-            f"semantics-preserving native renderer; form_kind={form_kind!r}"
-        )
+        require_button_interaction(interaction)
 
     async def send_interaction(
         self,
@@ -486,111 +379,48 @@ class TelegramAdapter:
     ) -> IMSendResult:
         """Render a neutral Interaction as a Telegram message with an inline keyboard.
 
-        FORM(choice)  → question text + one button per option (callback_data encodes index).
-        APPROVAL      → access-request text + Allow / Deny buttons.
-        Unsupported forms fail closed because quoted text has no canonical
-        request Message identity.
+        A choice is its question and one button per option; an approval is its
+        request and the decisions it admits. Any other form is refused, because
+        quoted text has no canonical request Message identity.
 
-        callback_data carries the action and the value a button answers with.
-        The request is named by the sent message itself: its id is the
-        delivery's provider receipt, and a press states the message it was
-        pressed on. A value that cannot fit Telegram's 64-byte callback limit
-        fails closed; nothing is truncated and no process-local map is kept.
+        callback_data carries what a button answers and the request's id. A
+        press also states the message it was pressed on, which the Host compares
+        with the recorded send. What cannot fit Telegram's 64-byte callback
+        limit fails closed; nothing is truncated and no process-local map is kept.
         """
-        del request_message_id
         self.require_interaction_supported(interaction)
         if isinstance(interaction, FormInteraction):
-            if _supports_inline_choice(interaction):
-                first_field = interaction.fields[0] if interaction.fields else None
-                question_text = (
-                    first_field.description
-                    if first_field is not None and first_field.description
-                    else first_field.label
-                    if first_field is not None
-                    else interaction.title
-                )
-                text = f"[Form] {question_text}"
-                row: list[dict[str, str]] = [
-                    {
-                        "text": option.label,
-                        "callback_data": _telegram_interaction_callback(
-                            _CHOICE_CALLBACK,
-                            value=option.value,
-                        ),
-                    }
-                    for option in (
-                        first_field.options if first_field is not None else ()
-                    )
-                ]
-                payload: dict[str, object] = {"chat_id": chat_id, "text": text}
-                if row:
-                    payload["reply_markup"] = {"inline_keyboard": [row]}
-                result = _dict_object(
-                    await self._call("sendMessage", json=payload),
-                    context="sendMessage",
-                )
-                return _interaction_send_result(chat_id, result)
-
-        if isinstance(interaction, ApprovalInteraction):
-            request_kind = interaction.permission_kind_label
-            lines = [
-                f"[Permission request] {request_kind}",
-                interaction.body,
-            ]
-            text = "\n".join(lines)
-            callback_action, _ = _FIXED_CALLBACK_RESPONSES[interaction.approval_kind]
-            if interaction.blocks:
-                callback_action = _RULE_REVIEW_CALLBACK
-                choices = (
-                    (
-                        "Change shown rules and their wider scope"
-                        if any(block.broader for block in interaction.blocks)
-                        else "Change shown rules",
-                        "change",
-                    ),
-                    ("Keep blocked", "keep"),
-                )
-            elif interaction.approval_kind is ApprovalKind.CONFIRMATION:
-                choices = (
-                    (interaction.approve_label, "confirm"),
-                    (interaction.deny_label, "cancel"),
-                )
-            else:
-                choices = ((interaction.approve_label, "approve"),)
-                if interaction.allow_always:
-                    choices += ((interaction.always_label, "always"),)
-                choices += ((interaction.deny_label, "deny"),)
-            rows: list[list[dict[str, str]]] = (
-                [
-                    [
-                        {
-                            "text": label,
-                            "callback_data": _telegram_interaction_callback(
-                                callback_action, value=value
-                            ),
-                        }
-                        for label, value in choices
-                    ]
-                ]
-                if interaction.waits_for_decision
-                else []
+            text = f"[Form] {interaction.question}"
+            action = _CHOICE_CALLBACK
+            choices = tuple(
+                (option.value, option.label) for option in interaction.options
             )
-            result = _dict_object(
-                await self._call(
-                    "sendMessage",
-                    json={
-                        "chat_id": chat_id,
-                        "text": text,
-                        "reply_markup": {"inline_keyboard": rows},
-                    },
+        else:
+            text = (
+                f"[Permission request] {interaction.permission_kind_label}\n"
+                f"{interaction.body}"
+            )
+            action, choices = approval_choices(interaction)
+        buttons = [
+            {
+                "text": label,
+                "callback_data": _telegram_interaction_callback(
+                    action,
+                    value=value,
+                    number=number,
+                    request_message_id=request_message_id,
                 ),
-                context="sendMessage",
-            )
-            return _interaction_send_result(chat_id, result)
-
-        raise TypeError(
-            f"TelegramAdapter.send_interaction: unsupported interaction type={type(interaction).__name__}"
+            }
+            for number, (value, label) in enumerate(choices)
+        ]
+        message_id = await self._send_message(
+            {
+                "chat_id": chat_id,
+                "text": text,
+                "reply_markup": {"inline_keyboard": [buttons] if buttons else []},
+            }
         )
+        return sent("telegram", chat_id, message_id)
 
     async def _handle_callback_query(
         self, callback_query: dict[str, Any]
@@ -612,89 +442,45 @@ class TelegramAdapter:
     async def send(self, request: IMSendRequest) -> IMSendResult:
         """Send through Telegram while preserving reply/topic metadata."""
         await self._typing.stop(request.chat_id)
-        if request.attachments:
-            return await self._send_attachments(
-                request.chat_id,
-                request.text,
-                list(request.attachments),
-            )
-        raw_results: list[dict[str, Any]] = []
-        try:
-            for chunk in _split_telegram_text(request.text):
-                payload: dict[str, object] = {
-                    "chat_id": request.chat_id,
-                    "text": chunk,
-                }
-                if request.reply_to is not None and request.reply_to.message_id:
-                    payload["reply_to_message_id"] = int(request.reply_to.message_id)
-                raw_results.append(
-                    _dict_object(
-                        await self._call("sendMessage", json=payload),
-                        context="sendMessage",
-                    )
-                )
-        except Exception as error:
-            if raw_results:
-                raise ProviderDeliveryPartialError(error) from error
-            raise
-        result = raw_results[-1] if raw_results else {}
-        message_id = str(result.get("message_id") or "")
-        return IMSendResult(
-            status=IMSendStatus.SENT,
-            message_ref=IMMessageRef(
-                platform="telegram",
-                chat_id=request.chat_id,
-                message_id=message_id,
-            ),
-            raw={"messages": raw_results},
+        return await send_in_parts(
+            "telegram", request.chat_id, self._sent_parts(request)
         )
 
-    async def events(self) -> AsyncIterator[IMEvent]:
-        """Yield IMEvents from Telegram long polling.
+    async def _sent_parts(self, request: IMSendRequest) -> AsyncGenerator[str]:
+        """Send the text and each file; a short text is the first file's caption."""
+        caption = (
+            request.text
+            if request.attachments and len(request.text) <= _MAX_CAPTION_CHARS
+            else ""
+        )
+        for chunk in () if caption else chunk_text(request.text, _MAX_TEXT_CHARS):
+            payload: dict[str, object] = {"chat_id": request.chat_id, "text": chunk}
+            if request.reply_to is not None and request.reply_to.message_id:
+                payload["reply_to_message_id"] = int(request.reply_to.message_id)
+            yield await self._send_message(payload)
+        for index, attachment in enumerate(request.attachments):
+            yield await self._send_attachment(
+                request.chat_id, attachment, caption=caption if index == 0 else ""
+            )
 
-        Runs until disconnect() is called or an unrecoverable error occurs.
-        Applies exponential backoff on network/API errors in long-poll mode.
-        """
-        backoff = 1.0
-        streak = PollFailureStreak("telegram", secret=self._token)
-        while not self._stopped:
-            try:
-                updates = await self._get_updates()
-                for update in updates:
-                    event = await self._event_from_update(update)
-                    if event is not None:
-                        self._pending_event = event
-                        self._pending_offset = int(update["update_id"]) + 1
-                        try:
-                            yield event
-                            if self._pending_event is not None:
-                                raise RuntimeError(
-                                    "Telegram event resumed before ingress acknowledgement"
-                                )
-                        finally:
-                            self._pending_event = None
-                            self._pending_offset = None
-                    else:
-                        self._offset = int(update["update_id"]) + 1
-                streak.recovered()
-                backoff = 1.0
-            except asyncio.CancelledError:
-                break
-            except (ProviderDeliveryError, httpx.HTTPError) as exc:
-                permanent = is_permanent_poll_failure(exc)
-                streak.failed(
-                    exc, retry_in=None if permanent else backoff, permanent=permanent
-                )
-                if permanent:
-                    raise
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, _MAX_BACKOFF_SECS)
+    async def _send_message(self, payload: dict[str, object]) -> str:
+        return _sent_message_id(
+            await self._call("sendMessage", json=payload), context="sendMessage"
+        )
+
+    def events(self) -> AsyncIterator[IMEvent]:
+        """Yield IMEvents from Telegram long polling until `disconnect`."""
+        return self._poll.events(self._poll_batch)
 
     async def acknowledge(self, event: IMEvent) -> None:
-        if self._pending_event is not event or self._pending_offset is None:
-            raise ValueError("Telegram acknowledgement names no pending event")
-        self._offset = self._pending_offset
-        self._pending_event = None
+        self._poll.acknowledge(event)
+
+    async def _poll_batch(self) -> AsyncGenerator[IMEvent]:
+        for update in await self._get_updates():
+            event = await self._event_from_update(update)
+            if event is not None:
+                yield event
+            self._offset = int(update["update_id"]) + 1
 
     # ── Context manager ────────────────────────────────────────────────────
 
@@ -709,20 +495,9 @@ class TelegramAdapter:
 
     async def _get_updates(self) -> list[dict[str, Any]]:
         """Read updates without acknowledging work the consumer has not accepted."""
-        return await self._get_updates_with(
-            offset=self._offset,
-            timeout=self._poll_timeout,
-        )
-
-    async def _get_updates_with(
-        self,
-        *,
-        offset: int,
-        timeout: int,
-    ) -> list[dict[str, Any]]:
         params: dict[str, _TelegramQueryParam] = {
-            "offset": offset,
-            "timeout": timeout,
+            "offset": self._offset,
+            "timeout": self._poll_timeout,
             "allowed_updates": self._allowed_updates,
         }
         return _dict_list_object(
@@ -797,6 +572,63 @@ class TelegramAdapter:
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 
+_HARMLESS_RESPONSE_HEADERS = frozenset(
+    {"content-length", "content-type", "date", "retry-after"}
+)
+
+
+def _sanitized_response_headers(
+    headers: httpx.Headers, mask: SecretMask
+) -> list[tuple[str, str]]:
+    """Keep harmless rate-limit and content metadata headers, masked against the token."""
+    return [
+        (name, mask.text(value))
+        for name, value in headers.multi_items()
+        if (lowered := name.lower()) in _HARMLESS_RESPONSE_HEADERS
+        or lowered.startswith("x-ratelimit-")
+    ]
+
+
+def _sanitize_httpx_request(request: httpx.Request, mask: SecretMask) -> httpx.Request:
+    return httpx.Request(request.method, mask.text(str(request.url)))
+
+
+def _masked_cause(exc: BaseException, mask: SecretMask) -> BaseException | None:
+    cause = exc.__cause__
+    if cause is None:
+        return None
+    if isinstance(cause, httpx.HTTPError):
+        return _mask_httpx_error(cause, mask)
+    if mask.text(str(cause)) == str(cause):
+        return cause
+    return RuntimeError(mask.text(str(cause)))
+
+
+def _mask_httpx_error(exc: httpx.HTTPError, mask: SecretMask) -> httpx.HTTPError:
+    """Return an httpx error of matching category without carrying the bot token."""
+    message = mask.text(str(exc))
+    try:
+        sanitized_request: httpx.Request | None = _sanitize_httpx_request(
+            exc.request, mask
+        )
+    except RuntimeError:
+        sanitized_request = None
+    if isinstance(exc, httpx.HTTPStatusError):
+        req = sanitized_request or httpx.Request("GET", "https://api.telegram.org")
+        return httpx.HTTPStatusError(
+            message,
+            request=req,
+            response=httpx.Response(
+                status_code=exc.response.status_code,
+                headers=_sanitized_response_headers(exc.response.headers, mask),
+                request=req,
+            ),
+        )
+    if isinstance(exc, httpx.RequestError):
+        return type(exc)(message, request=sanitized_request)
+    return httpx.HTTPError(message)
+
+
 async def _telegram_call(
     client: httpx.AsyncClient,
     token: str,
@@ -808,21 +640,28 @@ async def _telegram_call(
     files: Mapping[str, _TelegramUploadPart] | None = None,
 ) -> object:
     """Decode the provider acknowledgement once for polling, media and sends."""
+    mask = secret_mask((token,))
     writes_a_body = json is not None or data is not None or files is not None
-    response = await client.request(
-        "POST" if writes_a_body else "GET",
-        _BASE_URL.format(token=token, method=method),
-        params=dict(params) if params is not None else None,
-        json=json,
-        data=dict(data) if data is not None else None,
-        files=dict(files) if files is not None else None,
-    )
+    try:
+        response = await client.request(
+            "POST" if writes_a_body else "GET",
+            _BASE_URL.format(token=token, method=method),
+            params=dict(params) if params is not None else None,
+            json=json,
+            data=dict(data) if data is not None else None,
+            files=dict(files) if files is not None else None,
+        )
+    except httpx.HTTPError as exc:
+        raise _mask_httpx_error(exc, mask) from _masked_cause(exc, mask)
     try:
         response_data = _dict_object(response.json(), context=method)
     except ValueError:
         # A proxy/server refusal need not carry a Telegram JSON envelope.
         if response.status_code == 429 or response.status_code >= 500:
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise _mask_httpx_error(exc, mask) from _masked_cause(exc, mask)
         raise
     if response_data.get("ok") is not True:
         code = response_data.get("error_code", response.status_code)
@@ -841,7 +680,10 @@ async def _telegram_call(
             ProviderDeliveryFailure(
                 category=category,
                 possibly_delivered=False,
-                detail=f"Telegram {method} rejected: code={code} description={response_data.get('description')!r}",
+                detail=mask.text(
+                    f"Telegram {method} rejected: code={code} "
+                    f"description={response_data.get('description')!r}"
+                ),
                 retry_after_seconds=(
                     float(retry_after)
                     if isinstance(retry_after, int | float)
@@ -851,7 +693,10 @@ async def _telegram_call(
                 ),
             )
         )
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise _mask_httpx_error(exc, mask) from _masked_cause(exc, mask)
     return response_data["result"]
 
 
@@ -870,22 +715,20 @@ async def enrich_telegram_event(
     """
     raw = _str_dict(event.raw)
     message = _str_dict(raw.get("message"))
-    references = _message_media_refs(message)
     budget = IngressMediaBudget()
-    attachments: list[InboundMessageAttachment] = []
-    refused: list[RefusedInboundItem] = []
-    for reference in references:
-        try:
-            attachments.append(
-                await _download_telegram_reference(
-                    reference, client=client, token=token, budget=budget
-                )
-            )
-        except Exception as error:
-            refusal = refused_inbound_item(reference.name or "attachment", error)
-            if refusal is None:
-                raise
-            refused.append(refusal)
+    attachments, refused = await receive_items(
+        (
+            reference.name or "attachment",
+            partial(
+                _download_telegram_reference,
+                reference,
+                client=client,
+                token=token,
+                budget=budget,
+            ),
+        )
+        for reference in _message_media_refs(message)
+    )
     return event.model_copy(
         update={
             "attachments": (*event.attachments, *attachments),
@@ -912,11 +755,15 @@ async def _download_telegram_reference(
         raise InboundItemWithoutContent(
             f"Telegram getFile omitted file_path for {reference.file_id!r}"
         )
-    payload = await read_bounded_media(
-        client,
-        _FILE_URL.format(token=token, file_path=file_path),
-        budget=budget,
-    )
+    try:
+        payload = await read_bounded_media(
+            client,
+            _FILE_URL.format(token=token, file_path=file_path),
+            budget=budget,
+        )
+    except httpx.HTTPError as exc:
+        mask = secret_mask((token,))
+        raise _mask_httpx_error(exc, mask) from _masked_cause(exc, mask)
     return frame_inbound_attachment(
         payload,
         name=reference.name or file_path.rsplit("/", maxsplit=1)[-1],
@@ -951,10 +798,6 @@ def _build_upload(attachment: ResolvedMessageAttachment) -> _TelegramUpload:
     return _TelegramUpload(media_kind=media_kind)
 
 
-def _split_telegram_text(text: str) -> list[str]:
-    return chunk_text(text, _MAX_TEXT_CHARS)
-
-
 def parse_telegram_callback_query(
     callback_query: dict[str, Any],
 ) -> IMEvent | None:
@@ -963,40 +806,35 @@ def parse_telegram_callback_query(
     pressed_message = _str_dict(callback_query.get("message"))
     chat = _str_dict(pressed_message.get("chat"))
     chat_id = str(chat.get("id", ""))
-    action, separator, value = str(callback_query.get("data") or "").partition("|")
+    action, separator, answered = str(callback_query.get("data") or "").partition("|")
+    # The cards of earlier releases name no request.
+    value, _, request_message_id = answered.partition("|")
     # Telegram gives each button press its own callback query id and repeats
     # it when it redelivers the update; the pressed message's id is shared by
-    # every press of that card and is not the press's identity. It is the
-    # press's reference to its request: the card was delivered as that message.
+    # every press of that card and is not the press's identity.
     callback_id = str(callback_query.get("id") or "")
     card_message_id = str(pressed_message.get("message_id") or "")
     if not chat_id or not callback_id or not card_message_id or not separator:
         return None
     sender_id, sender_name = _extract_callback_query_sender(callback_query)
     response: JsonObject
-    if action == _CHOICE_CALLBACK:
+    option: JsonObject = {}
+    if action == _OPTION_CALLBACK:
+        if not value.isdecimal() or not request_message_id:
+            return None
+        option = {"selected_option": int(value)}
+        response = {"intent": "choose_one", "selected_value": value}
+    elif action == _CHOICE_CALLBACK:
         try:
             selected_value = _decode_callback_value(value)
         except ValueError:
             return None
         response = {"intent": "choose_one", "selected_value": selected_value}
-    elif action == _RULE_REVIEW_CALLBACK:
-        selected_response = _RULE_REVIEW_RESPONSES.get(value)
-        if selected_response is None:
-            return None
-        response = selected_response
     else:
-        fixed_response = next(
-            (
-                answers.get(value)
-                for fixed_action, answers in _FIXED_CALLBACK_RESPONSES.values()
-                if fixed_action == action
-            ),
-            None,
-        )
-        if fixed_response is None:
+        answer = APPROVAL_ANSWERS.get(action, {}).get(value)
+        if answer is None:
             return None
-        response = fixed_response
+        response = answer
     return IMEvent(
         chat_id=chat_id,
         sender_id=sender_id,
@@ -1008,8 +846,12 @@ def parse_telegram_callback_query(
             "interaction_kind": "interaction_response",
             "response": response,
             **(
+                {"request_message_id": request_message_id} if request_message_id else {}
+            ),
+            **option,
+            **(
                 {"review_shown_rules": True}
-                if action == _RULE_REVIEW_CALLBACK and value == "change"
+                if action == RULE_REVIEW and value == "change"
                 else {}
             ),
         },
@@ -1105,18 +947,8 @@ def parse_telegram_update(
     chat_id, sender_id, sender_name = _extract_chat_sender(message)
 
     reply_to = message.get("reply_to_message")
-    reply_to_message_id = ""
-    quoted_text = ""
-    if isinstance(reply_to, dict):
-        reply_to_message_id = str(reply_to.get("message_id") or "")
-        reply_body = reply_to.get("text") or reply_to.get("caption")
-        if isinstance(reply_body, str):
-            quoted_text = reply_body.strip()
-
-    # Normalize the quoted reply text into the raw envelope so the transport
-    # layer can recover a request ref without platform-specific parsing.
-    raw: dict[str, Any] = (
-        {**update, "quoted_text": quoted_text} if quoted_text else update
+    reply_to_message_id = (
+        str(reply_to.get("message_id") or "") if isinstance(reply_to, dict) else ""
     )
 
     return IMEvent(
@@ -1126,7 +958,7 @@ def parse_telegram_update(
         title=str(chat.get("title") or "").strip(),
         display_name=sender_name,
         text=text,
-        raw=raw,
+        raw=update,
         topic_id=str(message.get("message_thread_id") or ""),
         message_id=str(message.get("message_id") or ""),
         event_id=str(update.get("update_id", "")),

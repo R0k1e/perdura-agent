@@ -178,6 +178,8 @@ class DiagnosticMessageContext(BaseModel):
     path: Path
     context_id: str
     through: LogPosition
+    # The CodeRuns of the selected execution: what ends one names no execution.
+    code_run_ids: frozenset[str] = frozenset()
 
 
 class DiagnosticMessageSource(BaseModel):

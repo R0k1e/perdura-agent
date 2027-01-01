@@ -2,15 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
 import getpass
-import json
 import os
 import re
-from functools import lru_cache
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from functools import lru_cache, partial
 from pathlib import Path
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
+from perdura.app.secret_reads import off_the_event_loop
+from perdura.infra.config.paths import KEYRING_INDEX_FILENAME, instance_secrets_dir
+from perdura.infra.diagnostics.message_log_access import iter_context_roots
+from perdura.infra.persistence.instance.store_layout import (
+    DOMAIN_DB_NAME,
+    instance_message_log_path,
+)
+from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.infra.persistence.security.secrets.factory import (
+    LOCAL_SECRETS_FILENAME,
+    stored_secret_values,
+)
+from perdura.kernel.context.plugin_commands import (
+    CONTEXT_PLUGIN_CONFIGURED,
+    ContextPluginConfigured,
+)
+from perdura.kernel.context.security_commands import (
+    CONTEXT_SECRET_CHANGED,
+    ContextSecretChanged,
+)
+from perdura.kernel.instance.settings_models import INSTANCE_SECRET_BINDING_SET_NAME
 
 _SECRET_ENV_FRAGMENTS = (
     "secret",
@@ -430,6 +455,67 @@ class SecretsUnreadable(RuntimeError):
     """What must be masked is not known, so no text may leave unmasked."""
 
 
+def _recorded_binding(path: Path) -> bool:
+    """Look up binding evidence by name, including credentials set with a Plugin."""
+
+    if not path.exists():
+        return False
+    try:
+        with closing(
+            sqlite3.connect(readonly_uri(path.resolve()), uri=True)
+        ) as connection:
+            for name, payload in connection.execute(
+                "SELECT name, data_json FROM message_log WHERE name IN (?, ?, ?)",
+                (
+                    INSTANCE_SECRET_BINDING_SET_NAME,
+                    CONTEXT_SECRET_CHANGED,
+                    CONTEXT_PLUGIN_CONFIGURED,
+                ),
+            ):
+                if name == INSTANCE_SECRET_BINDING_SET_NAME:
+                    return True
+                if name == CONTEXT_SECRET_CHANGED:
+                    change = ContextSecretChanged.model_validate_json(
+                        decode_payload_bytes(payload)
+                    )
+                    if change.binding is not None:
+                        return True
+                else:
+                    configured = ContextPluginConfigured.model_validate_json(
+                        decode_payload_bytes(payload)
+                    )
+                    if any(
+                        change.binding is not None
+                        for change in configured.secret_changes
+                    ):
+                        return True
+    except sqlite3.DatabaseError as error:
+        if error.sqlite_errorcode != sqlite3.SQLITE_NOTADB:
+            raise
+        # A non-database supplies no binding evidence. The bundle reports
+        # unreadable stores separately.
+    return False
+
+
+def _require_secret_store(store_root: Path) -> None:
+    """A past binding can still appear in the logs after its removal."""
+
+    directory = instance_secrets_dir(store_root)
+    if (directory / LOCAL_SECRETS_FILENAME).exists() or (
+        directory / KEYRING_INDEX_FILENAME
+    ).exists():
+        return
+    if _recorded_binding(instance_message_log_path(store_root)) or any(
+        _recorded_binding(root / DOMAIN_DB_NAME)
+        for root in iter_context_roots(store_root)
+    ):
+        raise SecretsUnreadable(
+            "The Instance or a Context recorded secrets, but the secret store "
+            "is missing. "
+            "The stored secrets could not be read for masking."
+        )
+
+
 def load_registered_secret_replacements(
     store_root: Path,
 ) -> tuple[tuple[str, str], ...]:
@@ -463,25 +549,18 @@ def load_registered_secret_replacements(
             f"<secret:{_normalized_secret_name(env_name)}>"
         )
 
-    for backend_path in (
-        store_root / "secrets" / "secrets.json",
-        store_root / "_instance" / "secrets" / "secrets.json",
-    ):
-        try:
-            loaded = json.loads(backend_path.read_text(encoding="utf-8"))
-            if not isinstance(loaded, dict):
-                raise ValueError("the secrets file must contain a JSON object")
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError) as error:
-            raise SecretsUnreadable(
-                "The stored secrets, which must be masked, could not be read "
-                f"({type(error).__name__})."
-            ) from error
-        for value in loaded.values():
-            if not isinstance(value, str) or not _is_redactable_secret_value(value):
-                continue
-            replacements_by_plaintext.setdefault(value, "<secret:backend>")
+    try:
+        _require_secret_store(store_root)
+        for value in stored_secret_values(instance_secrets_dir(store_root)):
+            if _is_redactable_secret_value(value):
+                replacements_by_plaintext.setdefault(value, "<secret:backend>")
+    except SecretsUnreadable:
+        raise
+    except Exception as error:
+        raise SecretsUnreadable(
+            "The stored secrets, which must be masked, could not be read "
+            f"({type(error).__name__})."
+        ) from error
 
     ordered_replacements = sorted(
         replacements_by_plaintext.items(),
@@ -498,21 +577,74 @@ def redact_text_value(
     return _redact_string(value, replacements)
 
 
-def redact_instance_text(store_root: Path, value: str) -> str:
-    try:
-        replacements = load_registered_secret_replacements(store_root)
-    except SecretsUnreadable as error:
-        return f"This text is withheld. {error}"
-    return redact_text_value(value, replacements)
+# How long pages wait for one read of the store, which then waits for a person.
+_PAGES_WAIT_SECONDS: Final = 1.0
 
 
-def is_text_content_type(content_type: str) -> bool:
-    return content_type in _TEXT_CONTENT_TYPES
+class _Reading:
+    """One read of what must be masked, and until when a page waits for it."""
+
+    def __init__(self, read: Callable[[], Callable[[str], str]]) -> None:
+        self.answer = asyncio.ensure_future(off_the_event_loop(read))
+        self._until = asyncio.get_running_loop().time() + _PAGES_WAIT_SECONDS
+
+    async def ended(self) -> bool:
+        left = self._until - asyncio.get_running_loop().time()
+        await asyncio.wait({self.answer}, timeout=max(0.0, left))
+        return self.answer.done()
+
+
+class InstanceTextMask:
+    """Masks the texts of a page, or withholds them while the store waits.
+
+    A page asks after it has read its texts, and only a read that began after it
+    asked may answer: an earlier one may miss a value stored since. One thread
+    at a time asks the store, so a locked one asks the person once. No value
+    stays here after its read.
+    """
+
+    def __init__(self, store_root: Path) -> None:
+        self._store_root = store_root
+        self._reading: _Reading | None = None
+
+    async def now(self) -> Callable[[str], str]:
+        """What masks any number of texts, as far as the store answers now."""
+
+        earlier = self._reading
+        if earlier is not None and not await earlier.ended():
+            return _withhold_until_read
+        reading = self._reading or self._read()
+        if not await reading.ended():
+            return _withhold_until_read
+        return reading.answer.result()
+
+    def _read(self) -> _Reading:
+        reading = self._reading = _Reading(self._mask)
+        reading.answer.add_done_callback(self._end)
+        return reading
+
+    def _end(self, _answer: asyncio.Future[Callable[[str], str]]) -> None:
+        self._reading = None
+
+    def _mask(self) -> Callable[[str], str]:
+        try:
+            replacements = load_registered_secret_replacements(self._store_root)
+        except SecretsUnreadable as error:
+            withheld = f"This text is withheld. {error}"
+            return lambda _value: withheld
+        return partial(redact_text_value, replacements=replacements)
+
+
+def _withhold_until_read(_value: str) -> str:
+    return (
+        "This text is withheld until the stored secrets, which must be masked in "
+        "it, can be read. The secret store may wait for you to unlock it."
+    )
 
 
 __all__ = [
+    "InstanceTextMask",
     "SecretsUnreadable",
-    "is_text_content_type",
     "load_registered_secret_replacements",
     "redact_text_value",
 ]

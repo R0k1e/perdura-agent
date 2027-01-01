@@ -7,34 +7,45 @@ import functools
 import hashlib
 import json
 import os
-import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
-from anyio import to_thread
-from perdura.abi.context import ContextGoalStatus
-from perdura.abi.execution.syscall import OperationRecord, StepOperationOrigin
+import typer
+from perdura.abi.context import ContextExecutionStatus
+from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import (
     ChannelMessageView,
 )
-from perdura.app.channel_use_cases import (
-    addressable_channel_message_data,
-    addressable_channel_message_meta,
-    channel_message_view,
+from perdura.app.channel_views import (
+    message_views,
 )
-from perdura.app.config.host_environment_defaults import (
-    discover_host_environment_defaults,
+from perdura.cli.composition.trajectory_inferences import (
+    NativeMessages,
+    NativeWork,
+    code_run_operations,
+    code_run_rows,
+    context_full_rows,
+    inference_rows,
+    operation_code_runs,
+    read_native_messages,
+    recorded_code_runs,
+    recorded_turns,
+    request_deviations,
+    work_item_rows,
 )
-from perdura.app.context_goal_projection import project_context_goal
 from perdura.cli.protocol_stdout import protocol_stdout
+from perdura.contracts.public.channels.views import (
+    ChannelMessageView as PublicMessageView,
+)
 from perdura.infra.config.paths import (
     PerduraPaths,
-    current_instance_selection,
     ensure_instance_dir,
+    resolve_perdura_paths,
 )
 from perdura.infra.diagnostics.archive import write_zip_exclusive
 from perdura.infra.persistence.context.layout import (
@@ -44,8 +55,8 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_message_log_path,
-    instance_resources_root,
 )
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.generation_materialization import (
     materialize_current_message_log,
 )
@@ -58,99 +69,75 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     EXTERNAL_CATALOG_AREA,
     MANIFEST_CACHE_KEY,
 )
-from perdura.infra.plugin.message_definition_package import (
-    ResourcePluginPackageReader,
-    StoredPluginMessageDeclarationReader,
-)
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import (
     PLUGIN_PACKAGES_AREA,
-    PluginPackageRootStore,
 )
-from perdura.infra.plugin.runtime_artifacts import instance_resource_state
-from perdura.infra.resource.store import ContentAddressedResourceStore
-from perdura.infra.runtime.actor_state_recovery import recover_instance_state
 from perdura.infra.runtime.builtin_plugin_packages import (
-    builtin_plugin_package_identities,
     canonical_builtin_plugin_packages,
-    load_builtin_plugin_message_artifacts,
-    open_builtin_plugin_package_snapshot,
-    prepare_builtin_plugin_declarations,
 )
-from perdura.infra.runtime.context_artifacts import build_context_message_artifacts
+from perdura.infra.runtime.context_artifacts import build_context_message_definitions
 from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
+    LegacyValue,
+    legacy_values,
 )
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.communication.models import PostedCommunicationMessage
-from perdura.kernel.communication.queries import (
-    context_operator_channel,
-    messages_for_channel,
+from perdura.kernel.communication.channel_rows import operator_channel
+from perdura.kernel.context.code_run_state import CodeRunRecord
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.request_rows import recorded_requests
+from perdura.kernel.context.rows import (
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_RECORD,
+    MESSAGE,
+    OPERATION,
+    VALUE,
 )
-from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.goal_status import context_goal_status
-from perdura.kernel.context.python_value_retention import retained_python_value_refs
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.context.value_index import StoredValue, ValueKind
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
     PythonValueUnavailable,
 )
 from perdura.kernel.execution.usage import (
-    InferenceTotals,
-    InferenceUsageRecord,
-    context_inference_totals,
-    iter_inference_usage,
+    spend_of,
 )
 from perdura.kernel.instance.definitions import build_instance_message_definitions
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.run_manifest import (
     RUN_MANIFEST_RECORDED_NAME,
     RunManifestRecorded,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
-    compose_effective_message_definition_registry,
 )
+from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.operation.file_paths import (
-    step_recorded_file_operations,
-)
-from perdura.kernel.resource.models import ResourceScope
-from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.recorded_prompt import (
-    RecordedHistoryStep,
-    recorded_run_history,
+    recorded_file_operations,
 )
 from perdura.kernel.vfs.policy.access_policy import FileOperationDirection
-from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+)
 from pydantic import BaseModel, ConfigDict
 
-TRAJECTORY_SCHEMA_VERSION = 1
+TRAJECTORY_SCHEMA_VERSION = 3
 _AGENT_PROMPT_SNAPSHOT_KEY = "agent_prompt_snapshot"
-_STEP_PROMPTS_MEMBER = "canonical/step_prompts.jsonl"
-_PROMPT_DEFINITIONS_MEMBER = "canonical/prompt_definitions.jsonl"
 _PYTHON_VALUE_BODIES_MEMBER = "canonical/python_value_bodies.jsonl"
-_RETAINED_TURNS_KEY = "retained_turns"
 _RUN_MANIFEST_PAGE = 200
-# The keys of a Step's snapshot that repeat a value its line's turn holds,
-# and the turn key each repeats. A reader copies them back.
-_SNAPSHOT_KEYS_COPIED_FROM_TURN = (
-    ("current_mailbox_content", "mailbox_content"),
-    ("current_mailbox_media", "mailbox_media"),
-    ("current_mailbox_segments", "mailbox_segments"),
-    ("observations_content", "observations_content"),
-    ("observations_media", "observations_media"),
-    ("observation_segments", "observation_segments"),
-    ("observation_is_call_result", "observation_is_call_result"),
-    ("current_step_index", "step_index"),
+
+CONTEXT_ID_OPTION = typer.Option(
+    ..., "--context-id", help="Context whose trajectory to export."
 )
-# The snapshot keys that repeat the same key of the front the line names.
-_SNAPSHOT_KEYS_COPIED_FROM_FRONT = (
-    "static_prompt_content",
-    "capability_instruction",
-    "capabilities",
+OUTPUT_OPTION = typer.Option(
+    None,
+    "--output",
+    help="Trajectory ZIP output path; defaults to perdura-trajectory.zip.",
 )
 
 
@@ -160,12 +147,23 @@ def _json_line(value: object) -> bytes:
     )
 
 
-def _usage_payload(totals: InferenceTotals) -> dict[str, object]:
+def _usage_payload(
+    rows: ContextRows,
+    request_deviation_counts: Mapping[str, int],
+) -> dict[str, object]:
+    spend = spend_of(
+        call for request in recorded_requests(rows) for call in request.calls
+    )
+    turns = recorded_turns(rows)
     return {
-        **totals.usage.model_dump(mode="json"),
-        "request_count": totals.request_count,
-        "step_count": totals.step_count,
-        "deviation_counts": totals.deviation_counts,
+        **spend.usage.model_dump(mode="json"),
+        "request_count": spend.model_calls,
+        "unmeasured_request_count": spend.unmeasured_calls,
+        "failed_requests": spend.failed.model_dump(mode="json"),
+        "step_count": 0,
+        "inference_count": len({turn.inference_id for turn in turns}),
+        "code_run_count": len(recorded_code_runs(rows)),
+        "deviation_counts": dict(request_deviation_counts),
     }
 
 
@@ -181,10 +179,6 @@ def _model_dump(value: object) -> object:
 
 def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _canonical_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _string_object_map(value: object) -> dict[str, object] | None:
@@ -221,150 +215,6 @@ def _exported_json_object(value: object) -> dict[str, object]:
     return mapping
 
 
-def _operation_step_id(operation: OperationRecord) -> str | None:
-    origin = operation.origin
-    if isinstance(origin, StepOperationOrigin):
-        return str(origin.step_id)
-    return None
-
-
-def _snapshot_copies(
-    turn: Mapping[str, object] | None,
-    front: Mapping[str, object],
-) -> dict[str, object]:
-    """What a reader rebuilds of a snapshot from the line's turn and its front."""
-
-    copies: dict[str, object] = {
-        key: front[key] for key in _SNAPSHOT_KEYS_COPIED_FROM_FRONT
-    }
-    copies["context_prefix"] = {"sections": front["sections"]}
-    if turn is None:
-        return copies
-    for snapshot_key, turn_key in _SNAPSHOT_KEYS_COPIED_FROM_TURN:
-        copies[snapshot_key] = turn[turn_key]
-    turn_state = _string_object_map(turn["state"])
-    if turn_state is not None:
-        copies["namespace_observation"] = turn_state["namespace_observation"]
-    return copies
-
-
-def _line_snapshot(
-    entry: RecordedHistoryStep,
-    turn: Mapping[str, object] | None,
-    front: Mapping[str, object] | None,
-) -> dict[str, object] | None:
-    """The Step's assembled prompt, less its retained turns and its copies."""
-
-    if entry.prompt is None or front is None:
-        return None
-    assembled = _string_object_map(entry.prompt.model_dump(mode="json"))
-    if assembled is None:
-        raise ValueError(
-            "trajectory export expected a JSON object for an assembled prompt; "
-            f"step_id={entry.step.step_id!r}"
-        )
-    copies = _snapshot_copies(turn, front)
-    return {
-        key: value
-        for key, value in assembled.items()
-        if key != _RETAINED_TURNS_KEY
-        and not (
-            key in copies and _canonical_json(copies[key]) == _canonical_json(value)
-        )
-    }
-
-
-def _prompt_members(
-    state: ContextState,
-) -> dict[str, bytes]:
-    """One line per Step of the Context's history and one line per static front.
-
-    A Step's snapshot is the front its line names, the turns of the earlier
-    lines of smaller Step index, and its own line.
-    """
-
-    lines: list[dict[str, object]] = []
-    fronts: dict[str, object] = {}
-    history = (
-        () if not state.steps else recorded_run_history(state.steps[-1].run_id, state)
-    )
-    for entry in history:
-        step = entry.step
-        record = state.step_prompts.get(step.step_id)
-        decision = state.operations.decision_of(step.step_id)
-        definition_digest = None if record is None else record.definition_digest
-        definition = (
-            None
-            if definition_digest is None
-            else state.prompt_definitions.get(definition_digest)
-        )
-        front = (
-            None
-            if definition is None
-            else _string_object_map(definition.model_dump(mode="json"))
-        )
-        turn = (
-            None
-            if entry.turn is None
-            else _string_object_map(entry.turn.model_dump(mode="json"))
-        )
-        snapshot = _line_snapshot(entry, turn, front)
-        if record is None:
-            continue
-        if definition_digest is not None and front is not None:
-            fronts[definition_digest] = front
-        lines.append(
-            {
-                "step_id": str(step.step_id),
-                "step_index": int(step.seq),
-                "context_id": str(step.context_id),
-                "operation_id": (
-                    None if decision is None else str(decision.operation_id)
-                ),
-                "definition_digest": definition_digest,
-                "turn": turn,
-                "snapshot": snapshot,
-                "snapshot_source": ("state" if snapshot is not None else None),
-            }
-        )
-    return {
-        _STEP_PROMPTS_MEMBER: _jsonl(lines),
-        _PROMPT_DEFINITIONS_MEMBER: _jsonl(
-            [
-                {"definition_digest": digest, "definition": front}
-                for digest, front in sorted(fronts.items())
-            ]
-        ),
-    }
-
-
-def _completion_text(value: object) -> str | None:
-    if not isinstance(value, dict):
-        return None
-    content = value.get("content")
-    return content if isinstance(content, str) else None
-
-
-def _code_blocks(value: str | None) -> list[str]:
-    if value is None:
-        return []
-    return [
-        match.group(1) for match in re.finditer(r"```[^\n]*\n(.*?)```", value, re.S)
-    ]
-
-
-def _operation_request(operation: OperationRecord) -> dict[str, object]:
-    request = operation.request
-    if str(request.name) != "model.infer":
-        return _exported_json_object(request)
-    arguments = request.arguments if isinstance(request.arguments, dict) else {}
-    return {
-        "name": str(request.name),
-        "arguments": {"parser_version": arguments.get("parser_version")},
-        "result_authority": request.result_authority.value,
-    }
-
-
 def _operation_error(operation: OperationRecord) -> dict[str, object] | None:
     error = operation.error
     if error is None:
@@ -374,50 +224,6 @@ def _operation_error(operation: OperationRecord) -> dict[str, object] | None:
         "code": str(error.code),
         "summary": error.developer.summary,
         "agent_sentence": error.agent_sentence,
-    }
-
-
-def _completion_record(
-    operation: OperationRecord,
-    usage_record: InferenceUsageRecord | None,
-) -> dict[str, object]:
-    succeeded = (
-        operation.outcome is not None and str(operation.outcome.value) == "succeeded"
-    )
-    result_value = operation.succeeded_result.value if succeeded else None
-    result_mapping = result_value if isinstance(result_value, dict) else None
-    return {
-        "operation_id": str(operation.operation_id),
-        "step_id": (
-            str(operation.origin.step_id)
-            if isinstance(operation.origin, StepOperationOrigin)
-            else None
-        ),
-        "context_id": str(operation.context_id),
-        "provider": None,
-        "model": None,
-        "requested_at": float(operation.requested_at),
-        "request": _operation_request(operation),
-        "response": _model_dump(result_value) if succeeded else None,
-        "error": _operation_error(operation),
-        "assistant_text": _completion_text(result_value) if succeeded else None,
-        "code_blocks": (
-            _code_blocks(_completion_text(result_value)) if succeeded else []
-        ),
-        "reasoning": (
-            result_mapping.get("reasoning_content") if result_mapping else None
-        ),
-        "finish_reason": (
-            result_mapping.get("finish_reason") if result_mapping else None
-        ),
-        # What the provider billed for this request across all of its calls,
-        # whatever its outcome; None while the request has not settled.
-        "usage": None if usage_record is None else _model_dump(usage_record.usage),
-        "prior_attempts": (
-            []
-            if usage_record is None
-            else [_model_dump(attempt) for attempt in usage_record.prior_attempts]
-        ),
     }
 
 
@@ -438,17 +244,27 @@ def _as_float(value: object) -> float:
 
 
 def _chat_sort_key(entry: Mapping[str, object]) -> tuple[float, str]:
-    timestamp = entry.get("requested_at", entry.get("created_at"))
+    timestamp = next(
+        (
+            entry[key]
+            for key in ("requested_at", "created_at", "completed_at")
+            if entry.get(key) is not None
+        ),
+        None,
+    )
     tie = entry.get("operation_id") or entry.get("message_id") or ""
     return (_as_float(timestamp), str(tie))
 
 
-def _operation_record(operation: OperationRecord) -> dict[str, object]:
+def _operation_record(
+    operation: OperationRecord, code_run: CodeRunRecord | None
+) -> dict[str, object]:
     return {
         "operation_id": str(operation.operation_id),
         "context_id": str(operation.context_id),
-        "step_id": _operation_step_id(operation),
-        "request": _operation_request(operation),
+        "step_id": None,
+        "code_run_id": str(code_run.code_run_id) if code_run is not None else None,
+        "request": _exported_json_object(operation.request),
         "requested_at": float(operation.requested_at),
         "terminal_at": operation.terminal_at,
         "phase": operation.phase.value,
@@ -459,48 +275,42 @@ def _operation_record(operation: OperationRecord) -> dict[str, object]:
 
 
 def _merged_chat_entries(
-    state: ContextState,
+    rows: ContextRows,
     channel_views: Sequence[ChannelMessageView],
-    operations: Sequence[OperationRecord],
-    completion_records: Sequence[dict[str, object]],
+    operations: Sequence[dict[str, object]],
+    answers: Sequence[dict[str, object]],
 ) -> list[dict[str, object]]:
+    """The conversation, what the model answered and what its code did."""
+
     channel_entries = [
         {
             "source": "channel",
             "message_id": str(view.message_id),
             "channel": str(view.channel),
             "created_at": view.created_at,
-            "meta": addressable_channel_message_meta(view.meta).model_dump(mode="json"),
-            "data": addressable_channel_message_data(view.data).model_dump(mode="json"),
+            "meta": view.meta.model_dump(mode="json"),
+            "data": view.data.model_dump(mode="json"),
             "attachments": [_model_dump(item) for item in view.attachments],
         }
-        for view in channel_views
+        for view in (
+            PublicMessageView.model_validate(held, from_attributes=True)
+            for held in channel_views
+        )
     ]
     middle: list[dict[str, object]] = [
         *channel_entries,
-        *[_tagged(record, "assistant") for record in completion_records],
-        *[
-            _tagged(_operation_record(operation), "tool_call")
-            for operation in operations
-            if str(operation.request.name) != "model.infer"
-        ],
+        *[_tagged(answer, "assistant") for answer in answers],
+        *[_tagged(operation, "tool_call") for operation in operations],
     ]
     middle.sort(key=_chat_sort_key)
-    result = project_context_goal(state)
     return [
         {
-            "source": "context_goal",
-            "context_id": str(state.record.context_id),
-            "goal": state.record.goal,
-            "title": state.record.title,
-            "arguments_excerpt": state.record.goal_signature.arguments_excerpt,
+            "source": "context",
+            "context_id": str(rows.context.context_id),
+            "instructions": rows.context.instructions,
+            "title": rows.context.title,
         },
         *middle,
-        *(
-            []
-            if result.status is ContextGoalStatus.PENDING
-            else [{"source": "context_result", **result.model_dump(mode="json")}]
-        ),
     ]
 
 
@@ -508,20 +318,17 @@ def _file_event(
     operation: OperationRecord,
     path: str,
     direction: FileOperationDirection,
+    code_run: CodeRunRecord,
 ) -> dict[str, object]:
     arguments = operation.request.arguments
     if not isinstance(arguments, dict):
         arguments = {}
     operation_id = str(operation.operation_id)
-    step_id = None
-    origin = operation.origin
-    if isinstance(origin, StepOperationOrigin):
-        step_id = str(origin.step_id)
-
     event: dict[str, object] = {
         "op": direction.value,
         "path": path,
-        "step_id": step_id,
+        "step_id": None,
+        "code_run_id": str(code_run.code_run_id),
         "context_id": str(operation.context_id),
         "operation_id": operation_id,
         "before_hash": None,
@@ -581,18 +388,18 @@ class RecordedRunManifest(BaseModel):
 
 
 async def _recorded_run_manifests(
-    instance_root: Path,
+    path: Path,
 ) -> tuple[RecordedRunManifest, ...]:
     """Every run manifest the Instance recorded, in log order."""
 
-    definitions, _ = compose_effective_message_definition_registry(
+    definitions = EffectiveMessageDefinitionRegistry(
         build_instance_message_definitions()
     )
     log = await SQLiteMessageLog.open_read_only(
-        instance_message_log_path(instance_root),
+        path,
         definitions=definitions,
         scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+        owner_id=LogOwnerId(str(LOCAL_INSTANCE_ID)),
         validate_history=False,
     )
     recorded: list[RecordedRunManifest] = []
@@ -620,23 +427,28 @@ async def _recorded_run_manifests(
 
 
 def _run_manifests_in_effect(
-    state: ContextState,
+    rows: ContextRows,
     recorded: Sequence[RecordedRunManifest],
 ) -> list[dict[str, object]]:
     """The manifests the Context ran under, oldest first.
 
     A manifest holds from when its Host recorded it until the next one. The
     Context ran under the one holding at its creation and the one holding
-    when each of its Steps started; a manifest recorded after its last Step
-    configured nothing it did.
+    when each of its CodeRuns and Inferences started; a manifest recorded
+    after the last of them configured nothing it did.
     """
 
     ordered = sorted(recorded, key=lambda item: float(item.recorded_at))
     instants = [
         float(instant)
         for instant in (
-            state.record.creation_occurred_at,
-            *(step.started_at for step in state.steps),
+            rows.context.creation_occurred_at,
+            *(record.submitted_at for record in recorded_code_runs(rows)),
+            *(
+                turn.requested_at or turn.completed_at
+                for turn in recorded_turns(rows)
+                if turn.turn == 0
+            ),
         )
         if instant is not None
     ]
@@ -655,294 +467,184 @@ def _run_manifests_in_effect(
     ]
 
 
-async def _load_context_current_state(
+async def _load_native_messages(
     instance_root: Path,
     context_id: str,
-    *,
-    package_roots: PluginPackageRootStore,
-    builtin_sources: tuple[CanonicalPluginPackage, ...],
-    database_path: Path | None = None,
-) -> tuple[ContextState, EffectiveMessageDefinitionRegistry]:
-    instance_definitions, _ = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
-    instance_log = await SQLiteMessageLog.open_read_only(
-        instance_message_log_path(instance_root),
-        definitions=instance_definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId(str(LOCAL_INSTANCE_ID)),
+    path: Path,
+) -> NativeMessages:
+    owner_database = context_store_path(instance_root, ContextId(context_id))
+    log = await SQLiteMessageLog.open_read_only(
+        path,
+        definitions=build_context_message_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=LogOwnerId(context_id),
         validate_history=False,
+        owner_database=owner_database,
     )
     try:
-        recovered_instance = await recover_instance_state(
-            instance_log, host_defaults=discover_host_environment_defaults()
+        await log.validate_typed_history()
+        work = read_context_rows(
+            path, ContextId(context_id), NativeWork.of, owner_database=owner_database
         )
-        instance = recovered_instance.state
+        return await read_native_messages(log, work)
     finally:
-        await instance_log.close()
-    reader = ResourcePluginPackageReader(
-        state_selector=instance_resource_state,
-        store=ContentAddressedResourceStore(instance_resources_root(instance_root)),
-        scope=ResourceScope.INSTANCE,
-    )
-    message_packages = frozenset(
-        str(package.manifest.name)
-        for package in builtin_sources
-        if package.manifest.definitions
-    )
-    await to_thread.run_sync(
-        functools.partial(
-            prepare_builtin_plugin_declarations,
-            package_roots,
-            builtin_sources,
-            names=message_packages,
-        )
-    )
-    with open_builtin_plugin_package_snapshot(
-        package_roots, builtin_sources, names=message_packages
-    ) as builtin_packages:
-        builtin = load_builtin_plugin_message_artifacts(
-            builtin_packages, scope=MessageScope.CONTEXT
-        )
-        artifacts = build_context_message_artifacts(
-            instance_state=lambda: instance,
-            instance_package_reader=reader,
-            message_declarations=StoredPluginMessageDeclarationReader(package_roots),
-            builtin_package_identities=builtin_plugin_package_identities(
-                builtin_sources
-            ),
-            builtin_definitions=builtin.definitions,
-            builtin_presentations=builtin.presentations,
-        )
-        owner_database = context_store_path(instance_root, ContextId(context_id))
-        log = await SQLiteMessageLog.open_read_only(
-            database_path or owner_database,
-            definitions=artifacts.message_definitions,
-            scope=MessageScope.CONTEXT,
-            owner_id=ActorStateOwnerId(context_id),
-            validate_history=False,
-            owner_database=owner_database,
-        )
-        try:
-            # The export reads the whole history, so it loads it explicitly.
-            state = assemble_context_state(await log.read_complete_state())
-            current = await artifacts.publication_loader.load_current(state)
-            artifacts.publication_installer.install_current(
-                definitions=current.definitions, presentations=current.presentations
-            )
-            await log.validate_typed_history()
-            return state, artifacts.message_definitions
-        finally:
-            await log.close()
+        await log.close()
 
 
-def _recorded_files(state: ContextState) -> list[dict[str, object]]:
-    events: list[dict[str, object]] = []
-    for step in state.steps:
-        for operation, path, direction in step_recorded_file_operations(
-            state, step.step_id
-        ):
-            if direction is not None:
-                events.append(_file_event(operation, path, direction))
-    return events
+def _context_budget_crossings(rows: ContextRows) -> list[dict[str, object]]:
+    """Each prompt of a released build's Step that crossed its context budget."""
 
-
-def _channel_messages_oldest_first(state: ContextState) -> list[ChannelMessageView]:
-    """Project the Context's operator Channel history, oldest message first.
-
-    Composed exactly as the real caller `ChannelUseCases._message_page` composes
-    it: page every `communication.message_posted` Message on the Channel with
-    `messages_for_channel` (newest-first, until `has_more` is false), then
-    project each with `channel_message_view` using the same state slices and
-    reply-count resolution. A Context with no operator Channel yet projects no
-    messages, not a missing member.
-    """
-
-    channel = context_operator_channel(state.communication, state.record.context_id)
-    if channel is None:
-        return []
-    channel_id = channel.definition.channel_id
-    newest_first: list[PostedCommunicationMessage] = []
-    cursor: MessageId | None = None
-    while True:
-        page = messages_for_channel(
-            state.communication,
-            channel_id,
-            limit=200,
-            before_message_id=cursor,
-        )
-        newest_first.extend(page.messages)
-        if not page.has_more:
-            break
-        cursor = page.next_before_message_id
+    seqs = {str(record.code_run_id): record.seq for record in recorded_code_runs(rows)}
     return [
-        channel_message_view(message, state=state) for message in reversed(newest_first)
+        {"step_index": seqs[item.code_run_id], **item.context_budget.model_dump()}
+        for item in rows.all(CODE_RUN_ARCHIVE)
+        if item.context_budget is not None
     ]
 
 
+def _recorded_files(rows: ContextRows) -> list[dict[str, object]]:
+    events: list[dict[str, object]] = []
+    for record in recorded_code_runs(rows):
+        for operation, path, direction in recorded_file_operations(
+            code_run_operations(rows, record)
+        ):
+            if direction is not None:
+                events.append(_file_event(operation, path, direction, record))
+    return events
+
+
+def _channel_messages_oldest_first(rows: ContextRows) -> list[ChannelMessageView]:
+    """The Channel a Context and its person talk in, as the Dashboard shows it.
+
+    A Context with no such Channel yet has no messages, not a missing member.
+    """
+
+    channel = operator_channel(rows, rows.context.context_id)
+    if channel is None:
+        return []
+    return message_views(
+        rows, rows.where(MESSAGE, "channel", str(channel.definition.channel_id))
+    )
+
+
 def _python_value_bodies_member(
-    state: ContextState,
+    rows: ContextRows,
     context_root: Path | None,
 ) -> bytes:
-    """Each retained UTF-8 text body once, including Step output bodies."""
+    """Each long text body the Context holds, once.
+
+    A released store kept its values in files of their own. The Context takes
+    them over when it opens, so until then they are read where they lie.
+    """
 
     if context_root is None:
         return b""
     repository = FilesystemPythonValueRepository(context_root)
-    rows: list[dict[str, object]] = []
-    for reference in sorted(
-        retained_python_value_refs(state),
-        key=lambda item: str(item.python_value_id),
-    ):
+    bodies = {
+        str(value.entry.python_value_id): value.payload.decode("utf-8")
+        for value in legacy_values(context_root)
+        if isinstance(value, LegacyValue) and value.entry.kind is ValueKind.LONG_TEXT
+    }
+    for value in rows.all(VALUE):
+        if not isinstance(value, StoredValue) or value.kind is not ValueKind.LONG_TEXT:
+            continue
+        reference = value.ref
         try:
-            text = repository.read_text(reference)
+            bodies[str(reference.python_value_id)] = repository.read_text(reference)
         except (PythonValueCorrupt, PythonValueUnavailable):
             continue
-        rows.append(
-            {
-                "python_value_id": str(reference.python_value_id),
-                "text": text,
-            }
-        )
-    return _jsonl(rows)
+    return _jsonl(
+        [
+            {"python_value_id": identity, "text": text}
+            for identity, text in sorted(bodies.items())
+        ]
+    )
 
 
-def _compaction_marker(step: StepProjection) -> dict[str, object] | None:
-    """What a Compression Step was asked to replace; None for any other Step."""
+def _is_complete(rows: ContextRows) -> bool:
+    """Whether nothing this Context started still runs, waits or is paused."""
 
-    plan = step.code_history_compaction
-    if plan is None:
-        return None
-    return {
-        "prefix_mode": plan.mode.value,
-        "start_step_index": int(plan.source_step_range.start_step_index),
-        "end_step_index": int(plan.source_step_range.end_step_index),
-        "source_characters": plan.source_characters,
+    return not rows.count(CODE_RUN_RECORD, "live", "1") and context_execution_status(
+        rows
+    ) in {
+        ContextExecutionStatus.IDLE,
+        ContextExecutionStatus.FAILED,
     }
 
 
 def build_trajectory_files(
+    rows: ContextRows,
     *,
-    state: ContextState,
     context_id: str,
     context_root: Path | None = None,
     run_manifests: Sequence[RecordedRunManifest] = (),
+    native: NativeMessages | None = None,
 ) -> tuple[dict[str, bytes], dict[str, object]]:
-    """Build canonical trajectory members from one recovered Context snapshot."""
-    if state.record.context_id != context_id:
+    """Build canonical trajectory members from the rows of one Context.
+
+    `native` holds the bodies of the model requests and CodeRuns the rows
+    name; a Context without either needs none.
+    """
+    if rows.context.context_id != context_id:
         raise ValueError("Trajectory Context identity differs from the recovered store")
-    steps = state.steps
-    operations = list(state.operations.operations)
+    operations = list(rows.all(OPERATION))
     operations.sort(
         key=lambda operation: (
             float(operation.requested_at),
             str(operation.operation_id),
         )
     )
-    infer_operations = [
-        operation
-        for operation in operations
-        if str(operation.request.name) == "model.infer"
-    ]
-    usage_records = {
-        record.operation.operation_id: record
-        for record in iter_inference_usage(state, ContextId(context_id))
-    }
-    completion_records = [
-        _completion_record(operation, usage_records.get(operation.operation_id))
-        for operation in infer_operations
-    ]
-    prompts = [
+    recorded_file_events = _recorded_files(rows)
+    native = native or NativeMessages()
+    inferences = inference_rows(rows, native)
+    code_runs = code_run_rows(
+        rows,
+        native,
         {
-            "operation_id": str(operation.operation_id),
-            "step_id": _operation_step_id(operation),
-        }
-        for operation in infer_operations
+            str(event["code_run_id"])
+            for event in recorded_file_events
+            if event["op"] != "read"
+        },
+    )
+    usage = _usage_payload(
+        rows,
+        request_deviations(rows, native),
+    )
+    committed_by: Mapping[OperationId, CodeRunRecord] = operation_code_runs(rows)
+    exported_operations = [
+        _operation_record(operation, committed_by.get(operation.operation_id))
+        for operation in operations
     ]
-    recorded_file_events = _recorded_files(state)
-    workspace_changed_step_ids = {
-        event["step_id"]
-        for event in recorded_file_events
-        if event["step_id"] is not None
-    }
-    step_records = []
-    for step in sorted(steps, key=lambda item: int(item.seq)):
-        execution = step.execution
-        step_operations_records = state.operations.submitted_by_step(step.step_id)
-        step_records.append(
-            {
-                "step_index": int(step.seq),
-                "step_id": str(step.step_id),
-                "context_id": str(step.context_id),
-                "attempt": int(step.attempt),
-                "generated_code": None
-                if execution is None
-                else execution.canonical_code,
-                "summary": None if execution is None else execution.intent_summary,
-                "execution_start": step.started_at,
-                "execution_end": step.terminal_at,
-                "duration_ms": None if execution is None else execution.execution_ms,
-                "text_output": None
-                if execution is None
-                else _model_dump(execution.text_output),
-                "terminal": None
-                if step.terminal is None
-                else {
-                    "kind": step.terminal.kind.value,
-                    "error": None
-                    if step.terminal.error is None
-                    else {
-                        "category": step.terminal.error.category.value,
-                        "summary": step.terminal.error.developer.summary,
-                        "location": step.terminal.error.location,
-                    },
-                },
-                "operation_ids": [
-                    str(item.operation_id) for item in step_operations_records
-                ],
-                "retried": int(step.attempt) > 1,
-                "workspace_changed": str(step.step_id) in workspace_changed_step_ids,
-                "mode": step.mode.value,
-                "compaction": _compaction_marker(step),
-            }
-        )
-    usage = _usage_payload(context_inference_totals(state, ContextId(context_id)))
-    exported_operations = [_operation_record(operation) for operation in operations]
     context_projection = {
         "context_id": context_id,
-        "goal": state.record.goal,
-        "title": state.record.title,
-        "lifecycle": state.record.lifecycle.value,
-        "paused": state.record.paused,
-        "log_position": int(state.log_position),
+        "instructions": rows.context.instructions,
+        "title": rows.context.title,
+        "lifecycle": rows.context.lifecycle.value,
+        "paused": rows.context.paused,
+        "log_position": int(rows.position),
     }
     files: dict[str, bytes] = {
         "canonical/operations.jsonl": _jsonl(exported_operations),
-        "canonical/steps.jsonl": _jsonl(step_records),
-        "canonical/completions.jsonl": _jsonl(completion_records),
+        "canonical/inferences.jsonl": _jsonl(inferences),
+        "canonical/inference_prompts.jsonl": _jsonl(native.prompts),
+        "canonical/context_full.jsonl": _jsonl(context_full_rows(native)),
+        "canonical/code_runs.jsonl": _jsonl(code_runs),
+        "canonical/work_items.jsonl": _jsonl(work_item_rows(rows)),
         "canonical/file_events.jsonl": _jsonl(recorded_file_events),
-        "canonical/prompts.jsonl": _jsonl(prompts),
         "canonical/context_budget_crossings.jsonl": _jsonl(
-            [
-                crossing.model_dump(mode="json")
-                for crossing in state.conversation.context_budget_crossings
-            ]
+            _context_budget_crossings(rows)
         ),
         "canonical/context.json": _json_line(context_projection),
         "canonical/usage.json": _json_line(usage),
-        "canonical/result.json": _json_line(
-            project_context_goal(state).model_dump(mode="json")
-        ),
         "canonical/chat.jsonl": _jsonl(
             _merged_chat_entries(
-                state,
-                _channel_messages_oldest_first(state),
-                operations,
-                completion_records,
+                rows,
+                _channel_messages_oldest_first(rows),
+                exported_operations,
+                inferences,
             )
         ),
-        _PYTHON_VALUE_BODIES_MEMBER: _python_value_bodies_member(state, context_root),
-        **_prompt_members(state),
+        _PYTHON_VALUE_BODIES_MEMBER: _python_value_bodies_member(rows, context_root),
     }
     now = datetime.now(UTC).isoformat()
     manifest: dict[str, object] = {
@@ -955,18 +657,19 @@ def build_trajectory_files(
         "image": os.environ.get("PERDURA_IMAGE"),
         "perdura_revision": os.environ.get("PERDURA_REVISION"),
         "exported_at": now,
-        "lifecycle": state.record.lifecycle.value,
-        # Finished: the goal has its status and no execution is still under way.
-        "complete": context_goal_status(state) is not ContextGoalStatus.PENDING
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+        "lifecycle": rows.context.lifecycle.value,
+        "complete": _is_complete(rows),
         "redacted": False,
-        "run_manifests": _run_manifests_in_effect(state, run_manifests),
+        "run_manifests": _run_manifests_in_effect(rows, run_manifests),
         "data_sources": [
             "Context current state",
             "OperationRecord",
-            "StepExecutionRecord",
-            "AgentPromptSnapshot (canonical/step_prompts.jsonl, "
-            "canonical/prompt_definitions.jsonl)",
+            "Inference model requests (canonical/inferences.jsonl, "
+            "canonical/context_full.jsonl)",
+            "Inference prompts as sent, configured secrets masked "
+            "(canonical/inference_prompts.jsonl)",
+            "CodeRun submissions and settlements (canonical/code_runs.jsonl)",
+            "WorkItems and their result versions (canonical/work_items.jsonl)",
             "Python value store (canonical/python_value_bodies.jsonl)",
             "Context usage projection",
             "Channel communication projection",
@@ -978,6 +681,22 @@ def build_trajectory_files(
             "provider/model identity is null when absent from persisted OperationRecord data",
             "retry attempt envelopes are not present in the current persisted OperationRecord schema",
             "MIME is unavailable for persisted file operations",
+            *(
+                (
+                    "the section versions of the prompt an Inference rendered "
+                    "were not persisted",
+                )
+                if inferences
+                else ()
+            ),
+            *(
+                (
+                    "the prompt of a model request whose prompt_message_id is null "
+                    "was not persisted",
+                )
+                if any(row["prompt_message_id"] is None for row in inferences)
+                else ()
+            ),
         ],
         "files": [
             {
@@ -1017,33 +736,38 @@ def _export_current_files(
     message_log_path: Path,
     *,
     scratch: ProcessScratch,
-    package_roots: PluginPackageRootStore,
-    builtin_sources: tuple[CanonicalPluginPackage, ...],
     instance_dir: Path,
     context_id: str,
     context_root: Path,
 ) -> dict[str, bytes]:
-    lease = materialize_current_message_log(message_log_path, scratch=scratch)
-    try:
-        with lease.acquire() as current_log_path:
-            state, _definitions = anyio.run(
-                functools.partial(
-                    _load_context_current_state,
-                    instance_dir,
-                    context_id,
-                    database_path=current_log_path,
-                    package_roots=package_roots,
-                    builtin_sources=builtin_sources,
-                )
-            )
-            run_manifests = anyio.run(_recorded_run_manifests, instance_dir)
-            files, _manifest = build_trajectory_files(
-                state=state,
+    # A store no Host of this build has opened yet is upgraded in a scratch copy.
+    with (
+        _current_log(message_log_path, scratch) as context_log,
+        _current_log(instance_message_log_path(instance_dir), scratch) as instance_log,
+    ):
+        native = anyio.run(_load_native_messages, instance_dir, context_id, context_log)
+        run_manifests = anyio.run(_recorded_run_manifests, instance_log)
+        files, _manifest = read_context_rows(
+            context_log,
+            ContextId(context_id),
+            functools.partial(
+                build_trajectory_files,
                 context_id=context_id,
                 context_root=context_root,
                 run_manifests=run_manifests,
-            )
-            return files
+                native=native,
+            ),
+            owner_database=message_log_path,
+        )
+        return files
+
+
+@contextmanager
+def _current_log(source: Path, scratch: ProcessScratch) -> Iterator[Path]:
+    lease = materialize_current_message_log(source, scratch=scratch)
+    try:
+        with lease.acquire() as path:
+            yield path
     finally:
         lease.retire()
 
@@ -1091,8 +815,6 @@ def run_trajectory_export(
             files = _export_current_files(
                 message_log_path,
                 scratch=scratch,
-                package_roots=PluginPackageRootStore.for_user(instance_cache),
-                builtin_sources=builtin_sources,
                 instance_dir=selected_paths.instance_dir,
                 context_id=context_id,
                 context_root=context_root,
@@ -1120,19 +842,14 @@ def run_trajectory_export(
     return 0
 
 
-def trajectory_export_selected(
-    *,
-    context_id: str,
-    output: Path | None,
+def trajectory_command(
+    context_id: str = CONTEXT_ID_OPTION,
+    output: Path | None = OUTPUT_OPTION,
 ) -> int:
-    selection = current_instance_selection()
-    if selection is None:
-        raise RuntimeError("CLI Instance selection is unavailable")
+    """Write one non-overwriting Perdura-native Context trajectory ZIP."""
     return run_trajectory_export(
-        paths=selection.paths,
-        context_id=context_id,
-        output=output,
+        paths=resolve_perdura_paths(), context_id=context_id, output=output
     )
 
 
-__all__ = ["run_trajectory_export", "trajectory_export_selected"]
+__all__ = ["run_trajectory_export", "trajectory_command"]

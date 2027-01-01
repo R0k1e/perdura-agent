@@ -10,11 +10,9 @@ from helpers.directory_storage_owner import directory_storage_guard
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.infra.plugin.artifact_materializer import (
-    PinnedPluginArtifactBinding,
     materialize_pinned_plugin_artifacts,
 )
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
-from perdura.primitive.identities import PluginName, PluginVersion
 
 _BUILTIN_ROOT = Path(__file__).parents[3] / "src/perdura/plugins/builtin"
 
@@ -58,17 +56,9 @@ def test_real_builtin_packages_materialize_nothing_into_the_job_shared_root(
     shared_root.mkdir(parents=True)
     plugin_dir = "llm_wiki"
     package = build_canonical_plugin_package(_BUILTIN_ROOT / plugin_dir)
-    manifest = _manifest(plugin_dir)
-    binding = PinnedPluginArtifactBinding(
-        name=PluginName(manifest.name),
-        version=PluginVersion(manifest.version),
-        content_digest=package.content_digest,
-        manifest=manifest,
-    )
 
     results = materialize_pinned_plugin_artifacts(
         storage_guard=directory_storage_guard(tmp_path, request=request),
-        binding=binding,
         package=package,
         scope=ArtifactCopyScope.CONTEXT,
         target_root=shared_root,

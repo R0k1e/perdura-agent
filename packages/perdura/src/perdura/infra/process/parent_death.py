@@ -13,7 +13,7 @@ exit and delivers the same signal. Both are armed by one call, and a caller
 never branches on the platform.
 
 Kept free of third-party imports so the process broker, which must stay small
-and must not initialize ZMQ, can use it.
+and must not import the runtime, can use it.
 """
 
 from __future__ import annotations

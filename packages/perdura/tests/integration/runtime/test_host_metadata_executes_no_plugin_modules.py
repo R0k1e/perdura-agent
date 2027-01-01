@@ -7,10 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 from helpers.subprocess_environment import host_subprocess_environment
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")
 
 _OPEN_HOST = """
 import json
@@ -73,7 +70,7 @@ async def main():
         )
         context_id = created.unwrap().context_id
         stage = "context_applications"
-        (await services.contexts.applications(call, context_id)).unwrap()
+        (await services.contexts.read(call, services.contexts.queries.applications, context_id)).unwrap()
         stage = "catalog"
         catalog = (await services.plugins.dashboard_catalog(call, services.plugin_library_runtime)).unwrap()
         print(json.dumps({

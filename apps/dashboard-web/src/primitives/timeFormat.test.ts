@@ -8,17 +8,10 @@ import {
   formatLifecycleParts,
   formatRelativeInstant,
   getPreferredTimeZone,
-  instantSortKey,
   setPreferredTimeZone,
   shiftCivilDate,
   zonedMidnight,
 } from "./timeFormat";
-import {
-  formatLifecycleTimestamp,
-  formatRelativeTime,
-  formatTime,
-} from "@/domains/workbench/format";
-import { formatTimestamp } from "@/domains/events/eventsFormat";
 import { getLocale } from "@/infra/i18n/locale";
 
 // Deterministic PRNG (mulberry32) so the property-style cases below are
@@ -85,14 +78,9 @@ describe("guard: only a finite, positive instant is recorded", () => {
     expect(formatLifecycleParts(value)).toBeNull();
   });
 
-  it.each(NOT_RECORDED_INSTANTS)("instantSortKey(%p) sorts to the very beginning", (value) => {
-    expect(instantSortKey(value)).toBe(Number.NEGATIVE_INFINITY);
-  });
-
   it("treats a recorded instant as everything the guard is not", () => {
     expect(formatAbsoluteInstant(1_700_000_000)).not.toBe("not recorded");
     expect(formatLifecycleParts(1_700_000_000)).not.toBeNull();
-    expect(instantSortKey(1_700_000_000)).toBeGreaterThan(Number.NEGATIVE_INFINITY);
   });
 });
 
@@ -295,25 +283,6 @@ describe("determinism: the same input in the same state always renders the same 
   });
 });
 
-describe("instantSortKey: chronological order, unrecorded instants first", () => {
-  it("orders a shuffled mix of recorded and unrecorded instants correctly", () => {
-    const recorded = randomRecordedInstants(99, 30);
-    const mixed: Array<number | null> = [...recorded, null, null, 0, -5];
-    const sorted = [...mixed].sort((left, right) => instantSortKey(left) - instantSortKey(right));
-
-    const firstRecordedIndex = sorted.findIndex(
-      (value) => value !== null && value !== 0 && value !== -5,
-    );
-    // Every unrecorded value (null, 0, a negative) sorts before every
-    // recorded one.
-    expect(sorted.slice(0, firstRecordedIndex).every((value) => value === null || value! <= 0)).toBe(
-      true,
-    );
-    const recordedTail = sorted.slice(firstRecordedIndex) as number[];
-    expect(recordedTail).toEqual([...recordedTail].sort((left, right) => left - right));
-  });
-});
-
 describe("epochSecondsFromMillis: the one client-origin-millisecond boundary", () => {
   it("divides by exactly one thousand", () => {
     expect(epochSecondsFromMillis(1_700_000_000_000)).toBe(1_700_000_000);
@@ -335,23 +304,5 @@ describe("epochSecondsFromMillis: the one client-origin-millisecond boundary", (
     // equality, since `formatAbsoluteInstant` additionally applies the
     // year-crossing rule this Date call does not.
     expect(viaSharedFormatter.slice(0, 6)).toBe(viaNativeDate.slice(0, 6));
-  });
-});
-
-describe("single authority: domains/workbench/format and domains/events/eventsFormat re-export the same functions", () => {
-  it("formatTime is formatAbsoluteInstant, not a second implementation", () => {
-    expect(formatTime).toBe(formatAbsoluteInstant);
-  });
-
-  it("formatRelativeTime is formatRelativeInstant", () => {
-    expect(formatRelativeTime).toBe(formatRelativeInstant);
-  });
-
-  it("formatLifecycleTimestamp is formatLifecycleParts", () => {
-    expect(formatLifecycleTimestamp).toBe(formatLifecycleParts);
-  });
-
-  it("eventsFormat's formatTimestamp is formatAbsoluteInstant", () => {
-    expect(formatTimestamp).toBe(formatAbsoluteInstant);
   });
 });

@@ -16,7 +16,7 @@ from perdura.contracts.dashboard.health import DashboardHealthReportView
 from perdura.infra.diagnostics.service import HealthService
 from returns.result import Result
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
+pytestmark = pytest.mark.anyio
 
 
 async def test_tcp_disconnect_cancels_a_held_dashboard_read_without_server_error(

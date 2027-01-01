@@ -3,21 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from time import time
 from typing import Protocol
 
 import anyio
-from perdura.abi.plugin.email_credentials import (
-    MICROSOFT_SIGN_IN_FIELD,
-    MICROSOFT_SIGN_IN_KIND,
-)
 from perdura.abi.plugin.gateway import (
     IMSetupContract,
     IMSetupSessionStartRequest,
     IMSetupSessionStatus,
-    gateway_profile_id,
 )
 from perdura.abi.plugin.gateway_catalog import get_im_setup_contract
 from perdura.abi.plugin.im_presence import IMConnectionPresence
@@ -32,21 +26,18 @@ from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.app.application_boundary import MutationCallContext
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
     ScopedSettingsPatch,
 )
 from perdura.app.config.service import ConfigService
 from perdura.app.gateway_session_use_cases import (
-    BackendGatewayCommandAccess,
     GatewayProfileActivationPort,
-    GatewaySessionUseCases,
 )
 from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
 from perdura.app.operator_im_setup import OperatorIMSetupAdmission
-from perdura.app.plugin.configuration import plugin_credential_secret_name
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
-from perdura.app.setup_dashboard_service import IMPresenceSource, IMProfileSnapshot
+from perdura.app.setup_dashboard_service import IMProfileSnapshot
 from perdura.contracts.config.models import (
     ModelSettingsPatch,
     ModelSettingsView,
@@ -61,47 +52,27 @@ from perdura.contracts.dashboard.setup import (
     SetupConfigPatch,
     SetupConfigView,
 )
+from perdura.infra.runtime.gateway.im_adapter_coordinator import (
+    ScopedIMRuntimeSupervisor,
+)
 from perdura.infra.setup.gateway_sessions import (
     GatewaySetupCoordinator,
     GatewaySetupSessionRegistry,
 )
 from perdura.infra.setup.provider_testing import ProviderSmokeTester
+from perdura.infra.telemetry.usage_file import (
+    append_outside_calls,
+    resolve_usage_file_path,
+)
 from perdura.kernel.actor.ref import ActorRef
-from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.setup import SetupConfigurationChanged
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import LogPosition, OccurredAt, OperationId
+from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.setup_phase import SetupPhase
-
-
-@dataclass(frozen=True)
-class _GatewayCommandAccess(BackendGatewayCommandAccess):
-    """Bridge `SetupService`'s instance references to `BackendGatewayCommandAccess`.
-
-    `GatewaySessionUseCases` is the single kernel authority for gateway
-    profile/session commands; this adapter lets `SetupService` reuse it
-    without duplicating command submission.
-    """
-
-    instance_state: Callable[[], InstanceState]
-    instance_commands: ActorRef[Command, AppendReceipt]
-    runtime_operation_timeout_seconds: float
-
-    @property
-    def state(self) -> InstanceState:
-        return self.instance_state()
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(time())
-
-    async def submit_instance(self, command: Command) -> AppendReceipt:
-        return await self.instance_commands.ask(
-            command,
-            deadline=create_local_deadline(self.runtime_operation_timeout_seconds),
-        )
 
 
 class SetupPluginConfigPort(Protocol):
@@ -152,7 +123,7 @@ class SetupService:
         config_service: ConfigService,
         inference_config_reader: Callable[[], ExperimentConfig],
         session_registry: GatewaySetupSessionRegistry,
-        instance_state: Callable[[], InstanceState],
+        instance_state: Callable[[], InstanceRows],
         instance_commands: ActorRef[Command, AppendReceipt],
         settings: SettingsUseCases,
         settings_runtime: InstanceSettingsRuntime,
@@ -171,7 +142,7 @@ class SetupService:
         self._change_setup_phase_command = change_setup_phase_command
         self._runtime_operation_timeout_seconds = runtime_operation_timeout_seconds
         self._apply_lock = anyio.Lock()
-        self._im_presence: IMPresenceSource | None = None
+        self._im_presence: ScopedIMRuntimeSupervisor | None = None
         self._gateway_coordinator = GatewaySetupCoordinator(
             self,
             plugin_registry,
@@ -181,6 +152,10 @@ class SetupService:
             plugin_registry=plugin_registry,
             inference_config_reader=inference_config_reader,
             read_secret_values=self.read_secret_values,
+            record_calls=partial(
+                append_outside_calls,
+                resolve_usage_file_path(config_service.instance_dir),
+            ),
         )
 
     @property
@@ -347,6 +322,12 @@ class SetupService:
     def resolve_secret_value(self, name: str | None) -> str | None:
         return self._settings.resolve_instance_secret(self._settings_runtime, name)
 
+    def secret_configured(self, name: str) -> bool:
+        return any(
+            item.name == name
+            for item in self._settings_runtime.state.settings.secret_bindings
+        )
+
     def read_model_settings(self) -> ModelSettingsView:
         return self._settings.read_instance_models(self._settings_runtime)
 
@@ -370,7 +351,7 @@ class SetupService:
                     message="Setup is already complete.",
                 )
             settings = self.read_model_settings()
-            secret_values = self.read_secret_values()
+            secret_values = await with_secrets(self.read_secret_values)
             if self._instance_state().log_position != state.log_position:
                 raise SetupConfigurationChanged(
                     "Instance settings changed while setup was preparing the default model probe."
@@ -436,7 +417,7 @@ class SetupService:
             )
         return await self._commit_completion(saved)
 
-    async def _commit_completion(self, verified: InstanceState) -> SetupCompletionView:
+    async def _commit_completion(self, verified: InstanceRows) -> SetupCompletionView:
         """Complete setup at the Instance position whose default was verified."""
 
         command = self._change_setup_phase_command(
@@ -552,6 +533,7 @@ class SetupService:
                 payload,
                 owner_scope=request.owner.scope,
                 owner_id=request.owner.owner_id,
+                position=self._instance_state().log_position,
             ),
             owner=request.owner,
             lifecycle_operation_id=lifecycle_operation_id,
@@ -572,67 +554,6 @@ class SetupService:
             )
         return saved
 
-    async def remove_gateway_profile(self, *, platform: str, name: str) -> None:
-        """Delete a plugin-owned IM profile and its owned secret refs.
-
-        Removal is idempotent (a missing profile is a no-op) and also retires
-        the profile's kernel-committed identity through the existing
-        `decide_remove_gateway_profile` authority, which itself refuses a
-        profile with a live session.
-        """
-
-        current = self._im_config(
-            platform,
-            owner=IMProfileOwner.instance(),
-        )
-        existing = _profile_by_name(current, name)
-        if existing is None:
-            return
-        profiles = tuple(
-            profile for profile in current.profiles if profile.name != name
-        )
-        payload = IMPluginConfig(profiles=profiles).model_dump(mode="json")
-        await self._plugin_configs.write(
-            platform,
-            payload,
-            _im_config_idempotency_key(
-                platform,
-                payload,
-                owner_scope=OwnerScopeKind.INSTANCE,
-                owner_id=IMProfileOwner.instance().owner_id,
-            ),
-            owner=IMProfileOwner.instance(),
-        )
-        await GatewaySessionUseCases(
-            _GatewayCommandAccess(
-                instance_state=self._instance_state,
-                instance_commands=self._instance_commands,
-                runtime_operation_timeout_seconds=self._runtime_operation_timeout_seconds,
-            )
-        ).remove_profile(
-            gateway_profile_id(IMProfileOwner.instance(), platform, name),
-            operation_id=OperationId(f"gateway-profile-remove:{platform}:{name}"),
-        )
-        if (
-            platform == "email"
-            and existing.fields.get("sign_in_kind") == MICROSOFT_SIGN_IN_KIND
-        ):
-            reference = existing.secret_refs.get(MICROSOFT_SIGN_IN_FIELD)
-            prefix = plugin_credential_secret_name(
-                platform,
-                entry_name=name,
-                field_name=MICROSOFT_SIGN_IN_FIELD,
-                scope=OwnerScopeKind.INSTANCE,
-            )
-            if reference is not None and (
-                reference.name == prefix or reference.name.startswith(f"{prefix}.")
-            ):
-                await self._settings.remove_instance_secret(
-                    self._settings_runtime,
-                    reference.name,
-                    IdempotencyKey(f"email-sign-out:{reference.name}"),
-                )
-
     async def test_provider(self, request: ProviderTestRequest) -> ProviderTestResponse:
         return await self._provider_smoke_tester.test_provider(request)
 
@@ -645,7 +566,7 @@ class SetupService:
     ) -> None:
         self._gateway_coordinator.bind_profile_activator(activator)
 
-    def bind_im_presence(self, source: IMPresenceSource) -> None:
+    def bind_im_presence(self, source: ScopedIMRuntimeSupervisor) -> None:
         self._im_presence = source
 
     def im_presence(self) -> tuple[IMConnectionPresence, ...]:
@@ -656,16 +577,18 @@ class SetupService:
         model_settings = setup_patch.models
         if model_settings is None:
             return
-        patch = ScopedSettingsPatch(
-            models=ScopedModelsSettingsPatch(
-                default_model_id=model_settings.default_model_id,
-                models=model_settings.models,
-            ),
+        patch = ScopedSettingsPatch.of(
+            {
+                "default_model_id": model_settings.default_model_id,
+                "models": model_settings.models,
+            }
         )
         await self._settings.patch_instance(
             self._settings_runtime,
             patch,
-            _setup_config_idempotency_key(patch),
+            _setup_config_idempotency_key(
+                patch, position=self._instance_state().log_position
+            ),
         )
 
     def _im_config(
@@ -696,19 +619,30 @@ def _im_config_idempotency_key(
     *,
     owner_scope: OwnerScopeKind,
     owner_id: str,
+    position: LogPosition,
 ) -> IdempotencyKey:
+    """One write on the Instance as it stood at `position`.
+
+    The same values written later are a new write, not a repeat of this one: a
+    person may remove an account and add it again.
+    """
+
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(
-        f"gateway-profile\0{owner_scope.value}\0{owner_id}\0{platform}\0{serialized}".encode()
+        f"gateway-profile\0{owner_scope.value}\0{owner_id}\0{platform}\0{position}\0{serialized}".encode()
     ).hexdigest()
     return IdempotencyKey(f"gateway-profile:{digest}")
 
 
-def _setup_config_idempotency_key(patch: ScopedSettingsPatch) -> IdempotencyKey:
+def _setup_config_idempotency_key(
+    patch: ScopedSettingsPatch, *, position: LogPosition
+) -> IdempotencyKey:
     serialized = json.dumps(
         patch.model_dump(mode="json"),
         sort_keys=True,
         separators=(",", ":"),
     )
-    digest = hashlib.sha256(f"setup-config\0{serialized}".encode()).hexdigest()
+    digest = hashlib.sha256(
+        f"setup-config\0{position}\0{serialized}".encode()
+    ).hexdigest()
     return IdempotencyKey(f"setup-config:{digest}")

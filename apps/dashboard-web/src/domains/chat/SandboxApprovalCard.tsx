@@ -90,13 +90,22 @@ function ObjectBox({ request }: { request: ApprovalRequestView }) {
         {action.script == null ? null : <ScriptBox script={action.script} />}
         {action.stdin_secret == null ? null : <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.stdinSecret", { name: action.stdin_secret })}</span></Row>}
         {action.runs_any_code ? <Text as="p" role="metadata" className="approval-runs-code">{t("chat.interactionCards.sandbox.runsAnyCode")}</Text> : null}
-        {action.script != null || action.stdin_secret != null || action.runs_any_code ? <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.taskCoversScript")}</span></Row> : null}
+        {request.allow_task && (action.script != null || action.stdin_secret != null || action.runs_any_code) ? <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.taskCoversScript")}</span></Row> : null}
       </Grid>;
     }
     if (action?.kind === "web_request") {
       return <Grid columns="single" gap="tight" key={index}>
         <code className="approval-object">{action.method} <b>{action.url}</b></code>
         <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.networkOff")}</span></Row>
+      </Grid>;
+    }
+    if (action?.kind === "page") {
+      return <Grid columns="single" gap="tight" key={index}>
+        <code className="approval-object"><b>{action.url}</b></code>
+        <Row as="p" gap="normal" wrap="wrap" className="approval-facts">
+          {permission.boundaries.includes("network") ? <span>{t("chat.interactionCards.sandbox.networkOff")}</span> : null}
+          <span>{t("chat.interactionCards.sandbox.onceCoversPage", { host: action.host })}</span>
+        </Row>
       </Grid>;
     }
     if (action?.kind === "subscription" && action.source === "scheduled_command") {
@@ -112,6 +121,15 @@ function ObjectBox({ request }: { request: ApprovalRequestView }) {
       return <Grid columns="single" gap="tight" key={index}>
         <code className="approval-object"><b>{homeRelative(action.target)}</b></code>
         <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.onceCoversWatch")}</span></Row>
+      </Grid>;
+    }
+    if (action?.kind === "file") {
+      return <Grid columns="single" gap="tight" key={index}>
+        <code className="approval-object"><b>{homeRelative(action.path)}</b></code>
+        <Row as="p" gap="normal" wrap="wrap" className="approval-facts">
+          {[...new Set(permission.requirements.map(requirement => requirement.level))].map(level => <span key={level}>{t(level === "read_write" ? "chat.interactionCards.sandbox.access.read_write" : "chat.interactionCards.sandbox.access.read")}</span>)}
+          <span>{t("chat.interactionCards.sandbox.onceCoversFile")}</span>
+        </Row>
       </Grid>;
     }
     const items = request.always_allow;
@@ -174,6 +192,9 @@ export function SandboxApprovalCard({ items, busy, submitted, error, onAnswer }:
   error: unknown;
   onAnswer: (answers: readonly SandboxApprovalAnswer[]) => void;
 }): ReactNode {
+  // Approvals already present at first view start ticked; any approval that
+  // joins an open card later arrives unticked so nothing appearing under the
+  // pointer can be allowed by accident.
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set(items.map(item => item.event.messageId)));
   const [scopeKey, setScopeKey] = useState("item");
   const [denying, setDenying] = useState(false);

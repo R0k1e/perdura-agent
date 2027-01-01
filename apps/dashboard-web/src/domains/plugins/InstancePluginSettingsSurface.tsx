@@ -16,6 +16,7 @@ import type { PluginBindingsViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
+import { useAction } from "@/primitives/useAction";
 import { Button } from "@/primitives/Button";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { PluginSettingsBrowser } from "./PluginSettingsBrowser";
@@ -26,9 +27,8 @@ import { PluginDetailBack, PluginDetailPane } from "./PluginDetailPane";
 import { PluginExternalImportPanel } from "./PluginExternalImportPanel";
 import {
   buildPluginCatalogFilterOptions,
-  DEFAULT_PLUGIN_CATALOG_FILTERS,
   pluginMatchesCatalogFilters,
-  type PluginCatalogFilters,
+  type PluginStatusFilter,
 } from "./PluginsRouteFilterOptions";
 import {
   describePluginFamilyRemovalRefusal,
@@ -50,14 +50,13 @@ export function InstancePluginSettingsSurface() {
   const routeApi = api;
   const connectionId = activeConnection?.id ?? "inactive";
   const query = usePluginCatalogQuery(connectionId);
-  const [filters, setFilters] = useState<PluginCatalogFilters>(
-    DEFAULT_PLUGIN_CATALOG_FILTERS,
-  );
+  const [status, setStatus] = useState<PluginStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const compactDetailOpen = selectedPluginTarget !== null;
   const [importDialogOpen, setImportDialogOpen] = useState(false);
-  const [actionError, setActionError] = useState<unknown>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const { busy, failure: actionError, run, setFailure: setActionError } = useAction();
+  const [actionKey, setActionKey] = useState<string | null>(null);
+  const busyKey = busy ? actionKey : null;
   const catalog = query.data;
   const packages = catalog?.packages ?? [];
   const bindings = catalog?.bindings ?? EMPTY_BINDINGS;
@@ -66,15 +65,8 @@ export function InstancePluginSettingsSurface() {
     [bindings, packages],
   );
   const visiblePackages = useMemo(
-    () => packages.filter((family) =>
-      pluginMatchesCatalogFilters(
-        family,
-        bindings,
-        filters,
-        searchQuery,
-      ),
-    ),
-    [bindings, filters, packages, searchQuery],
+    () => packages.filter((family) => pluginMatchesCatalogFilters(family, bindings, status, searchQuery)),
+    [bindings, packages, searchQuery, status],
   );
   const selectedName = reconcilePluginSelection(visiblePackages, selectedPluginTarget);
   const selectedFamily = selectedName === null
@@ -98,16 +90,11 @@ export function InstancePluginSettingsSurface() {
   }
 
   async function runAction(key: string, action: () => Promise<unknown>) {
-    setBusyKey(key);
-    setActionError(null);
-    try {
+    setActionKey(key);
+    await run(async () => {
       await action();
       await refreshCatalog();
-    } catch (error) {
-      setActionError(error);
-    } finally {
-      setBusyKey(null);
-    }
+    });
   }
 
   function selectFamily(name: string): void {
@@ -152,11 +139,11 @@ export function InstancePluginSettingsSurface() {
     } toolbar={<>
       <Grid columns="single" gap="normal" className="plugin-catalog-head">
         <PluginCatalogToolbar
-          filters={filters}
-          onFiltersChange={setFilters}
+          onStatusChange={setStatus}
           onSearchQueryChange={setSearchQuery}
           options={options}
           searchQuery={searchQuery}
+          status={status}
         />
         {compactDetailOpen ? null : <FailureNote className="plugin-catalog-error" failure={actionError} />}
       </Grid>
@@ -168,7 +155,7 @@ export function InstancePluginSettingsSurface() {
                 action={packages.length === 0 ? <Button size="sm" onClick={() => setImportDialogOpen(true)}>{t("plugins.catalog.import")}</Button> :
                   <Button
                     onClick={() => {
-                      setFilters(DEFAULT_PLUGIN_CATALOG_FILTERS);
+                      setStatus("all");
                       setSearchQuery("");
                     }}
                     size="sm"

@@ -11,7 +11,8 @@ from perdura.abi.execution.sandbox import (
     SandboxFileRange,
     SandboxProfile,
 )
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import PlannedFilesystemBinding
 from perdura.infra.runtime.sandbox.filesystem_launch_lease import (
     NativeFilesystemLaunchLease,

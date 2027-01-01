@@ -28,7 +28,7 @@ def _context(
         parent_context_id=None if parent is None else parent.context_id,
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=name,
-        goal="",
+        instructions="",
         declarations=(ContextDeclarations() if declarations is None else declarations),
     )
 
@@ -43,7 +43,7 @@ def _binding(name: str) -> PluginBinding:
 
 
 def test_context_plugin_binding_inherits_until_a_child_explicitly_disables_it() -> None:
-    binding = _binding("tool-file")
+    binding = _binding("tool-web")
     root = _context(
         "root", declarations=ContextDeclarations(plugin_bindings=(binding,))
     )

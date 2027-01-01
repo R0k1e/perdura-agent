@@ -113,10 +113,22 @@ class BootstrapViewObservation:
         self._lease.close()
 
 
+# The macOS default of 8 KiB costs a large message two thousand wakeups on each
+# side; past this size a 16 MiB message gets no faster.
+_CHANNEL_BUFFER_BYTES = 256 * 1024
+
+
 def bootstrap_view_channel() -> tuple[socket.socket, socket.socket]:
-    """Create the private spawn channel, enabling Linux credentials early."""
-    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    """Create the private spawn channel, enabling Linux credentials early.
+
+    It has no address, so only the spawned process holds the other end. After
+    the view is acknowledged it carries every message between the two.
+    """
+    receiver, sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
+        for endpoint in (receiver, sender):
+            for direction in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                endpoint.setsockopt(socket.SOL_SOCKET, direction, _CHANNEL_BUFFER_BYTES)
         if sys.platform == "linux":
             receiver.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
     except BaseException:
@@ -172,7 +184,8 @@ def receive_bootstrap_view(
             raise ValueError("Unexpected bootstrap ancillary message")
         if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
             raise ValueError("Truncated bootstrap observation")
-        if not payload and not ancillary:
+        # At the end of a stream Linux still attaches empty credentials.
+        if not payload and not descriptors:
             raise ConnectionResetError(
                 "Bootstrap exporter closed before sending a view"
             )

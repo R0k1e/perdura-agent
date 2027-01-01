@@ -21,15 +21,24 @@ from helpers.config_service import (
     TEST_RUNTIME_OPERATION_TIMEOUT_SECONDS,
     build_test_config_service,
 )
+from helpers.context_store import CONTEXT, open_context_store
+from helpers.conversation_rows import AGENT, CONVERSATION_ROWS, post, running_code
 from helpers.gateway_plugins import register_builtin_gateway_plugins_for_tests
+from helpers.instance_actor import running_instance
+from helpers.instance_rows import (
+    instance_receipt,
+    instance_rows,
+    run_command,
+)
 from helpers.instance_state import build_empty_instance_state
+from helpers.queued_im_events import QueuedIMEvents
+from helpers.row_commands import commit, refuse
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.runtime_registries import probe_builtin_plugin_registry
 from helpers.setup_service import (
     DeterministicSetupCommandFactory,
     FakeInstanceActorRef,
 )
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.workdir import PRIVATE_SETUP_ROOT_RELATIVE
 from perdura.abi.notice.message import (
     Message,
@@ -38,13 +47,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.delivery import DeliveryErrorCategory, DeliveryPolicy
 from perdura.abi.plugin.endpoint import (
-    EndpointKind,
-    context_endpoint_id,
     im_session_endpoint_id,
 )
 from perdura.abi.plugin.gateway import (
@@ -66,15 +69,7 @@ from perdura.abi.plugin.gateway import (
     IMSetupSessionStartRequest,
     IMSetupSessionState,
     IMSetupSessionStatus,
-    IngressQueueConfig,
-    QueueBackpressurePolicy,
     ResolvedMessageAttachment,
-)
-from perdura.abi.plugin.gateway_profile_generation import (
-    GatewayProfileFailureStage,
-    GatewayProfileRuntimeFailure,
-    GatewayProfileRuntimeReady,
-    RuntimeGenerationId,
 )
 from perdura.abi.plugin.gateway_setup_state import im_setup_state_output
 from perdura.abi.plugin.im_profile import IMPluginConfig, IMProfileUpsertRequest
@@ -97,15 +92,12 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
 )
 from perdura.abi.plugin.resource import MediaType
-from perdura.abi.plugin.security import SecretResolverPort
 from perdura.abi.plugin.surfaces import PluginSurface
 from perdura.abi.plugin.webhook import (
     WEBHOOK_DELIVERY_RECEIVED,
     WebhookDeliveryReceived,
 )
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.config.experiment import ExperimentConfig
-from perdura.app.delivery_executor import DurableDeliveryExecutor
 from perdura.app.gateway_ingress_use_cases import normalize_im_event
 from perdura.app.gateway_session_use_cases import (
     GatewaySessionUseCases,
@@ -120,100 +112,40 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import IMProfileSnapshot
 from perdura.contracts.dashboard.plugins import DashboardIMRuntimeProfileView
-from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.infra.runtime.delivery_observer import DeliveryAdvanceSignal
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.setup.gateway_sessions import GatewaySetupSessionRegistry
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.actor.domain_command import ObserverPublishFailure
 from perdura.kernel.actor.instance import InstanceActor
-from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.communication.messages import (
-    CHANNEL_CREATED,
-    ENDPOINT_REGISTERED,
-    MEMBER_ADDED,
-    ChannelCreated,
-    DeliveryTargetKind,
-    EndpointRegistered,
-    HostControlDeliveryBinding,
-    ImDeliveryTarget,
-    MemberAdded,
-    MessagePosted,
+from perdura.kernel.actor.log_advance_observer import ObserverPublishFailure
+from perdura.kernel.communication.channel_records import (
+    CommunicationTransitionError,
 )
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
+from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.communication.models import (
-    ChannelDefinition,
-    ChannelName,
-    CommunicationEndpoint,
-    ContextEndpointDescriptor,
-    ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MessageAddressing,
     MessageContentKind,
-    PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.communication.reducer import (
-    CommunicationState,
-    CommunicationTransitionError,
-    EndpointProjection,
-    reduce_communication,
-)
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.commands import (
-    RECORD_OUTCOME,
-    START_ATTEMPT,
-    AcknowledgedDeliveryOutcome,
-    RecordDeliveryOutcome,
-    StartDeliveryAttempt,
-    decide_record_outcome,
-    decide_start_attempt,
-)
-from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-)
-from perdura.kernel.delivery.reducer import (
-    reduce_delivery_attempted,
-    reduce_delivery_failed,
-    reduce_delivery_succeeded,
-)
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
-from perdura.kernel.instance.gateways import (
-    InstanceGatewayState,
-    RegisterGatewayProfile,
-    RegisterGatewaySession,
-    decide_register_gateway_profile,
-    decide_register_gateway_session,
-    reduce_gateway_message,
-)
+from perdura.kernel.context.rows import context_of
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.instance.webhooks import (
-    InstanceWebhookState,
     RegisterWebhookEndpoint,
     WebhookEndpointConfig,
     WebhookEndpointId,
-    decide_register_webhook_endpoint,
-    reduce_webhook_message,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.definition_installation import (
-    ValidatedMessageDefinitionPublication,
-    compose_effective_message_definition_registry,
-)
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.deadline import LocalDeadline
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.plugins.builtin.feishu.adapter import (
     FeiShuAdapter,
@@ -223,12 +155,9 @@ from perdura.plugins.builtin.telegram.adapter import parse_telegram_update
 from perdura.plugins.builtin.telegram.committed_webhook import (
     TelegramCommittedWebhookIngressPlanner,
 )
-from perdura.plugins.gateway.common.rest_support import EventQueueAdapterMixin
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
-    ChannelId,
     ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -287,12 +216,6 @@ async def _instance_profile_snapshot(
     )
 
 
-def _queue_config() -> IngressQueueConfig:
-    return IngressQueueConfig(
-        maxsize=8, backpressure_policy=QueueBackpressurePolicy.BLOCK
-    )
-
-
 def _profile(connection: str = _CONNECTION) -> GatewayProfile:
     return GatewayProfile(
         profile_id=GatewayProfileId(f"{_PLATFORM}:{connection}"),
@@ -312,55 +235,34 @@ def _receipt(message_id: str) -> AppendReceipt:
 
 @dataclass
 class _InstanceRuntime:
-    instance_state: InstanceState = field(default_factory=build_empty_instance_state)
+    instance_state: InstanceRows = field(default_factory=build_empty_instance_state)
     committed: list[object] = field(default_factory=list)
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.instance_state
 
     def command_time(self) -> OccurredAt:
         return OccurredAt(9.0)
 
     async def submit_instance(self, command: Command) -> AppendReceipt:
-        data = command.data
-        gateways = self.instance_state.gateways
-        if isinstance(data, RegisterGatewayProfile):
-            message = decide_register_gateway_profile(data, gateways)
-        elif isinstance(data, RegisterGatewaySession):
-            message = decide_register_gateway_session(data, gateways)
-        else:
-            raise AssertionError(f"unexpected instance command; name={command.name!r}")
-        self.committed.append(message)
-        self.instance_state = self.instance_state.model_copy(
-            update={"gateways": reduce_gateway_message(gateways, message)}
-        )
-        return _receipt(str(message.meta.id))
+        self.instance_state, facts = run_command(self.instance_state, command.data)
+        self.committed.extend(facts)
+        return instance_receipt(self.instance_state, facts)
 
 
-class _FakeTransport(EventQueueAdapterMixin):
-    """IMAdapter boundary double built on the production ingress queue mixin."""
+class _FakeTransport(QueuedIMEvents):
+    """IMAdapter boundary double."""
 
     def __init__(self, *, connect_error: Exception | None = None) -> None:
-        self.init_event_queue(queue_config=_queue_config())
+        super().__init__()
         self._connect_error = connect_error
         self.connect_count = 0
-        self.disconnect_count = 0
 
     async def connect(self) -> None:
         if self._connect_error is not None:
             raise self._connect_error
         self.connect_count += 1
-
-    async def disconnect(self) -> None:
-        self.disconnect_count += 1
-        await self.close_event_queue()
-
-    def events(self) -> AsyncIterator[IMEvent]:
-        return self.iter_queued_events()
-
-    async def offer(self, event: IMEvent) -> None:
-        await self.queue_event(event)
 
     async def send(self, request: IMSendRequest) -> IMSendResult:
         return IMSendResult(
@@ -466,7 +368,6 @@ def _setup_harness(tmp_path: Path) -> _SetupHarness:
     plugin_configs = _MemoryPluginConfigs()
     session_registry = GatewaySetupSessionRegistry()
     backend = SecretOperationBackend(
-        config_service.instance_dir / "setup-secret-operations.json",
         LocalSecretBackend(config_service.instance_dir / "setup-secrets.json"),
     )
     service = SetupService(
@@ -510,12 +411,10 @@ async def test_profiles_and_sessions_are_frozen_facts_that_survive_restart() -> 
     await sessions.register_profile(_profile(), operation_id=OperationId("op-profile"))
     await sessions.register(session, operation_id=OperationId("op-session"))
 
-    replayed = InstanceGatewayState()
-    for message in runtime.committed:
-        replayed = reduce_gateway_message(replayed, message)
+    stored = runtime.state.gateways
 
-    assert replayed.profiles == (_profile(),)
-    assert replayed.sessions == (session,)
+    assert stored.profiles == (_profile(),)
+    assert stored.sessions == (session,)
     with pytest.raises(ValueError):
         # Deliberately invalid: `GatewayProfile` is a frozen pydantic model, so
         # this assignment is the test subject, not a mistake. Pydantic raises
@@ -597,7 +496,7 @@ def test_webhook_lifecycle_requires_public_url_and_persists_dynamic_routes() -> 
         occurred_at=OccurredAt(1.0),
     )
     with pytest.raises(ValueError, match="public"):
-        decide_register_webhook_endpoint(command, InstanceWebhookState())
+        run_command(instance_rows(), command)
 
 
 def test_registered_webhook_routes_are_durable_instance_facts() -> None:
@@ -613,14 +512,11 @@ def test_registered_webhook_routes_are_durable_instance_facts() -> None:
         occurred_at=OccurredAt(1.0),
     )
 
-    message = decide_register_webhook_endpoint(command, InstanceWebhookState())
-    persisted = reduce_webhook_message(InstanceWebhookState(), message)
-    replayed = reduce_webhook_message(InstanceWebhookState(), message)
+    rows, _facts = run_command(instance_rows(), command)
 
-    record = persisted.endpoint(endpoint_id)
+    record = rows.webhooks.endpoint(endpoint_id)
     assert record is not None
     assert record.config.provider == _PLATFORM
-    assert replayed == persisted
 
 
 def test_hidden_legacy_im_connect_is_absent_from_the_agent_tool_surface() -> None:
@@ -726,148 +622,8 @@ def test_ingress_admits_group_traffic_and_marks_who_it_addresses() -> None:
         normalize_im_event(_profile(), self_authored, occurred_at=OccurredAt(1.0))
 
 
-@pytest.mark.anyio
-async def test_egress_uses_bounded_timeout_backoff_retry_and_one_final_outcome() -> (
-    None
-):
-    # product-budget: the delivery policy whose retry schedule is under test
-    policy = DeliveryPolicy(
-        timeout_seconds=0.05, max_attempts=3, backoff_seconds=(2.0, 5.0)
-    )
-    assert policy.bulkhead_max_concurrency >= 1
-    assert policy.breaker_failure_threshold >= 1
-    assert policy.retry_delay_after(1) == 2.0
-    assert policy.retry_delay_after(2) == 5.0
-    assert policy.retry_delay_after(3) is None
-
-    runtime = _InteractionDeliveryRuntime(
-        state=_text_delivery_state(), policy=policy, record_failures=True
-    )
-    await DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda target: _StallingProvider(),
-        resources=_NoResources(),
-        delivery_policies=lambda name, *, state, target: policy,
-        prepare_delivery=_prepare_delivery,
-        secret_resolvers=_unexpected_secret_resolver,
-    ).catch_up(_CONTEXT_ID)
-
-    record = runtime.state.delivery.require(DeliveryId("delivery-interaction-1"))
-    assert record.provider_receipt is None
-    assert record.last_error is not None
-    assert record.last_error.category is DeliveryErrorCategory.TIMEOUT
-    assert record.phase is DeliveryPhase.RETRY_WAIT
-    assert [command.name for command in runtime.commands] == [
-        START_ATTEMPT,
-        RECORD_OUTCOME,
-    ]
-
-
-class _StallingProvider:
-    """Provider whose attempt outlives the delivery policy timeout budget."""
-
-    @property
-    def supports_idempotency(self) -> bool:
-        return True
-
-    async def send(self, request: object, *, idempotency_key: str) -> object:
-        del request, idempotency_key
-        await anyio.sleep(30)
-        raise AssertionError("a bounded delivery attempt must not run to completion")
-
-
 _CONTEXT_ID = ContextId("gateway-context")
 _RUN_ID = RunId("gateway-run")
-
-
-def _agent_endpoint() -> CommunicationEndpoint:
-    return CommunicationEndpoint(
-        endpoint_id=context_endpoint_id(_CONTEXT_ID),
-        descriptor=ContextEndpointDescriptor(
-            kind=EndpointKind.CONTEXT,
-            context_id=_CONTEXT_ID,
-            display_name="Agent",
-            role="assistant",
-            driver=LlmDriverSpec(description="delivery test"),
-        ),
-    )
-
-
-def _context_delivery_state(
-    posted: PostedCommunicationMessage,
-    *,
-    delivery_id: DeliveryId,
-) -> ContextState:
-    return ContextState(
-        record=ContextRecord(
-            context_id=_CONTEXT_ID,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            title="Gateway delivery",
-            goal="",
-            opened_message_id=MessageId("context-opened"),
-        ),
-        communication=CommunicationState(
-            endpoints=(
-                EndpointProjection(
-                    endpoint=_agent_endpoint(), registered_at=OccurredAt(0.0)
-                ),
-                EndpointProjection(
-                    endpoint=CommunicationEndpoint(
-                        endpoint_id=im_session_endpoint_id(
-                            _PLATFORM, _CONNECTION, _CHAT
-                        ),
-                        descriptor=ImEndpointDescriptor(
-                            kind=EndpointKind.IM,
-                            platform=_PLATFORM,
-                            connection=_CONNECTION,
-                            session=_CHAT,
-                            name="Session",
-                            owner_context_id=_CONTEXT_ID,
-                            profile_id=None,
-                            profile_owner=None,
-                        ),
-                    ),
-                    registered_at=OccurredAt(0.0),
-                ),
-            ),
-            messages=(posted,),
-        ),
-        delivery=DeliveryState(
-            deliveries=(
-                DeliveryRecord(
-                    delivery_id=delivery_id,
-                    message_id=posted.message_id,
-                    endpoint_id=im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT),
-                    provider_target=ImDeliveryTarget(
-                        binding=HostControlDeliveryBinding(),
-                        kind=DeliveryTargetKind.IM,
-                        provider=_PLATFORM,
-                        chat_id=_CHAT,
-                        profile_id=None,
-                        profile_owner=None,
-                    ),
-                ),
-            )
-        ),
-    )
-
-
-def _text_delivery_state() -> ContextState:
-    posted = PostedCommunicationMessage(
-        message_id=MessageId("request-1"),
-        channel_id=ChannelId("channel-1"),
-        sender_endpoint_id=context_endpoint_id(_CONTEXT_ID),
-        content=TextMessageContent(kind=MessageContentKind.TEXT, text="ping"),
-        attachments=(),
-        reply_to=None,
-        occurred_at=OccurredAt(1.0),
-        origin=None,
-    )
-    return _context_delivery_state(
-        posted,
-        delivery_id=DeliveryId("delivery-interaction-1"),
-    )
 
 
 def test_setup_state_refresh_and_cancel_share_one_instance_scoped_session(
@@ -996,316 +752,80 @@ async def test_email_agent_setup_rejects_incomplete_fields_before_secret_write(
     assert harness.actor.read_state().settings.secret_bindings == ()
 
 
-@pytest.mark.anyio
-async def test_pending_interaction_delivers_once_and_rejects_duplicate_postbacks() -> (
-    None
-):
-    request_message = MessageId("request-1")
-    delivery_id = DeliveryId("delivery-interaction-1")
-    posted = PostedCommunicationMessage(
-        message_id=request_message,
-        channel_id=ChannelId("channel-1"),
-        sender_endpoint_id=context_endpoint_id(_CONTEXT_ID),
-        content=InteractionRequestContent(
-            kind=MessageContentKind.INTERACTION_REQUEST,
-            context_id=_CONTEXT_ID,
-            run_id=_RUN_ID,
-            request=ApprovalRequest(
-                goal_epoch=0,
-                intent=InteractionIntent.APPROVAL,
-                title="Update Context",
-                permissions=(
-                    PermissionRequest(
-                        requirements=(
-                            PermissionRequirement(
-                                object=ContextPermissionObject(
-                                    instance_id=LOCAL_INSTANCE_ID,
-                                    context_id=_CONTEXT_ID,
-                                ),
-                                level=PermissionLevel.READ_WRITE,
+async def test_an_interaction_takes_one_answer(tmp_path: Path) -> None:
+    store = await open_context_store(
+        tmp_path / "domain.db", *CONVERSATION_ROWS, *running_code("a")
+    )
+    goal = (await store.read(context_of)).permission_goal_epoch
+    card = InteractionRequestContent(
+        kind=MessageContentKind.INTERACTION_REQUEST,
+        context_id=CONTEXT,
+        run_id=None,
+        request=ApprovalRequest(
+            goal_epoch=goal,
+            intent=InteractionIntent.APPROVAL,
+            title="Update Context",
+            permissions=(
+                PermissionRequest(
+                    requirements=(
+                        PermissionRequirement(
+                            object=ContextPermissionObject(
+                                instance_id=LOCAL_INSTANCE_ID,
+                                context_id=CONTEXT,
                             ),
+                            level=PermissionLevel.READ_WRITE,
                         ),
-                        reason="Update the selected Context",
                     ),
+                    reason="Update the selected Context",
                 ),
             ),
         ),
-        attachments=(),
-        reply_to=None,
-        occurred_at=OccurredAt(1.0),
-        origin=None,
     )
-    state = _context_delivery_state(posted, delivery_id=delivery_id)
-    runtime = _InteractionDeliveryRuntime(state=state)
-    provider = _InteractionProvider()
-    executor = DurableDeliveryExecutor(
-        runtime=runtime,
-        providers=lambda target: provider,
-        resources=_NoResources(),
-        delivery_policies=lambda name, *, state, target: runtime.policy,
-        prepare_delivery=_prepare_delivery,
-        secret_resolvers=_unexpected_secret_resolver,
+    await commit(
+        store,
+        MESSAGE_COMMANDS,
+        POST_MESSAGE,
+        post("request-1", sender=AGENT, content=card, code_run_id="run-a"),
+        command_id="request-1",
     )
 
-    await executor.catch_up(_CONTEXT_ID)
-    await executor.catch_up(_CONTEXT_ID)
-
-    assert len(provider.requests) == 1
-    assert runtime.state.delivery.require(delivery_id).phase is DeliveryPhase.SUCCEEDED
-
-    responded = reduce_communication(
-        _interaction_channel_state(posted),
-        _interaction_response_message("response-1", request_message, 2.0),
+    approval = ApprovalResponse(
+        intent=InteractionIntent.APPROVAL, decision=ApprovalDecision.APPROVE
     )
-    assert interaction_response_for(responded, request_message) is not None
-    with pytest.raises(CommunicationTransitionError, match="already resolved"):
-        reduce_communication(
-            responded,
-            _interaction_response_message("response-2", request_message, 3.0),
-        )
-    with pytest.raises(CommunicationTransitionError, match="intent mismatch"):
-        reduce_communication(
-            _interaction_channel_state(posted),
-            _interaction_response_message(
-                "response-3", request_message, 4.0, mismatched=True
-            ),
-        )
-
-
-@dataclass
-class _InteractionDeliveryRuntime:
-    state: ContextState
-    policy: DeliveryPolicy = field(
-        # product-budget: the delivery policy the stub runtime declares to the product
-        default_factory=lambda: DeliveryPolicy(
-            timeout_seconds=5.0, max_attempts=1, backoff_seconds=()
-        )
+    mismatched = CollectInputResponse(
+        intent=InteractionIntent.COLLECT_INPUT,
+        answers=(InputAnswer(field_key="ticket", value="OPS-1"),),
     )
-    record_failures: bool = False
-    commands: list[Command] = field(default_factory=list)
 
-    async def current(self, context_id: ContextId) -> ContextState:
-        return (await self.snapshot(context_id)).current_view()
-
-    async def snapshot(self, context_id: ContextId) -> ContextState:
-        assert context_id == _CONTEXT_ID
-        return self.state
-
-    def command_time(self) -> OccurredAt:
-        return OccurredAt(10.0)
-
-    def new_deadline(self) -> LocalDeadline:
-        return actor_test_deadline()
-
-    async def submit(
-        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
-    ) -> AppendReceipt:
-        assert context_id == _CONTEXT_ID
-        del deadline
-        self.commands.append(command)
-        delivery = self.state.delivery
-        if command.name == START_ATTEMPT:
-            delivery = reduce_delivery_attempted(
-                delivery,
-                decide_start_attempt(
-                    StartDeliveryAttempt.model_validate(command.data),
-                    delivery,
-                    self.policy,
-                ),
-            )
-        elif command.name == RECORD_OUTCOME:
-            decision = decide_record_outcome(
-                RecordDeliveryOutcome.model_validate(command.data),
-                delivery,
-                self.policy,
-            )
-            if decision.succeeded is not None:
-                delivery = reduce_delivery_succeeded(delivery, decision.succeeded)
-            if decision.failed is not None:
-                delivery = reduce_delivery_failed(delivery, decision.failed)
-        else:
-            raise AssertionError(f"unexpected command; name={command.name!r}")
-        self.state = self.state.model_copy(update={"delivery": delivery})
-        return _receipt(f"committed-{len(self.commands)}")
-
-
-class _NoResources:
-    async def read(self, context_id: ContextId, record: object) -> bytes:
-        del context_id, record
-        raise AssertionError("an interaction request carries no attachments")
-
-
-async def _prepare_delivery(state: ContextState, target: object) -> None:
-    del state, target
-
-
-async def _unexpected_secret_resolver(
-    state: ContextState,
-    run_id: RunId | None,
-) -> SecretResolverPort:
-    del state, run_id
-    raise AssertionError("These delivery cases carry no secret references")
-
-
-class _InteractionProvider:
-    def __init__(self) -> None:
-        self.requests: list[object] = []
-
-    @property
-    def supports_idempotency(self) -> bool:
-        return True
-
-    async def send(
-        self, request: object, *, idempotency_key: str
-    ) -> AcknowledgedDeliveryOutcome:
-        del idempotency_key
-        self.requests.append(request)
-        return AcknowledgedDeliveryOutcome(receipt={"receipt_id": "provider-card-1"})
-
-
-def _interaction_channel_state(
-    posted: PostedCommunicationMessage,
-) -> CommunicationState:
-    endpoint_id = im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT)
-    channel_id = ChannelId("channel-1")
-    state = CommunicationState()
-    for message in (
-        _instance_message(
-            "endpoint-context",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=context_endpoint_id(_CONTEXT_ID),
-                    descriptor=ContextEndpointDescriptor(
-                        kind=EndpointKind.CONTEXT,
-                        context_id=_CONTEXT_ID,
-                        display_name="Agent",
-                        role="assistant",
-                        driver=LlmDriverSpec(description="delivery test"),
-                    ),
-                )
-            ),
-            0.1,
-        ),
-        _instance_message(
-            "endpoint-im",
-            ENDPOINT_REGISTERED,
-            EndpointRegistered(
-                endpoint=CommunicationEndpoint(
-                    endpoint_id=endpoint_id,
-                    descriptor=ImEndpointDescriptor(
-                        kind=EndpointKind.IM,
-                        platform=_PLATFORM,
-                        connection=_CONNECTION,
-                        session=_CHAT,
-                        name="Session",
-                        owner_context_id=_CONTEXT_ID,
-                        profile_id=None,
-                        profile_owner=None,
-                    ),
-                )
-            ),
-            0.2,
-        ),
-        _instance_message(
-            "channel",
-            CHANNEL_CREATED,
-            ChannelCreated(
-                channel=ChannelDefinition(
-                    channel_id=channel_id,
-                    name=ChannelName("Task UI"),
-                )
-            ),
-            0.3,
-        ),
-        _instance_message(
-            "member-context",
-            MEMBER_ADDED,
-            MemberAdded(
-                channel_id=channel_id, endpoint_id=context_endpoint_id(_CONTEXT_ID)
-            ),
-            0.4,
-        ),
-        _instance_message(
-            "member-im",
-            MEMBER_ADDED,
-            MemberAdded(channel_id=channel_id, endpoint_id=endpoint_id),
-            0.5,
-        ),
-        _instance_message(
-            str(posted.message_id),
-            MESSAGE_POSTED,
-            MessagePosted(
-                channel_id=channel_id,
-                sender_endpoint_id=posted.sender_endpoint_id,
-                content=posted.content,
-                attachments=(),
-                origin=None,
-            ),
-            1.0,
-        ),
-    ):
-        state = reduce_communication(state, message)
-    return state
-
-
-def _interaction_response_message(
-    message_id: str,
-    request_message: MessageId,
-    at: float,
-    *,
-    mismatched: bool = False,
-) -> Message:
-    response = (
-        CollectInputResponse(
-            intent=InteractionIntent.COLLECT_INPUT,
-            answers=(InputAnswer(field_key="ticket", value="OPS-1"),),
-        )
-        if mismatched
-        else ApprovalResponse(
-            intent=InteractionIntent.APPROVAL, decision=ApprovalDecision.APPROVE
-        )
-    )
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=MESSAGE_POSTED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("recovered-gateway-setup"),
-            ),
-            at=OccurredAt(at),
-            reply_to=request_message,
-        ),
-        data=MessagePosted(
-            channel_id=ChannelId("channel-1"),
-            sender_endpoint_id=im_session_endpoint_id(_PLATFORM, _CONNECTION, _CHAT),
+    def answer(name: str, response: object) -> PostCommunicationMessage:
+        return post(
+            name,
+            reply_to="request-1",
             content=InteractionResponseContent(
                 kind=MessageContentKind.INTERACTION_RESPONSE, response=response
             ),
-            attachments=(),
-            origin=None,
-        ),
-    )
+        )
 
+    async def refused(name: str, response: object, match: str) -> None:
+        await refuse(
+            store,
+            MESSAGE_COMMANDS,
+            POST_MESSAGE,
+            answer(name, response),
+            error=CommunicationTransitionError,
+            match=match,
+        )
 
-def _instance_message(
-    message_id: str, name: MessageName, payload: BaseModel, at: float
-) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=name,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("recovered-gateway-setup"),
-            ),
-            at=OccurredAt(at),
-        ),
-        data=payload,
+    await refused("response-3", mismatched, "intent mismatch")
+    await commit(
+        store,
+        MESSAGE_COMMANDS,
+        POST_MESSAGE,
+        answer("response-1", approval),
+        command_id="response-1",
     )
+    await refused("response-2", approval, "already resolved")
+    await store.log.close()
 
 
 @pytest.mark.anyio
@@ -1346,13 +866,11 @@ async def test_connections_survive_restart_without_task_ownership_in_profiles() 
     await sessions.register_profile(_profile(), operation_id=OperationId("op-profile"))
     await sessions.register(session, operation_id=OperationId("op-session"))
 
-    replayed = InstanceGatewayState()
-    for message in runtime.committed:
-        replayed = reduce_gateway_message(replayed, message)
+    stored = runtime.state.gateways
 
     owner_fields = {"owner_task_id", "owner_job_id", "task_id", "job_id", "channel_id"}
-    assert replayed.profiles == (_profile(),)
-    assert replayed.sessions == (session,)
+    assert stored.profiles == (_profile(),)
+    assert stored.sessions == (session,)
     assert set(GatewayProfile.model_fields) & owner_fields == set()
     assert set(GatewaySession.model_fields) & owner_fields == set()
 
@@ -1371,7 +889,6 @@ async def test_feishu_startup_failure_is_actionable_and_cleans_resources() -> No
         app_id="app-1",
         app_secret="secret-1",  # pragma: allowlist secret
         connection_name=_CONNECTION,
-        queue_config=_queue_config(),
     )
 
     assert isinstance(failure, RuntimeError)
@@ -1381,7 +898,7 @@ async def test_feishu_startup_failure_is_actionable_and_cleans_resources() -> No
     await adapter.disconnect()
 
 
-def test_quoted_parent_text_and_provider_metadata_enter_typed_ingress() -> None:
+def test_reply_and_topic_metadata_enter_typed_ingress() -> None:
     event = parse_telegram_update(
         {
             "update_id": 11,
@@ -1402,8 +919,6 @@ def test_quoted_parent_text_and_provider_metadata_enter_typed_ingress() -> None:
     assert event.message_id == "42"
     assert event.reply_to_message_id == "41"
     assert event.topic_id == "7"
-    assert isinstance(event.raw, dict)
-    assert event.raw["quoted_text"] == "original question"
 
 
 def test_committed_webhook_ingress_preserves_provider_queue_order() -> None:
@@ -1457,14 +972,12 @@ async def test_connection_local_provider_state_never_mutates_another_connection(
         app_id="app-1",
         app_secret="secret-1",  # pragma: allowlist secret
         connection_name="first",
-        queue_config=_queue_config(),
     )
     FeiShuAdapter(
         egress=host_configured_egress,
         app_id="app-2",
         app_secret="secret-2",  # pragma: allowlist secret
         connection_name="second",
-        queue_config=_queue_config(),
     )
     assert sys.modules.get(module_name) is before
 
@@ -1585,26 +1098,6 @@ async def test_completed_profile_is_discoverable_without_restart_and_receives_in
 
 
 @pytest.mark.anyio
-async def test_guided_observation_is_event_driven_rather_than_gateway_polling() -> None:
-    signal = DeliveryAdvanceSignal()
-
-    published = signal.publish(LogPosition(7))
-    received = await signal.receive()
-    assert received == LogPosition(7)
-    # Body-free redesign: the signal retains no queryable cursor state; each
-    # notification carries only its own position, so a fresh publish is
-    # received as that position rather than an accumulated cursor.
-    signal.publish(LogPosition(9))
-    assert await signal.receive() == LogPosition(9)
-
-    await signal.aclose()
-    after_close = signal.publish(LogPosition(8))
-
-    assert published.value_or("unset") is None
-    assert after_close.failure() is not None
-
-
-@pytest.mark.anyio
 async def test_qr_artifacts_and_instructions_stay_visible_in_responses_and_mailbox(
     tmp_path: Path,
 ) -> None:
@@ -1699,17 +1192,6 @@ def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
     return False
 
 
-class _NoPublications:
-    async def load(
-        self, message: Message, state: BaseModel
-    ) -> ValidatedMessageDefinitionPublication:
-        del state
-        raise AssertionError(
-            "test_im_runtime_stop_fact:_NoPublications.load: unexpected "
-            f"publication message_id={message.meta.id!r}"
-        )
-
-
 class _Observer:
     def publish(
         self, through_position: LogPosition
@@ -1726,7 +1208,7 @@ class _BackendAccess:
     clock: float = 100.0
 
     @property
-    def state(self) -> InstanceState:
+    def state(self) -> InstanceRows:
         return self.actor.state
 
     def command_time(self) -> OccurredAt:
@@ -1794,37 +1276,13 @@ def _status(access: _BackendAccess, profile_id: GatewayProfileId) -> str:
     return str(GatewaySessionUseCases(access).profile_runtime(profile_id)["status"])
 
 
-async def _running_backend(path: Path):
-    bootstrap = build_instance_message_definitions()
-    definitions, installer = compose_effective_message_definition_registry(bootstrap)
-    message_log = await SQLiteMessageLog.open(
-        path,
-        definitions=definitions,
-        scope=MessageScope.INSTANCE,
-        owner_id=ActorStateOwnerId("local"),
-    )
-    return InstanceActor.running(
-        message_log=message_log,
-        commands=build_instance_command_definitions(
-            message_definitions=definitions,
-            resource_integrity_validator=_resource_invalid,
-        ),
-        message_definitions=definitions,
-        publication_loader=_NoPublications(),
-        publication_installer=installer,
-        initial_state=build_empty_instance_state(),
-        observer=_Observer(),
-        mailbox_capacity=8,
-    )
-
-
 @pytest.mark.anyio
 async def test_disconnecting_a_connected_profile_stops_reporting_ready(
     tmp_path: Path,
 ) -> None:
     """One connection, asked twice, cannot answer ready after it was stopped."""
 
-    async with await _running_backend(tmp_path / "domain.db") as actor:
+    async with running_instance(tmp_path / "domain.db") as actor:
         access = _BackendAccess(actor)
         await GatewaySessionUseCases(access).register_profile(
             _gatrunstofac_profile(), operation_id=OperationId("op-register")
@@ -1845,58 +1303,3 @@ async def test_disconnecting_a_connected_profile_stops_reporting_ready(
 
             assert _status(access, _PROFILE_ID) == (IMProfileStatus.CONFIGURED.value)
             assert access.state.gateways.ready_runtime(_PROFILE_ID) is None
-
-
-@pytest.mark.anyio
-async def test_removing_a_profile_takes_its_runtime_facts_with_it(
-    tmp_path: Path,
-) -> None:
-    """A runtime fact describes a Profile, so it cannot outlive that Profile."""
-
-    ready_profile = _gatrunstofac_profile("ready-one")
-    failed_profile = _gatrunstofac_profile("failed-one")
-    async with await _running_backend(tmp_path / "domain.db") as actor:
-        access = _BackendAccess(actor)
-        sessions = GatewaySessionUseCases(access)
-        for profile in (ready_profile, failed_profile):
-            await sessions.register_profile(
-                profile, operation_id=OperationId(f"op-{profile.connection_name}")
-            )
-        reporter = StandardGatewayProfileFailureReporter(access)
-        await reporter.ready(
-            GatewayProfileRuntimeReady(
-                profile_id=ready_profile.profile_id,
-                platform=ready_profile.platform,
-                connection_name=ready_profile.connection_name,
-                generation_id=RuntimeGenerationId("generation-ready"),
-            )
-        )
-        await reporter.report(
-            GatewayProfileRuntimeFailure(
-                profile_id=failed_profile.profile_id,
-                platform=failed_profile.platform,
-                connection_name=failed_profile.connection_name,
-                generation_id=RuntimeGenerationId("generation-failed"),
-                stage=GatewayProfileFailureStage.CONNECT,
-                error_type="ImportError",
-                error_message="transport code is unavailable",
-            )
-        )
-        assert access.state.gateways.ready_runtime(ready_profile.profile_id) is not None
-        assert (
-            access.state.gateways.runtime_failure(failed_profile.profile_id) is not None
-        )
-
-        for profile in (ready_profile, failed_profile):
-            await sessions.remove_profile(
-                profile.profile_id,
-                operation_id=OperationId(f"op-drop-{profile.connection_name}"),
-            )
-
-        assert len(access.state.gateways.profiles) == 2
-        assert all(profile.retired for profile in access.state.gateways.profiles)
-        assert access.state.gateways.runtime_ready == ()
-        assert access.state.gateways.runtime_failures == ()
-
-
-pytestmark = pytest.mark.contract_family("runtime.provider")

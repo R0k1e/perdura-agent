@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "cli-commands-call-what-they-run"
+
+[change.source]
+kind = "human_direction"
+summary = "Command line member of the core closure approved 2026-12-25: a command calls the function it runs."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized replacing the named references between CLI commands and the functions they run with direct calls, without changing a command, an option or its output."
+
+[change.contract]
+version = 1
+approved_base = "fd152a1b70c14958e80d5c1727709c337518ed8d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A command that runs a local operation lives with that operation in the CLI composition package and calls it; the composition references, their resolver and their interfaces are gone."
+acceptance = ["The help of every command is unchanged.", "The import contracts are unchanged.", "Root help and the Host supervisor import no serving composition.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Choose module names inside the CLI package", "Load a module at first use where a process must not hold it", "Update tests that name a moved or removed name"]
+requires_confirmation = ["Any change to a command, an option, an exit status or an output"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Move the commands to the operations they run, delete the reference layer, then compare the help of every command, the loaded modules and the import contracts."

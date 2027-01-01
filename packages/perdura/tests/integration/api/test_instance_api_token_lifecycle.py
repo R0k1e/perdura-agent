@@ -17,10 +17,7 @@ from perdura.infra.persistence.security.api_token import (
     read_api_token_file,
 )
 
-pytestmark = [
-    pytest.mark.contract_family("public.api"),
-    pytest.mark.no_dashboard_release_input,
-]
+pytestmark = pytest.mark.no_dashboard_release_input
 
 
 def _acquire_in_process(root: Path, connection: Connection) -> None:

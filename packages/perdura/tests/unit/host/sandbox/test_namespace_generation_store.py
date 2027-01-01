@@ -11,19 +11,17 @@ from threading import Barrier
 
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-)
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
     demoted_namespace_generation_dir,
     namespace_generation_dir,
-    namespace_generation_path,
 )
 from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_REVISION,
     AvailableNamespaceValueGraph,
     HeldNamespaceBuffer,
+    NamespaceCodeRunOwner,
     NamespaceGenerationAvailability,
     NamespaceGenerationBaseUnavailable,
     NamespaceGenerationCorrupt,
@@ -31,6 +29,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationManifest,
     NamespaceGenerationPayload,
     NamespaceGenerationRef,
+    NamespaceGenerationUnreadable,
     NamespaceGenerationWriteError,
     NamespaceHandleBinding,
     NamespaceLineageEntry,
@@ -40,7 +39,11 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceValueGraphUnavailableReason,
     UnavailableNamespaceValueGraph,
 )
-from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.execution.namespace_publication import NamespacePublication
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_generation,
+)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -93,6 +96,32 @@ def _payload(
     return NamespaceGenerationPayload.model_validate(
         decode_generation(restored.payload)
     )
+
+
+def test_code_generation_checks_claim_ownership_without_aliasing_legacy_runs(
+    tmp_path: Path,
+) -> None:
+    store = FilesystemNamespaceGenerationStore(tmp_path)
+    owner = NamespaceCodeRunOwner(claim_id=MessageId(_RUN_ID))
+    same_text_as_run = store.write_generation(
+        _CONTEXT_ID, owner, _manifest("code-terminal", b"code-state")
+    )
+    legacy = store.write_generation(
+        _CONTEXT_ID, _RUN_ID, _manifest("step-terminal", b"step-state")
+    )
+
+    legacy_manifest = json.loads(
+        (
+            namespace_generation_dir(tmp_path, _CONTEXT_ID, "step-terminal")
+            / "manifest.json"
+        ).read_bytes()
+    )
+    assert legacy_manifest["run_id"] == _RUN_ID
+    assert "code_run_claim_id" not in legacy_manifest
+    assert store.read(_CONTEXT_ID, owner, (same_text_as_run,)) is not None
+    assert store.read(_CONTEXT_ID, _RUN_ID, (same_text_as_run,)) is None
+    assert store.read(_CONTEXT_ID, owner, (legacy,)) is None
+    assert store.read(_CONTEXT_ID, _RUN_ID, (legacy,)) is not None
 
 
 def test_generation_keeps_the_existing_nonfinite_handle_identity_domain(
@@ -176,8 +205,12 @@ def test_generations_are_immutable_and_selected_only_by_committed_references(
         _CONTEXT_ID, _RUN_ID, _manifest("terminal-2", b"two")
     )
 
-    assert namespace_generation_path(tmp_path, _CONTEXT_ID, "terminal-1").is_file()
-    assert namespace_generation_path(tmp_path, _CONTEXT_ID, "terminal-2").is_file()
+    assert (
+        namespace_generation_dir(tmp_path, _CONTEXT_ID, "terminal-1") / "manifest.json"
+    ).is_file()
+    assert (
+        namespace_generation_dir(tmp_path, _CONTEXT_ID, "terminal-2") / "manifest.json"
+    ).is_file()
     selected = _payload(store, (first,))
 
     assert selected is not None
@@ -198,9 +231,9 @@ def test_invalid_newest_manifest_falls_back_without_mixing_its_lanes(
     newer = store.write_generation(
         _CONTEXT_ID, _RUN_ID, _manifest("terminal-2", b"newer")
     )
-    namespace_generation_path(tmp_path, _CONTEXT_ID, "terminal-2").write_text(
-        "{}", encoding="utf-8"
-    )
+    (
+        namespace_generation_dir(tmp_path, _CONTEXT_ID, "terminal-2") / "manifest.json"
+    ).write_text("{}", encoding="utf-8")
 
     selected = store.read(_CONTEXT_ID, _RUN_ID, (newer, older))
 
@@ -210,6 +243,26 @@ def test_invalid_newest_manifest_falls_back_without_mixing_its_lanes(
         decode_generation(selected.payload)
     )
     assert payload.value_graph == b"older"
+
+
+@pytest.mark.parametrize(
+    "lane",
+    ["manifest.json", "handles.jsonl", "observation.json", "value-graph.cloudpickle"],
+)
+def test_a_generation_that_cannot_be_read_is_not_passed_over(
+    tmp_path: Path, lane: str
+) -> None:
+    store = FilesystemNamespaceGenerationStore(tmp_path)
+    older, newest = (
+        store.write_generation(_CONTEXT_ID, _RUN_ID, _manifest(name, name.encode()))
+        for name in ("older", "newest")
+    )
+    directory = namespace_generation_dir(tmp_path, _CONTEXT_ID, MessageId("newest"))
+    path = directory / lane
+    path.unlink()
+    path.symlink_to(path)
+    with pytest.raises(NamespaceGenerationUnreadable, match="It is kept"):
+        store.read(_CONTEXT_ID, _RUN_ID, (newest, older))
 
 
 def test_corrupt_handle_record_drops_only_that_record(tmp_path: Path) -> None:
@@ -406,7 +459,9 @@ def test_unknown_reference_is_a_non_mutating_miss(tmp_path: Path) -> None:
     reference = store.write_generation(
         _CONTEXT_ID, _RUN_ID, _manifest("terminal-1", b"one")
     )
-    manifest_path = namespace_generation_path(tmp_path, _CONTEXT_ID, "terminal-1")
+    manifest_path = (
+        namespace_generation_dir(tmp_path, _CONTEXT_ID, "terminal-1") / "manifest.json"
+    )
     before = manifest_path.read_bytes()
     wrong = reference.model_copy(
         update={"manifest_sha256": NamespaceManifestChecksum("0" * 64)}
@@ -430,7 +485,7 @@ def test_store_confines_opaque_context_and_run_identities(
     reference = store.write_generation(
         context_id, run_id, _manifest("terminal", b"value")
     )
-    path = namespace_generation_path(tmp_path, context_id, "terminal")
+    path = namespace_generation_dir(tmp_path, context_id, "terminal") / "manifest.json"
 
     assert tmp_path.resolve() in path.resolve().parents
     assert path.is_file()
@@ -542,6 +597,66 @@ def test_a_held_buffer_is_the_file_of_the_generation_it_continues(
     first_payload = _payload(store, (first,))
     assert first_payload is not None
     assert first_payload.value_graph_buffers == (kept, replaced)
+
+
+@pytest.mark.anyio
+async def test_publication_reuses_legacy_buffers_and_recaptures_if_the_base_disappears(
+    tmp_path: Path,
+) -> None:
+    store = FilesystemNamespaceGenerationStore(tmp_path)
+    data = b"buffer" * 1000
+    first = store.write_generation(
+        _CONTEXT_ID,
+        _RUN_ID,
+        _manifest_with_buffers("legacy", b"skeleton", (data,)),
+    )
+    first_path = namespace_generation_dir(tmp_path, _CONTEXT_ID, "legacy")
+    original = store.read(_CONTEXT_ID, _RUN_ID, (first,))
+    assert original is not None
+    publication = NamespacePublication(store, _CONTEXT_ID)
+    publication.continue_from(original)
+    buffer = _held(data)
+    captures: list[frozenset[NamespacePayloadChecksum]] = []
+
+    async def dump(*, held_buffers: frozenset[NamespacePayloadChecksum]) -> bytes:
+        captures.append(held_buffers)
+        return encode_generation(
+            NamespaceGenerationPayload(
+                availability=NamespaceGenerationAvailability.AVAILABLE,
+                value_graph=b"skeleton",
+                value_graph_buffers=(
+                    buffer if buffer.sha256 in held_buffers else data,
+                ),
+                observation=_observation(),
+            )
+        )
+
+    second, _ = await publication.publish(
+        dump,
+        owner=NamespaceCodeRunOwner(claim_id=MessageId("code-claim")),
+        terminal_message_id=MessageId("code-terminal"),
+        command_id=CommandId("code-command"),
+    )
+    assert captures == [frozenset({buffer.sha256})]
+    second_path = namespace_generation_dir(
+        tmp_path, _CONTEXT_ID, second.step_terminal_message_id
+    )
+    assert os.path.samefile(
+        first_path / "buffers" / "0.bin", second_path / "buffers" / "0.bin"
+    )
+
+    shutil.rmtree(second_path)
+    next_owner = NamespaceCodeRunOwner(claim_id=MessageId("next-claim"))
+    third, _ = await publication.publish(
+        dump,
+        owner=next_owner,
+        terminal_message_id=MessageId("next-terminal"),
+        command_id=CommandId("next-command"),
+    )
+    assert captures[1:] == [frozenset({buffer.sha256}), frozenset()]
+    restored = store.read(_CONTEXT_ID, next_owner, (third,))
+    assert restored is not None
+    assert decode_generation(restored.payload).value_graph_buffers == (data,)
 
 
 def test_a_held_buffer_the_continued_generation_lacks_publishes_nothing(

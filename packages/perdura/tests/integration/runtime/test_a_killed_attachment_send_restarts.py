@@ -1,6 +1,7 @@
-"""A committed attachment and its pending delivery survive the loss of a Host."""
+"""A committed Message and its attachment survive the loss of a Host."""
 
 import asyncio
+import json
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -10,27 +11,23 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_served_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
-from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("runtime.messaging")
-
-_SEND = execute_python_turn(
+_SEND = code_tool_turn(
     "Attach the inspection notes.",
     """notes = me.agentdir / "inspection.md"
-with (me.agentdir / "send-step-count").open("a") as count:
+with (me.agentdir / "send-code-count").open("a") as count:
     count.write("1")
 notes.write_text("# Inspection notes")
-await me.dashboard.send("Inspection notes attached.", files=[notes])
-await suspend()""",
+await me.dashboard.send("Inspection notes attached.", files=[notes])""",
 )
 
 
@@ -42,7 +39,7 @@ def _host_at_committed_send(root: Path, connection: Connection, cut: str) -> Non
     ) -> AppendReceipt:
         receipt = await original(self, context_id, command, **kwargs)
         data = command.data
-        if isinstance(data, PostCommunicationMessage) and data.attachments:
+        if isinstance(data, PostCommunicationMessage) and data.message.attachments:
             hold_host_at_cut(connection, str(context_id).encode())
         return receipt
 
@@ -52,7 +49,7 @@ def _host_at_committed_send(root: Path, connection: Connection, cut: str) -> Non
             async with open_served_lane_host(root) as host:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Send the inspection notes.",
+                        instructions="Send the inspection notes.",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("attachment-crash-create"),
@@ -64,15 +61,17 @@ def _host_at_committed_send(root: Path, connection: Connection, cut: str) -> Non
 
 
 @pytest.mark.anyio
-async def test_committed_attachment_is_delivered_once_after_restart(
+async def test_a_committed_attachment_is_shown_once_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
+    # The interrupted CodeRun answers the inference that submitted it, so the
+    # restarted Host asks the model once more and no further.
     async with scripted_inference(
         root,
         monkeypatch,
-        (_SEND, execute_python_turn("End the recovered turn.", "return True")),
-    ):
+        (_SEND, "The notes were already sent."),
+    ) as inference:
         context_id = ContextId(
             (
                 await kill_host_at_cut(_host_at_committed_send, root, "after-post")
@@ -83,10 +82,9 @@ async def test_committed_attachment_is_delivered_once_after_restart(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: any(
-                    delivery.phase is DeliveryPhase.SUCCEEDED
-                    for delivery in state.delivery.deliveries
+                    posted.attachments for posted in state.messages
                 ),
-                what="the pending message to be delivered after restart",
+                what="the restarted Host to read the committed Message",
             )
             channel = operator_channel_id(context_id)
             messages = await host.http.get(
@@ -102,13 +100,14 @@ async def test_committed_attachment_is_delivered_once_after_restart(
             )
             resource.raise_for_status()
             assert resource.text == "# Inspection notes"
-            (delivery,) = [
-                delivery
-                for delivery in state.delivery.deliveries
-                if delivery.message_id == sent["message_id"]
-            ]
-            assert delivery.completed_attempts == 1
+            # Storing the Message is what shows it on the Dashboard.
+            assert not state.sends
             assert [
                 path.read_text()
-                for path in root.glob("contexts/*/shared/send-step-count")
+                for path in root.glob("contexts/*/shared/send-code-count")
             ] == ["1"]
+            await inference.await_script_consumed()
+            assert inference.request_count == 2
+            assert "The Host stopped while this CodeRun ran" in json.dumps(
+                inference.received_payloads[1]
+            )

@@ -9,8 +9,6 @@ from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.sdk import Client, IdempotencyKey
 from returns.result import Success
 
-pytestmark = pytest.mark.contract_family("public.api")
-
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(

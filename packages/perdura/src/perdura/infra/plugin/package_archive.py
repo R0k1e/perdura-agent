@@ -22,6 +22,7 @@ from perdura.abi import __abi__ as ABI_VERSION
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, validate_json_object_projection
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
 from perdura.abi.plugin.declarations import PluginUiSurfaceDeclaration
 from perdura.abi.plugin.filesystem import (
@@ -31,7 +32,6 @@ from perdura.abi.plugin.filesystem import (
 from perdura.abi.plugin.host_ports import PreparedEffectPort
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionRequirement,
 )
@@ -46,6 +46,7 @@ from perdura.abi.plugin.ui import (
     APP_PAGE_MAX_TOTAL_BYTES,
     APP_PAGE_TEXT_SUFFIXES,
 )
+from perdura.abi.tool.handle import handle_tool_result_name_for_spec
 from perdura.app.application_boundary import (
     BoundaryError,
     BoundaryProblem,
@@ -53,41 +54,35 @@ from perdura.app.application_boundary import (
     ValidationBoundaryError,
 )
 from perdura.app.plugin.package import (
-    CapturedPluginPackage,
+    CanonicalPluginPackage,
     CapturedPluginSource,
     PluginArchiveFile,
     PluginArchiveWrite,
     PortablePluginPackage,
 )
+from perdura.app.plugin_host.operation_names import operations_taken_from_perdura
 from perdura.app.plugin_host.validation.model import (
     PluginAppProfileRefused,
     PluginValidationResult,
     Remediation,
     RuleId,
     RuleSeverity,
-    ValidationTarget,
     Violation,
 )
-from perdura.app.plugin_scaffold import PluginScaffold
 from perdura.contracts.dashboard.plugins import PluginAssetContent
 from perdura.infra.persistence.fs.path_guard import (
     resolve_confined_dashboard_asset,
     resolve_confined_plugin_asset,
 )
 from perdura.infra.plugin.draft import (
-    checkout_plugin_package_draft,
-    initialize_plugin_draft,
     prepare_plugin_archive_write,
-    resolve_plugin_draft_path,
-    resolve_plugin_install_source,
-    task_package_root,
 )
 from perdura.infra.plugin.validation_rules import (
     check_plugin_dependencies,
     check_python_dependencies,
 )
 from perdura.infra.runtime.process_scratch import ProcessScratch
-from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.definitions import AGENT_INPUT_NAMES
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     PluginContentDigest,
@@ -409,23 +404,13 @@ def read_plugin_package_contents(
     return _plugin_package_contents.read(content, expected_digest=expected_digest)
 
 
-class CanonicalPluginPackage(BaseModel):
-    """Validated canonical ZIP bytes and their manifest projection."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    manifest: PluginManifest
-    content: bytes
-    content_digest: PluginContentDigest
-    admission_warnings: tuple[Violation, ...] = ()
-
-
 class PluginDeclarationValidator(Protocol):
     """Produce the package digest's declaration shape independently of its users."""
 
     def __call__(
         self,
-        target: ValidationTarget,
+        plugin_dir: Path,
+        manifest: PluginManifest,
         *,
         content_digest: PluginContentDigest,
     ) -> PluginValidationResult: ...
@@ -451,16 +436,10 @@ class CanonicalPluginArchiveAdapter:
 
     def capture_agent_members(
         self, *, root: Path, members: Mapping[str, bytes]
-    ) -> CapturedPluginPackage:
+    ) -> CanonicalPluginPackage:
         """Classify authorized in-memory source bytes without touching a path."""
-        package = _build_canonical_plugin_package_from_entries(
+        return _build_canonical_plugin_package_from_entries(
             _validated_source_members(root, members), location=root
-        )
-        return CapturedPluginPackage(
-            manifest=package.manifest.model_copy(deep=True),
-            content=package.content,
-            content_digest=package.content_digest,
-            admission_warnings=package.admission_warnings,
         )
 
     async def prepare_agent_write(
@@ -633,12 +612,7 @@ class CanonicalPluginArchiveAdapter:
             else canonical_plugin_package_from_content(archive, location=Path(path))
         )
         return CapturedPluginSource(
-            package=CapturedPluginPackage(
-                manifest=package.manifest.model_copy(deep=True),
-                content=package.content,
-                content_digest=package.content_digest,
-                admission_warnings=package.admission_warnings,
-            ),
+            package=package,
             requirements=tuple(dict.fromkeys(requirements)),
             refusal_aliases=tuple(aliases.items()),
         )
@@ -705,17 +679,6 @@ class CanonicalPluginArchiveAdapter:
             .declarations
         )
 
-    def write(
-        self,
-        package: PortablePluginPackage,
-        *,
-        package_root: Path,
-    ) -> Path:
-        return write_canonical_plugin_package(
-            _canonical_package(package),
-            package_root=package_root,
-        )
-
     def package_filename(
         self,
         *,
@@ -724,75 +687,15 @@ class CanonicalPluginArchiveAdapter:
     ) -> str:
         return canonical_plugin_package_filename(name=name, version=version)
 
-    def checkout(
-        self,
-        *,
-        package: PortablePluginPackage,
-        private_root: Path,
-    ) -> JsonObject:
-        contents = read_plugin_package_contents(
-            package.content,
-            expected_digest=package.content_digest,
-        )
-        return checkout_plugin_package_draft(
-            entries=contents.entries,
-            private_root=private_root,
-            name=package.manifest.name,
-            version=package.manifest.version,
-        )
-
-    def initialize(
-        self,
-        *,
-        private_root: Path,
-        scaffold: PluginScaffold,
-    ) -> JsonObject:
-        return initialize_plugin_draft(
-            private_root=private_root,
-            scaffold=scaffold,
-        )
-
-    def build_task_draft(
-        self,
-        *,
-        filesystem_projection: ContextFilesystemProjection,
-        raw_path: str,
-    ) -> CanonicalPluginPackage:
-        return build_canonical_plugin_package(
-            resolve_plugin_draft_path(filesystem_projection, raw_path)
-        )
-
-    def write_task_package(
-        self,
-        package: PortablePluginPackage,
-        *,
-        private_root: Path,
-    ) -> str:
-        path = write_canonical_plugin_package(
-            _canonical_package(package),
-            package_root=task_package_root(private_root),
-        )
-        return str(path.resolve())
-
-    def read_task_install_source(
-        self,
-        *,
-        filesystem_projection: ContextFilesystemProjection,
-        raw_path: str,
-    ) -> CanonicalPluginPackage:
-        resolved, is_local_source = resolve_plugin_install_source(
-            filesystem_projection, raw_path
-        )
-        if is_local_source:
-            return build_canonical_plugin_package(resolved)
-        return read_canonical_plugin_package(resolved)
-
     def validate_source(
         self,
         package: PortablePluginPackage,
         *,
         available_plugins: frozenset[tuple[PluginName, PluginVersion]],
+        hooked_names: frozenset[str],
+        operations_of_perdura: frozenset[str],
         workspace_authored: bool = False,
+        run_package_code: bool = True,
     ) -> tuple[Violation, ...]:
         validator = self._validate_declarations
         if validator is None:
@@ -802,9 +705,12 @@ class CanonicalPluginArchiveAdapter:
         return validate_plugin_source(
             package,
             available_plugins=available_plugins,
+            hooked_names=hooked_names,
+            operations_of_perdura=operations_of_perdura,
             scratch=self._scratch,
             validate_declarations=validator,
             workspace_authored=workspace_authored,
+            run_package_code=run_package_code,
         )
 
     def read_dashboard_asset(
@@ -1023,31 +929,6 @@ def canonical_plugin_package_filename(
     return f"{name}-{version}.zip"
 
 
-def write_canonical_plugin_package(
-    package: CanonicalPluginPackage,
-    *,
-    package_root: Path,
-) -> Path:
-    """Atomically materialize one canonical transport package."""
-
-    resolved_root = package_root.resolve()
-    make_directories(resolved_root)
-    filename = canonical_plugin_package_filename(
-        name=package.manifest.name,
-        version=package.manifest.version,
-    )
-    destination = (resolved_root / filename).resolve()
-    if not destination.is_relative_to(resolved_root):
-        raise ValueError(
-            "write_canonical_plugin_package destination escapes package root; "
-            f"root={resolved_root!s} destination={destination!s}"
-        )
-    temporary = destination.with_suffix(".zip.tmp")
-    temporary.write_bytes(package.content)
-    temporary.replace(destination)
-    return destination
-
-
 def materialize_plugin_package_contents(
     contents: PluginPackageContents,
     *,
@@ -1171,9 +1052,12 @@ def validate_plugin_source(
     package: PortablePluginPackage,
     *,
     available_plugins: frozenset[tuple[PluginName, PluginVersion]],
+    hooked_names: frozenset[str],
+    operations_of_perdura: frozenset[str],
     scratch: ProcessScratch,
     validate_declarations: PluginDeclarationValidator,
     workspace_authored: bool = False,
+    run_package_code: bool = True,
 ) -> tuple[Violation, ...]:
     """Combine digest-owned declaration shape with current dependency checks.
 
@@ -1182,7 +1066,8 @@ def validate_plugin_source(
     after any death) so the validator can locate its manifest and entrypoint
     module on disk. The declaration producer uses the admission child when a
     document is missing. Dependency availability is evaluated on every request,
-    including a request that reuses the stored declaration document.
+    including a request that reuses the stored declaration document. Without
+    `run_package_code` no child starts and only the manifest is checked.
     """
     canonical = _canonical_package(package)
     contents = read_plugin_package_contents(
@@ -1200,16 +1085,16 @@ def validate_plugin_source(
         *check_python_dependencies(manifest),
         *check_plugin_dependencies(manifest, available_plugins),
     )
+    if not run_package_code:
+        return (*canonical.admission_warnings, *dependency_violations)
     with scratch.temporary_directory("plugin-validate-") as plugin_dir:
         for relative, content in contents.entries:
             target = plugin_dir.joinpath(*relative.split("/"))
             make_directories(target.parent)
             target.write_bytes(content)
         result = validate_declarations(
-            ValidationTarget(
-                plugin_dir=plugin_dir,
-                available_plugins=available_plugins,
-            ),
+            plugin_dir,
+            manifest,
             content_digest=canonical.content_digest,
         )
         if result.declarations is not None and result.declarations.ui:
@@ -1223,8 +1108,94 @@ def validate_plugin_source(
         return (
             *canonical.admission_warnings,
             *result.violations,
+            *_operations_of_perdura(result.declarations, operations_of_perdura),
+            *_guides_that_never_run(result.declarations),
+            *_hooks_that_select_no_call(result.declarations, hooked_names),
             *dependency_violations,
         )
+
+
+def _operations_of_perdura(
+    document: PluginDeclarationDocument | None, names: frozenset[str]
+) -> Iterator[Violation]:
+    """Refuse each operation declared under a name of Perdura."""
+
+    if document is None:
+        return
+    for problem in operations_taken_from_perdura(document, names):
+        yield Violation(
+            severity=RuleSeverity.ERROR,
+            rule_id=RuleId.SURFACE_OPERATION_OF_PERDURA,
+            remediation=Remediation(
+                problem=problem,
+                fix="Rename the operation and the kernel_ops of the Tools that call it",
+                location="kernel_op_registrars",
+            ),
+        )
+
+
+def _guides_that_never_run(
+    document: PluginDeclarationDocument | None,
+) -> Iterator[Violation]:
+    """Name each guide whose Message no Agent is given; the package still loads."""
+
+    for surface in () if document is None else document.message_guides:
+        for guide in surface.contributions:
+            if guide.target in AGENT_INPUT_NAMES:
+                continue
+            yield Violation(
+                severity=RuleSeverity.WARNING,
+                rule_id=RuleId.SURFACE_GUIDE_NEVER_RUNS,
+                remediation=Remediation(
+                    problem=(
+                        f"message guide {guide.contributor_id!r} never runs: no "
+                        f"Agent is given a Message named {str(guide.target)!r}"
+                    ),
+                    fix=(
+                        "Put the advice into the result that the Tool or its "
+                        "Handle returns, or into the description of the Tool, or "
+                        f"target one of {sorted(map(str, AGENT_INPUT_NAMES))}"
+                    ),
+                    location=guide.contributor.as_string(),
+                ),
+            )
+
+
+def _hooks_that_select_no_call(
+    document: PluginDeclarationDocument | None, hooked_names: frozenset[str]
+) -> Iterator[Violation]:
+    """Name each hook that selects a name no Tool has; the package still loads."""
+
+    if document is None:
+        return
+    own = {
+        *(
+            tool.contract.qualified_name
+            for surface in document.tools
+            for tool in surface.tools
+        ),
+        *(
+            handle_tool_result_name_for_spec(handle.contract, method.name)
+            for surface in document.tools
+            for handle in surface.handles
+            for method in handle.contract.methods
+        ),
+    }
+    for surface in document.hooks:
+        for hook in surface.hooks:
+            for name in sorted(hook.tool_names - hooked_names - own):
+                yield Violation(
+                    severity=RuleSeverity.WARNING,
+                    rule_id=RuleId.SURFACE_HOOK_SELECTS_NO_CALL,
+                    remediation=Remediation(
+                        problem=(
+                            f"hook {hook.name!r} never runs for {name!r}: no Tool "
+                            "has this name"
+                        ),
+                        fix="Select the name of a Tool, or no name for every Tool",
+                        location=hook.factory.as_string(),
+                    ),
+                )
 
 
 def _iter_source_members(root: Path) -> Iterator[tuple[str, Path]]:
@@ -1377,12 +1348,14 @@ def _classified_entries(
                 f"required={MANIFEST_PATH!r}"
             )
         canonical_entries = dict(source_entries)
-        canonical_entries[MANIFEST_PATH] = _canonical_manifest_bytes(
+        document = _parse_manifest_document(
             source_entries[MANIFEST_PATH],
             location=location,
         )
+        _manifest_from_document(document, location=location)
+        canonical_entries[MANIFEST_PATH] = canonical_json(document).encode("utf-8")
         _require_fixed_entries(canonical_entries, location=location)
-        return canonical_entries, ()
+        return canonical_entries, _unknown_manifest_field_warnings(document)
     if _LEGACY_MANIFEST_PATH in source_entries:
         raise ValueError(
             "Plugin package requires the canonical JSON manifest; "
@@ -2404,6 +2377,28 @@ def _manifest_from_document(document: JsonObject, *, location: Path) -> PluginMa
         ) from error
 
 
+_KNOWN_MANIFEST_FIELDS = frozenset(
+    field.alias or name for name, field in PluginManifest.model_fields.items()
+)
+
+
+def _unknown_manifest_field_warnings(document: JsonObject) -> tuple[Violation, ...]:
+    """Warn on top-level manifest keys outside the declared PluginManifest schema."""
+
+    return tuple(
+        Violation(
+            severity=RuleSeverity.WARNING,
+            rule_id=RuleId.MANIFEST_UNKNOWN_FIELD,
+            remediation=Remediation(
+                problem=f"unknown manifest field {field!r}",
+                fix=f"remove '{field}' or correct it to a known manifest field",
+                location=f"{MANIFEST_PATH}:{field}",
+            ),
+        )
+        for field in sorted(set(document).difference(_KNOWN_MANIFEST_FIELDS))
+    )
+
+
 def _canonical_manifest_bytes(content: bytes, *, location: Path) -> bytes:
     document = _parse_manifest_document(content, location=location)
     _manifest_from_document(document, location=location)
@@ -2428,7 +2423,6 @@ __all__ = [
     "MCP_PATH",
     "CanonicalPackageMember",
     "CanonicalPluginArchiveAdapter",
-    "CanonicalPluginPackage",
     "PluginMcpDiscovery",
     "PluginPackageContents",
     "PluginPackageContentsCache",
@@ -2444,5 +2438,4 @@ __all__ = [
     "read_canonical_plugin_package",
     "read_plugin_package_contents",
     "validate_plugin_source",
-    "write_canonical_plugin_package",
 ]

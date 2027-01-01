@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "a-post-reads-its-context-once-per-commit"
+
+[change.source]
+kind = "human_direction"
+summary = "Posting a message from an Agent performs about 175 separate row reads and 2,400 SQL statements per post, costing 308 ms Host CPU compared with 115 ms in v0.1.4. Reduce Host CPU per post to at most v0.1.4 without removing any feature or check."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized reducing per-post Context read cost to at most the Host CPU of v0.1.4 without changing any stored form, public interface, or check decision."
+
+[change.contract]
+version = 1
+approved_base = "1b6746d515b12bb912a7f83a8d5a7a6b2fd1e52e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Reading a Context's own record and declarations takes one statement or a few reads by key instead of listing every declaration kind separately."
+acceptance = ["context_now and context_record return the exact same ContextNow and ContextRecord values as before with a minimal number of SQL statements."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "ContextSupervisor keeps the answer to a question declared as StandingQuestion for an open Context until a commit writes a kind of row that the question's own read recorded, never by time. ContextNow is such a question."
+acceptance = ["A permission revocation, pause, close, or configuration change is visible immediately after commit from another task and from another thread.", "Only questions declared as StandingQuestion are kept; every other question reads the rows each time."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Observers and the scheduler are woken by every commit, but answer without reading rows when the commit wrote no kind of row that their standing questions read."
+acceptance = ["Host CPU per post is at most the v0.1.4 baseline with all existing checks and features intact."]
+
+[change.contract.autonomy]
+allowed = ["Optimize context_now, context_record, and SQLite row reads", "Keep the answers to declared standing questions per open Context across commits in ContextSupervisor", "Compare the kinds a commit wrote with the kinds a kept answer read"]
+requires_confirmation = ["Any change of a stored form or public interface", "Any change to what a check decides", "Touching operation_executor.py"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Measure baseline statements, callers, same-revision repeat reads, Host CPU, ordinary turn cost, and 20-context memory."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001"]
+action = "Optimize context_now and context_record row reads and measure the reduction."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-002"]
+action = "Keep the answers to standing questions per open Context in ContextSupervisor until a commit writes a kind they read, prove immediate visibility across tasks and threads, and measure."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-003"]
+action = "Declare what observers and the scheduler ask after every commit as standing questions, verify tests and static checks, and measure final results."

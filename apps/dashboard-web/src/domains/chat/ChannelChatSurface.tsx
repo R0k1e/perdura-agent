@@ -1,9 +1,9 @@
 import { Cluster, Grid, Inline, Row, Stack, Text } from "@/primitives/StyleUtilities";
-import type { InteractionContext } from "./InteractionCards";
-import type { DashboardStepRefOutput } from "@/generated/ui/schemas";
-import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import type { MessageRowProps } from "./ChannelThread";
+import { Fragment, useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ArrowUp, CaretDown, CaretUp, WarningDiamond } from "@phosphor-icons/react";
 import { ChannelFlow, type FlowNote, type FlowUnread } from "./ChannelFlow";
+import { FlowDensitySwitch } from "./FlowDensitySwitch";
 import { ReplyThreadPanel, type ReplyThreadPanelState } from "./ReplyThreadPanel";
 import { replyQuoteFromEvent, type ReplyQuoteView } from "./ReplyQuote";
 import { pendingInteractionMessageIds, type ChannelChatEventViewModel } from "./channelChatViewModel";
@@ -49,25 +49,18 @@ export function ChannelChatSurface({
   composerRecipient,
   conversationOwner = null,
   density = FLOW_DENSITY_CONVERSATION_ONLY,
+  onDensityChange,
   emptyState,
   events,
   extraFlowRows = EMPTY_EXTRA_FLOW_ROWS,
+  orderKeyByMessageId,
   flowNotes = EMPTY_FLOW_NOTES,
-  heading,
   historyExhausted,
-  interactionContext,
+  rows,
   loading,
   loadingOlder = false,
-  hideComposer = false,
-  onJumpToOriginatingStep,
-  onJumpToReceivingStep,
-  onJumpToWorkItem,
-  onJumpToSenderFile,
-  onJumpToSenderContext,
   onOpenDestination,
-  onOpenReplyThread,
   onMessageLocated,
-  onMessageNotFound,
   onMessageSeen,
   onSelectReplyAnchor,
   processingState = "idle",
@@ -80,7 +73,6 @@ export function ChannelChatSurface({
   hasOlder = false,
   onLoadOlder,
   thread,
-  threadPlacement = "replace",
   unread,
 }: {
   composer: ChannelComposerModel;
@@ -103,47 +95,26 @@ export function ChannelChatSurface({
   // switch to offer (`ChannelsRouteView.tsx`, which builds no `extraFlowRows`
   // for density to filter in the first place) passes a fixed value.
   density?: FlowDensity;
+  onDensityChange?: (next: FlowDensity) => void;
   emptyState: ReactNode;
   events: ChannelChatEventViewModel[];
-  // Step, event-firing and spawn rows, already built from their real sources
-  // by a caller with the corresponding queries. This surface merges, sorts
-  // and renders; it does not fetch execution records.
-  // Omitted entirely by a caller with no such source yet (e.g. the multi-Task
-  // channels view), which is not a regression: `events` alone still renders
-  // every row `ChannelThread` rendered before this merge existed.
   extraFlowRows?: readonly ChannelFlowRow[];
+  orderKeyByMessageId?: ReadonlyMap<string, number>;
   // Notes inside the scrolled conversation that each belong to one Message:
   // every failed Run's card reads directly after the Message whose Run failed,
   // even when newer Messages follow. While its Message is not among the drawn
   // rows (an older page, or no Message is named), a note follows the newest row.
   flowNotes?: readonly FlowNote[];
-  // `null` renders no identity band at all — not an empty one. The Task's own
-  // 经过 view (`WorkbenchAgentChannel.tsx`) passes `null`: its title, state,
-  // lifecycle action, content filter and "详情" toggle are all drawn one
-  // level up, by `WorkbenchTaskHead`, so this surface has nothing left to head
-  // with. The Channel-scope caller
-  // (`ChannelsRouteView.tsx`) still needs this slot for its own rename
-  // control, so it stays shared rather than becoming a second, Task-only prop.
-  heading: ReactNode | null;
   historyExhausted: boolean;
-  interactionContext?: InteractionContext;
+  // Whose requests the rows answer and where their controls lead.
+  rows?: MessageRowProps;
   loading: boolean;
   loadingOlder?: boolean;
-  hideComposer?: boolean;
-  onJumpToOriginatingStep?: (step: DashboardStepRefOutput) => void;
-  onJumpToReceivingStep?: (step: DashboardStepRefOutput) => void;
-  onJumpToWorkItem?: (workItemId: string) => void;
-  onJumpToSenderFile?: (origin: DashboardStepRefOutput, workdirPath: string) => void;
-  onJumpToSenderContext?: (contextId: string) => void;
-  // Reaches whatever an activated row names — one item's detail, or the Task
-  // the row names. Which of the two it is comes from `flowRowDestination`
-  // (flowRow.ts); this surface only carries the callback through. A caller that
-  // leaves it out is stating that it can reach neither, and every row there
-  // renders as not activatable.
+  // Reaches whatever an activated row names — one item's detail. Which item
+  // comes from `flowRowDestination` (flowRow.ts); this surface only carries
+  // the callback through.
   onOpenDestination?: (destination: FlowRowDestination) => void;
-  onOpenReplyThread?: (messageId: string) => void;
   onMessageLocated?: (messageId: string) => void;
-  onMessageNotFound?: (messageId: string) => void;
   // A Message the reader has had in view for the dwell (`useSeenMessages`).
   // Being mounted, rendered or scrolled past is not seeing it.
   onMessageSeen?: (messageId: string) => void;
@@ -164,7 +135,6 @@ export function ChannelChatSurface({
   hasOlder?: boolean;
   onLoadOlder?: () => Promise<void> | void;
   thread?: ReplyThreadPanelState;
-  threadPlacement?: "replace" | "sibling";
 }) {
   const recipientId = useId();
   const [unreadJump, setUnreadJump] = useState<{ key: string; id: string } | null>(null);
@@ -176,12 +146,12 @@ export function ChannelChatSurface({
   }, [onMessageLocated, unreadJumpId]);
   const handleMessageNotFound = useCallback((messageId: string) => {
     if (messageId === unreadJumpId) setUnreadJump(null);
-    else onMessageNotFound?.(messageId);
-  }, [onMessageNotFound, unreadJumpId]);
+  }, [unreadJumpId]);
   const {
     flowContentRef,
     flowRows,
     flowWindow,
+    handleReaderInput,
     handleViewportBlur,
     handleViewportFocus,
     handleViewportScroll,
@@ -198,6 +168,7 @@ export function ChannelChatSurface({
     density,
     events,
     extraFlowRows,
+    orderKeyByMessageId,
     hasOlder,
     historyExhausted,
     loading,
@@ -222,28 +193,25 @@ export function ChannelChatSurface({
   const { confirmedMessageId, dispatching, dispatchSend, failedSend, setDraft, composerTextareaRef } = composerController;
   useEffect(() => {
     const textarea = composerTextareaRef.current;
-    if (hideComposer || composer.disabled || textarea === null) return;
+    if (composer.disabled || textarea === null) return;
     const prompt = takeStarterPrompt?.();
     if (prompt === undefined) return;
     setDraft(draft => draft.trim() === "" ? prompt : `${draft}\n\n${prompt}`);
     textarea.focus();
-  }, [composer.disabled, hideComposer, takeStarterPrompt, setDraft, composerTextareaRef]);
+  }, [composer.disabled, takeStarterPrompt, setDraft, composerTextareaRef]);
 
+  const canReply = composer.target !== null && !composer.disabled;
   // Stable across renders, so a keystroke does not re-render every row the
   // flow holds only to hand them a new copy of the same callback.
-  const handleReplyMessage = useCallback(
-    (event: ChannelChatEventViewModel) => {
-      onSelectReplyAnchor?.(replyQuoteFromEvent(event));
-    },
-    [onSelectReplyAnchor],
+  const messageRowProps = useMemo<MessageRowProps>(
+    () => ({ ...rows, onReplyMessage: canReply ? (event) => onSelectReplyAnchor?.(replyQuoteFromEvent(event)) : undefined }),
+    [canReply, onSelectReplyAnchor, rows],
   );
 
-  function handleReplyFromThreadPanel(event: ChannelChatEventViewModel) {
-    onSelectReplyAnchor?.(replyQuoteFromEvent(event));
-    // This panel replaced the conversation, so binding a parent has to hand the
-    // conversation back. A panel placed beside a conversation stays open, and
-    // its host does not route Reply through here.
-    thread?.onClose();
+  async function submitThreadReply(message: string): Promise<void> {
+    const rootEvent = thread?.events[0];
+    if (composer.target === null || rootEvent === undefined) return;
+    await composer.onSend({ attachments: [], message, replyAnchor: replyQuoteFromEvent(rootEvent), target: composer.target });
   }
 
   const anchoredNotes = new Map<string, ReactNode[]>();
@@ -257,13 +225,13 @@ export function ChannelChatSurface({
     failedSend !== null || dispatching || confirmedMessageId !== null;
   // Emptiness is a fact about the flow, so it is asked of the rows the flow
   // would draw rather than of the Messages among them. A Task that recorded
-  // Steps, event firings and spawns and exchanged no Message has a flow to
+  // event firings and spawns and exchanged no Message has a flow to
   // read; asking `events` alone discarded every one of those rows behind the
   // empty state. An in-flight or failed send keeps its status visible even
   // before a canonical Message has arrived.
   const isEmpty = flowRows.length === 0 && !hasPendingRow;
   const showIntroduction = composerIntroduction !== undefined && isEmpty && historyExhausted && !loading;
-  const hasActionRail = (hideComposer && pendingCount > 0) || !isPinnedToBottom || unreadBoundary !== null;
+  const hasActionRail = !isPinnedToBottom || unreadBoundary !== null;
   const processingCopy = processingIndicatorLabel(processingState);
   const workingAnnouncement = processingAnnouncement(processingState, processingLabel);
   const pendingAction = pendingCount > 0 ? (
@@ -284,17 +252,16 @@ export function ChannelChatSurface({
             ) : null;
 
   return (
-    <Row gap="loose" className="agent-chat-surface" data-first-use={showIntroduction} data-empty={isEmpty}>
-      {heading !== null ? (
-        <Cluster gap="normal" className="agent-chat-head is-identity">
-          <Grid columns="implicit" gap="tight" className="agent-chat-heading">{heading}</Grid>
-        </Cluster>
-      ) : null}
+    <Row gap="loose" className="agent-chat-surface" data-first-use={showIntroduction} data-empty={isEmpty}
+      onWheelCapture={handleReaderInput}
+      onPointerDownCapture={handleReaderInput}
+      onTouchStartCapture={handleReaderInput}
+      onKeyDownCapture={handleReaderInput}
+    >
       <SplitSurface
         className="agent-chat-body"
         layout="conversation"
-        detailOpen={thread !== undefined && threadPlacement === "sibling"}
-        data-reply-layout={thread === undefined ? "closed" : threadPlacement}
+        data-reply-layout={thread === undefined ? "closed" : "replace"}
       >
         <Stack gap="0"
           className="agent-thread-viewport"
@@ -316,7 +283,14 @@ export function ChannelChatSurface({
               size="lg"
             />
           ) : isEmpty ? (
-            emptyState
+            <>
+              {onDensityChange !== undefined && !showIntroduction ? (
+                <Cluster wrap="nowrap" gap="normal" className="flow-density-control">
+                  <FlowDensitySwitch density={density} onDensityChange={onDensityChange} />
+                </Cluster>
+              ) : null}
+              {emptyState}
+            </>
           ) : (
             <>
               {hasOlder ? (
@@ -332,27 +306,20 @@ export function ChannelChatSurface({
               ) : null}
               {/* The density notifier rides on the same mount the rows do.
                   With no rows there is nothing to draw at either density, so
-                  a Task whose flow is empty reports no density and its Step
+                  a Task whose flow is empty reports no density and its CodeRun
                   list stays unfetched — which is the outcome
-                  `impl/console-step-fetch` wanted anyway. */}
+                  `impl/console-code-run-fetch` wanted anyway. */}
               {flowRows.length > 0 ? (
                 <ChannelFlow
                   rows={flowRows}
-                  interactionContext={interactionContext}
+                  messageRows={messageRowProps}
                   density={density}
-                  hideOwnDensitySwitch
-                  onJumpToOriginatingStep={onJumpToOriginatingStep}
-                  onJumpToReceivingStep={onJumpToReceivingStep}
-                  onJumpToWorkItem={onJumpToWorkItem}
-                  onJumpToSenderFile={onJumpToSenderFile}
-                  onJumpToSenderContext={onJumpToSenderContext}
-                  onOpenDestination={onOpenDestination}
-                  onOpenReplyThread={onOpenReplyThread}
-                  onReplyMessage={handleReplyMessage}
-                  canReply={!hideComposer && composer.target !== null && !composer.disabled}
-                  processingState="idle"
-                  onToggleGroup={toggleGroup}
+                  onDensityChange={onDensityChange}
+                  hideOwnDensitySwitch={onDensityChange === undefined}
                   openGroupIds={openGroupIds}
+                  onToggleGroup={toggleGroup}
+                  onOpenDestination={onOpenDestination}
+                  processingState="idle"
                   unread={unread}
                   window={flowWindow}
                   afterMessages={anchoredNotes}
@@ -370,34 +337,18 @@ export function ChannelChatSurface({
         </Stack>
         {thread !== undefined ? (
           <ReplyThreadPanel
-            interactionContext={interactionContext}
-            onJumpToOriginatingStep={onJumpToOriginatingStep}
-            onJumpToReceivingStep={onJumpToReceivingStep}
-            onJumpToWorkItem={onJumpToWorkItem}
-            onJumpToSenderFile={onJumpToSenderFile}
-            onJumpToSenderContext={onJumpToSenderContext}
-            onOpenReplyThread={onOpenReplyThread}
-            onReplyMessage={handleReplyFromThreadPanel}
-            onSubmitReply={async (message) => {
-              const target = composer.target;
-              const rootEvent = thread.events[0];
-              if (target === null || rootEvent === undefined) {
-                return;
-              }
-              await composer.onSend({
-                attachments: [],
-                message,
-                replyAnchor: replyQuoteFromEvent(rootEvent),
-                target,
-              });
-            }}
-            canReply={!hideComposer && composer.target !== null && !composer.disabled}
+            rows={{ ...messageRowProps, onReplyMessage: canReply ? (event) => {
+              messageRowProps.onReplyMessage?.(event);
+              // This panel replaced the conversation, so binding a parent has to hand the
+              // conversation back.
+              thread.onClose();
+            } : undefined }}
+            onSubmitReply={canReply ? submitThreadReply : undefined}
             state={thread}
           />
         ) : null}
         {hasActionRail ? (
           <Grid align="center" columns="implicit" className="agent-chat-action-rail">
-            {hideComposer ? pendingAction : null}
             {unreadBoundary === null ? null : (
               <Button
                 aria-label={t("chat.flow.jumpToUnread")}
@@ -421,7 +372,7 @@ export function ChannelChatSurface({
           </Grid>
         ) : null}
       </SplitSurface>
-      {!hideComposer ? <div className="chat-composer-status">
+      <div className="chat-composer-status">
         {!dispatching && confirmedMessageId === null && failedSend === null ? pendingAction : null}
         {dispatching || confirmedMessageId !== null ? <Row as="p" align="center" gap="normal" className="perdura-text-metadata chat-send-status" role="status">{t(dispatching ? "chat.channelChatSurface.dispatchingStatus" : "chat.channelChatSurface.confirmedStatus")}</Row> : failedSend !== null || pendingCount > 0 ? null : processingCopy === null ? null : <Inline align="center" gap="normal" className={`perdura-text-metadata perdura-text-semibold ${`agent-processing-indicator is-${processingState}`}`} role="status"><span>{processingCopy}</span></Inline>}
         {workingAnnouncement === null ? null : <p className="sr-only" role="status">{workingAnnouncement}</p>}
@@ -429,14 +380,13 @@ export function ChannelChatSurface({
                 <span>{t("chat.channelChatSurface.unknownSendStatus")}</span>
                 <Button variant="ghost" disabled={dispatching} onClick={() => { void dispatchSend(failedSend).catch(() => undefined); }}>{t("personal.retry")}</Button>
               </Row> : null}
-      </div> : null}
+      </div>
       <FailureNote className="agent-composer-error" failure={surfaceError} />
       {showIntroduction ? composerIntroduction : null}
-      {!hideComposer && composerRecipient !== undefined ? <Text as="p" role="metadata" id={recipientId} className="channel-composer-recipient sr-only">{t("personal.messageRecipient", { recipient: composerRecipient })}</Text> : null}
+      {composerRecipient !== undefined ? <Text as="p" role="metadata" id={recipientId} className="channel-composer-recipient sr-only">{t("personal.messageRecipient", { recipient: composerRecipient })}</Text> : null}
       <ChannelComposer
         composer={composer}
         controller={composerController}
-        hideComposer={hideComposer}
         labelledBy={composerRecipient === undefined ? undefined : recipientId}
         onSelectReplyAnchor={onSelectReplyAnchor}
         replyAnchor={replyAnchor}

@@ -7,20 +7,47 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import run_outcome
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_personal_context
-from helpers.http_sdk_lane_app import application_services, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.http_sdk_lane_app import (
+    LaneHost,
+    application_services,
+    headers,
+    open_lane_host,
+)
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from helpers.subprocess_environment import subprocess_environment
 from helpers.tool_sandbox_lane_support import execute_agent_program
+from perdura.app.plugin.package import CanonicalPluginPackage
 from perdura.bootstrap import application_host
-from perdura.infra.plugin.package_archive import CanonicalPluginPackage
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
     open_builtin_plugin_package_snapshot,
 )
+from perdura.kernel.context.configuration_rows import kept_configuration
+from perdura.kernel.context.resolution import ResolvedContext
+from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.host")]
+pytestmark = pytest.mark.anyio
+
+
+async def _inference_configurations(
+    host: LaneHost, context_id: ContextId
+) -> tuple[ResolvedContext, ...]:
+    runtime = application_services(host).runtime
+    view = await view_context(runtime, context_id)
+    return view.ask(
+        lambda rows: tuple(
+            kept_configuration(rows, inference.configuration_ref)
+            for inference in view.inferences
+        )
+    )
 
 
 async def test_release_retired_builtin_before_reopen_preserves_personal_history(
@@ -60,7 +87,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
             "settings",
             "set",
             "--no-trace-enabled",
-            "--retention-max-traces",
+            "--retention-max-diagnostics",
             "800",
             "--no-evaluation-preset",
         ],
@@ -88,7 +115,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         (
             execute_python_turn(
                 "Record settled evidence before retiring diagnostics.",
-                "return {'retired': True}",
+                return_expression("{'retired': True}"),
             ),
         ),
     ):
@@ -105,11 +132,11 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
                 )
                 assert settled.output == {"retired": True}
                 evidence = await host.http.get(
-                    f"/ui-api/v1/contexts/{settled.context_id}/runs"
+                    f"/ui-api/v1/contexts/{settled.context_id}/inferences"
                 )
                 assert evidence.status_code == 200, evidence.text
                 (execution,) = evidence.json()["items"]
-                execution_id = execution["run_id"]
+                execution_id = execution["inference_id"]
                 settled_plugins = await host.http.get(
                     f"/ui-api/v1/contexts/{settled.context_id}/plugins"
                 )
@@ -158,12 +185,12 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
                     for item in bindings["bindings"]
                     if item["name"] == "observability"
                 )
-                historical_pins = (
-                    application_services(host)
-                    .runtime.resident_state(personal)
-                    .definition_pins
-                )
-                assert any(pin.name == "observability" for pin in historical_pins)
+                settled_id = ContextId(str(settled.context_id))
+                kept = await _inference_configurations(host, settled_id)
+                assert [
+                    "observability" in {plugin.name for plugin in configuration.plugins}
+                    for configuration in kept
+                ] == [True]
                 context_settings = await host.http.get(
                     f"/ui-api/v1/contexts/{personal}/settings"
                 )
@@ -209,25 +236,23 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         assert plugins.status_code == 200, plugins.text
         remaining = tuple(item["local_binding"] for item in plugins.json()["bindings"])
         assert old_pin not in remaining
-        assert (
-            application_services(reopened)
-            .runtime.resident_state(personal)
-            .definition_pins
-            == historical_pins
-        )
+        # What the settled Inference ran under does not follow the new source.
+        assert await _inference_configurations(reopened, settled_id) == kept
         settings = application_services(reopened).runtime.state.settings
         assert (
             settings.trace_enabled,
-            settings.retention_max_traces,
+            settings.retention_max_diagnostics,
             settings.evaluation_preset,
         ) == (False, 800, False)
-        old_result = await reopened.http.get(
-            f"/api/v1/contexts/{settled.context_id}/result"
+        old_result = run_outcome(
+            await view_context(
+                application_services(reopened).runtime,
+                ContextId(str(settled.context_id)),
+            )
         )
-        assert old_result.status_code == 200, old_result.text
-        assert old_result.json()["output"] == {"retired": True}
+        assert old_result.output == {"retired": True}
         retained_run = await reopened.http.get(
-            f"/ui-api/v1/contexts/{settled.context_id}/runs/{execution_id}/observability"
+            f"/ui-api/v1/contexts/{settled.context_id}/inferences/{execution_id}/observability"
         )
         assert retained_run.status_code == 200, retained_run.text
         diagnostics = await reopened.http.get("/ui-api/v1/diagnostics/usage")
@@ -239,7 +264,8 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         }
         assert native_fields["diagnostics.trace_enabled"]["effective_value"] is False
         assert (
-            native_fields["diagnostics.retention_max_traces"]["effective_value"] == 800
+            native_fields["diagnostics.retention_max_diagnostics"]["effective_value"]
+            == 800
         )
         assert (
             native_fields["diagnostics.evaluation_preset"]["effective_value"] is False
@@ -252,12 +278,12 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
             key: native_fields[key]["depends_on"]
             for key in (
                 "diagnostics.trace_enabled",
-                "diagnostics.retention_max_traces",
+                "diagnostics.retention_max_diagnostics",
                 "diagnostics.evaluation_preset",
             )
         } == {
             "diagnostics.trace_enabled": None,
-            "diagnostics.retention_max_traces": "diagnostics.trace_enabled",
+            "diagnostics.retention_max_diagnostics": "diagnostics.trace_enabled",
             "diagnostics.evaluation_preset": "diagnostics.trace_enabled",
         }
         traces = await reopened.http.get("/ui-api/v1/diagnostics/traces")

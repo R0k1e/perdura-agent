@@ -1,23 +1,16 @@
-"""SIGTERM-GRACEFUL-001: `perdura run`'s local branch reacts to SIGTERM.
+"""`perdura run` that opened its own Host answers a SIGTERM with a result.
 
-Real end-to-end proof of the SIGTERM-during-an-active-Step scenario: a real
-`perdura run` subprocess, holding a Step
-genuinely ACTIVE against a controllable local origin, receives a real SIGTERM
-and still exits on its own with a terminal `RunResult` reflecting the kernel's own
-GRACEFUL cancellation -- not the OS default immediate termination this change
-replaces. `_watch_run_terminal`/`_watch_sigterm` (`run.py`) are only exercised
-through this real process boundary, never imported directly, per the
-specification's own `public_boundary` clause.
-
-The ordinary (no-signal) case is already covered by
-`test_external_run_contract.py`'s golden subprocess tests, which this change
-leaves passing unmodified; this file adds only the new SIGTERM behavior.
+A real `perdura run` process waits while its Agent's code holds a request
+against a local origin. A real SIGTERM cancels the Context's work, and the
+process still states one result and exits on its own.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import signal
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,6 +23,7 @@ from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
     QueuedInferenceServer,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
 )
@@ -41,13 +35,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
-# This test runs a real Step, which seeds a Task environment by rebuilding the
-# `perdura` wheel -- and that build refuses without the Dashboard bundle the
-# wheel force-includes. The dependency is declared rather than assumed present.
-pytestmark = [
-    pytest.mark.usefixtures("dashboard_release_input"),
-    pytest.mark.contract_family("cli.public"),
-]
+pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 _HELD_NAME = "held.bin"
 
@@ -55,9 +43,7 @@ _HELD_NAME = "held.bin"
 class _HeldOrigin:
     """Local origin that accepts a request and holds it open until released.
 
-    Gives the test a deterministic point at which the Task's Step is
-    genuinely ACTIVE and blocked mid-execution, so the SIGTERM this test sends
-    lands during real in-flight work rather than racing a guessed sleep.
+    The signal then lands while the Agent's code is running.
     """
 
     ORIGIN_HOST = "0.0.0.0"
@@ -102,13 +88,12 @@ class _HeldOrigin:
     reason="Emit only a fixture data download and its handle ID report, interpolating repr-quoted origin URL and fixed filename; no package or interpreter installation is generated.",
 )
 def _held_step_code(base_url: str) -> ExecutePythonTurn:
-    """Start a download this test controls the timing of, holding the Step
-    genuinely ACTIVE until the test's own SIGTERM lands."""
+    """Send a message, then wait for a download that the origin holds."""
 
     return execute_python_turn(
-        "Starting a download that holds this Step active.",
-        f"""held = await web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
-report = {{"held_download_id": held.download_id}}
+        "Start a download and wait for it.",
+        f"""await me.dashboard.send("Downloading.")
+held = await web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
 await held.get()""",
     )
 
@@ -122,7 +107,7 @@ async def _drain(stream: ByteReceiveStream, target: list[bytes]) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_sigterm_during_an_active_step_requests_a_graceful_cancellation(
+async def test_a_sigterm_during_running_code_states_a_cancelled_result(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -148,8 +133,6 @@ async def test_a_sigterm_during_an_active_step_requests_a_graceful_cancellation(
                     SCRIPTED_MODEL_ID,
                     "--mcp-servers",
                     "[]",
-                    # Network on does not need a stored rule. The download
-                    # still reaches the origin.
                 ],
                 env=env,
             )
@@ -168,8 +151,7 @@ async def test_a_sigterm_during_an_active_step_requests_a_graceful_cancellation(
                             RUNTIME_OBSERVATION_BUDGET_SECONDS,
                         )
                     assert origin.request_started.is_set(), (
-                        "the Step never reached the origin, so this run never "
-                        "held a genuinely ACTIVE Step for SIGTERM to interrupt"
+                        "the Agent's code never reached the origin"
                     )
 
                     process.send_signal(signal.SIGTERM)
@@ -180,18 +162,87 @@ async def test_a_sigterm_during_an_active_step_requests_a_graceful_cancellation(
                     process.kill()
                 await process.aclose()
 
-    # Cancellation leaves the goal pending with nothing failed: exit status 3.
     assert process.returncode == 3, b"".join(stderr_parts).decode(
         "utf-8", errors="replace"
     )[-4000:]
 
-    stdout = b"".join(stdout_parts).decode("utf-8")
-    result = json.loads(stdout)
-
-    # A signal settles graceful Context cancellation and emits one report;
-    # cancellation ends the execution while the goal remains pending.
+    result = json.loads(b"".join(stdout_parts))
     assert result["context_id"]
-    assert "run_id" not in result
-    assert result["status"] == "pending", stdout
-    assert result["execution_status"] == "idle", stdout
-    assert result["error"] is None, stdout
+    assert (result["outcome"], result["answer"]) == ("cancelled", "Downloading.")
+    assert result["error"] is None
+
+
+@pytest.mark.anyio
+async def test_ctrl_c_ends_a_run_whose_command_and_timer_never_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The terminal signals the whole process group, as here."""
+
+    store_root = tmp_path / "instance"
+    marker = f"endless-{tmp_path.name}"
+    with QueuedInferenceServer(
+        (
+            code_tool_turn(
+                "Serve.",
+                "await events.subscribe("
+                "events.source.timer.every(3600), name='Hourly check')\n"
+                "await me.dashboard.send('Serving.')\n"
+                f"await shell.spawn(['sh', '-c', 'sleep 3600; : {marker}'])",
+                background=True,
+            ),
+            "The server runs.",
+        )
+    ) as inference:
+        await configure_local_provider(store_root, inference.port, monkeypatch)
+        process = await anyio.open_process(
+            [
+                sys.executable,
+                "-m",
+                "perdura",
+                "run",
+                "serve",
+                "--model",
+                SCRIPTED_MODEL_ID,
+                "--mcp-servers",
+                "[]",
+            ],
+            env=host_subprocess_environment(
+                PERDURA_INSTANCE_DIR=str(store_root),
+                OPENAI_API_KEY="local-test-key",  # pragma: allowlist secret
+            ),
+            start_new_session=True,
+        )
+        stdout_parts: list[bytes] = []
+        stderr_parts: list[bytes] = []
+        try:
+            assert process.stdout is not None and process.stderr is not None
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                async with anyio.create_task_group() as draining:
+                    draining.start_soon(_drain, process.stdout, stdout_parts)
+                    draining.start_soon(_drain, process.stderr, stderr_parts)
+                    assert await to_thread.run_sync(
+                        inference.all_scripted_responses_sent.wait,
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                    )
+                    while not await _runs(marker):
+                        await anyio.sleep(0.1)
+                    os.killpg(process.pid, signal.SIGINT)
+                    await process.wait()
+        finally:
+            if process.returncode is None:
+                process.kill()
+            await process.aclose()
+    assert process.returncode == 3, b"".join(stderr_parts)[-4000:]
+    result = json.loads(b"".join(stdout_parts))
+    assert (result["outcome"], result["answer"]) == ("cancelled", "Serving.")
+    assert result["remaining"] == [
+        {"kind": "timer", "name": "Hourly check", "stops_with_run": True}
+    ]
+    assert not await _runs(marker)
+
+
+async def _runs(marker: str) -> bool:
+    listed = await anyio.run_process(
+        ["ps", "-Awwo", "args"], env=host_subprocess_environment()
+    )
+    return marker.encode() in listed.stdout

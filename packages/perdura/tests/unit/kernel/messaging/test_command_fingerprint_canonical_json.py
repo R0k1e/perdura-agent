@@ -21,16 +21,10 @@ import pytest
 import rfc8785
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
-from perdura.abi.notice.message import ExternalProtocolData, Message
-from perdura.abi.notice.message_name import parse_message_name
-from perdura.kernel.messaging.command import (
-    ActorScope,
-    Command,
-    CommandDefinition,
-    CommandDefinitionRegistry,
-    CommandFingerprint,
-    default_fingerprint_projector,
-)
+from perdura.abi.notice.message import ExternalProtocolData
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.command_registry import CommandFingerprint
+from perdura.kernel.messaging.row_commands import row_command
 from perdura.primitive.identities import CommandId, CommandName
 from pydantic import BaseModel, ConfigDict, JsonValue
 
@@ -43,34 +37,11 @@ class _Payload(BaseModel):
     value: Annotated[JsonValue, ExternalProtocolData(protocol="test.fingerprint.value")]
 
 
-def _authorize(data: BaseModel, state: BaseModel) -> bool:
-    del data, state
-    return True
+def _write(tx, data: BaseModel) -> None:
+    del tx, data
 
 
-def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
-    del data, state
-    return ()
-
-
-def _registry() -> CommandDefinitionRegistry:
-    registry = CommandDefinitionRegistry()
-    registry.register(
-        CommandDefinition(
-            name=_NAME,
-            actor_scope=ActorScope.INSTANCE,
-            input_model=_Payload,
-            fingerprint_projector=default_fingerprint_projector(_Payload),
-            authorizer=_authorize,
-            decision=_decide,
-            emitted_message_names=(parse_message_name("demo.recorded"),),
-        )
-    )
-    registry.close()
-    return registry
-
-
-_REGISTRY = _registry()
+_DEFINITION = row_command(_Payload, _write)
 
 
 def _command(value: JsonValue) -> Command:
@@ -96,7 +67,7 @@ def _json_number_domain(value: JsonValue) -> JsonValue:
 
 
 def _stored_fingerprint(command: Command) -> CommandFingerprint:
-    """The fingerprint the registry wrote before this change."""
+    """The fingerprint every stored receipt was written with."""
 
     canonical = rfc8785.dumps(
         {
@@ -154,7 +125,7 @@ def test_a_fingerprint_equals_the_one_recorded_before(
 ) -> None:
     command = _command(value)
 
-    assert _REGISTRY.fingerprint(command) == recorded
+    assert _DEFINITION.fingerprint(command) == recorded
 
 
 _INTERESTING_CHARACTERS = st.sampled_from(
@@ -231,10 +202,10 @@ def test_every_json_value_fingerprints_as_it_did_before(value: JsonValue) -> Non
         expected = type(error)
 
     if isinstance(expected, str):
-        assert _REGISTRY.fingerprint(command) == expected
+        assert _DEFINITION.fingerprint(command) == expected
     else:
         with pytest.raises(expected):
-            _REGISTRY.fingerprint(command)
+            _DEFINITION.fingerprint(command)
 
 
 # Values the native serialiser writes itself: no non-finite float, no lone
@@ -269,4 +240,4 @@ def test_a_natively_serialised_value_fingerprints_as_it_did_before(
 ) -> None:
     command = _command(value)
 
-    assert _REGISTRY.fingerprint(command) == _stored_fingerprint(command)
+    assert _DEFINITION.fingerprint(command) == _stored_fingerprint(command)

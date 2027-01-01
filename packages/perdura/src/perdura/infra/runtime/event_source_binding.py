@@ -7,11 +7,12 @@ import os
 import resource
 import select
 import sys
+import tempfile
 import time
-from collections import deque
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import ExitStack
-from dataclasses import dataclass
+from collections import defaultdict, deque
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Set
+from contextlib import ExitStack, asynccontextmanager, contextmanager
+from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -23,42 +24,48 @@ from anyio.abc import TaskGroup, TaskStatus
 from anyio.lowlevel import checkpoint
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.workdir import AGENT_INSTRUCTIONS_FILENAME
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.data_plane import (
-    DataPlaneContentRoot,
-    DataPlanePathsSource,
-)
-from perdura.abi.plugin.data_plane_binding import (
-    OwnedDataPlaneSurfaceBinding,
-)
+from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
     REGISTER_EVENT_SUBSCRIPTION,
-    RUNTIME_INSTRUCTION_WATCH_ID_PREFIX,
     EventSubscription,
     EventSubscriptionOrigin,
     FileChangeKind,
     FileEventSource,
     FileEventValue,
-    FilesystemWatchSource,
-    MsgActionSpec,
     RecordExternalEventFire,
     RegisterEventSubscription,
     SubscriptionId,
-    WebhookEventSource,
+    registered_subscription_id,
 )
 from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionUnavailableError,
 )
+from perdura.abi.tool.availability import AgentRole
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
+from perdura.app.source_retries import SourceRetries
 from perdura.app.source_supervision import (
     state_source_failure,
+)
+from perdura.infra.persistence.context.layout import context_store_root
+from perdura.infra.runtime.file_event_questions import (
+    FileEvents,
+    RootKey,
+    file_events,
+    last_told,
+    watched_root,
+    webhook_subscriptions,
 )
 from perdura.infra.runtime.file_watch_authority import (
     AuthorizedFileWatchSource,
     FileWatchAuthority,
     FileWatchEntry,
     FileWatchListing,
+    FileWatchObservation,
     FileWatchPage,
 )
 from perdura.infra.runtime.native_notification import (
@@ -67,46 +74,43 @@ from perdura.infra.runtime.native_notification import (
     NativeNotifications,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.messages import EVENT_SUBSCRIPTION_REGISTERED
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.source_failure import (
     SourceHandling,
     SourceIdentity,
     SourceKind,
 )
+from perdura.kernel.context.events.subscription_reads import unavailable_file_events
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.lifecycle_commands import CONTEXT_REOPENED
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.instance.webhooks import (
     ATTACH_WEBHOOK_EVENT_TARGET,
     DETACH_WEBHOOK_EVENT_TARGET,
     AttachWebhookEventTarget,
     DetachWebhookEventTarget,
     InstanceWebhookState,
+    WebhookEndpointRecord,
     WebhookEventTarget,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
-from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     LogPosition,
-    MessageId,
     OccurredAt,
     RunId,
 )
+from perdura.primitive.text import clip_cell
 from watchfiles import Change, DefaultFilter
 from watchfiles._rust_notify import WatchfilesRustInternalError
 
 
-class EventSourceBindingRuntimePort(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
-
-    async def current(self, context_id: ContextId) -> ContextState: ...
-
+class EventSourceBindingRuntimePort(ContextReads, Protocol):
     def filesystem_roots(
         self, context_id: ContextId, run_id: RunId | None
     ) -> ContextFilesystemRoots: ...
@@ -150,100 +154,39 @@ _CHANGE_KINDS: Final[Mapping[Change, FileChangeKind]] = {
 }
 
 
-# A Run's declared resident content is watched by default: an Agent whose
-# instructions change while it works is told, rather than silently reading
-# different instructions at its next Step. These are Context Events, listed
-# beside Agent Events and stated as the runtime's by their origin, so an Agent
-# cannot cancel one. They are registered once per Context root; only a live
-# execution holds the corresponding file watcher.
-_DEFAULT_INSTRUCTION_MESSAGE: Final = (
-    "Resident content you were given has changed on disk. The next Step reads "
-    "it again; nothing else is required of you."
-)
-
-
-def default_watch_id(
-    root: DataPlaneContentRoot, source: FilesystemWatchSource
-) -> SubscriptionId:
-    """Reuse one resident-content subscription for the same canonical source."""
-    identity = derive_intent_digest(
-        "resident-content-source", root.value, source.model_dump_json()
-    )
-    return SubscriptionId(
-        f"{RUNTIME_INSTRUCTION_WATCH_ID_PREFIX}{root.value}:{identity}"
-    )
-
-
-def _declared_watch_paths(
-    declarations: tuple[OwnedDataPlaneSurfaceBinding, ...],
-) -> Mapping[DataPlaneContentRoot, tuple[str, ...]]:
-    """Group every declared resident path by the root it resolves against.
-
-    Derived from the declarations themselves rather than from a filename this
-    module knows, so a path the host or a Plugin adds is watched without an
-    edit here and cannot drift from what is read into a Step.
-    """
-
-    by_root: dict[DataPlaneContentRoot, set[str]] = {}
-    for owned in declarations:
-        source = owned.declaration.source
-        if not isinstance(source, DataPlanePathsSource):
-            continue
-        for declared in source.paths:
-            by_root.setdefault(declared.root, set()).add(declared.relative_path)
-    return {root: tuple(sorted(paths)) for root, paths in sorted(by_root.items())}
-
-
 @dataclass(frozen=True)
 class _Absent:
-    """A declared path with nothing at it."""
+    """A path with nothing at it."""
 
 
 @dataclass(frozen=True)
 class _Present:
-    """What a declared path's own entry looked like when it was last read."""
+    """What a file entry looked like when it was last read."""
 
     size: int
     mtime_ns: int
+    # When the entry last changed at all, a move into its directory included,
+    # which keeps the modification time. It only dates a first reading: two
+    # readings that differ in nothing else are the same content.
+    ctime_ns: int = field(compare=False)
 
 
 type _Observation = _Absent | _Present
 
 
+def _reading(observed: FileWatchObservation) -> _Present:
+    return _Present(
+        size=observed.size, mtime_ns=observed.mtime_ns, ctime_ns=observed.ctime_ns
+    )
+
+
 def _observe(source: AuthorizedFileWatchSource, relative: str) -> _Observation:
-    """Read one declared path's own entry, without descending into it."""
+    """Read one path's own entry, without descending into it."""
 
     observed = source.observe(relative)
     if observed is None:
         return _Absent()
-    return _Present(size=observed.size, mtime_ns=observed.mtime_ns)
-
-
-def _change_between(
-    previous: _Observation, current: _Observation
-) -> FileChangeKind | None:
-    """The change kind a declared watch reports, or `None` when there is none."""
-
-    if previous == current or isinstance(current, _Absent):
-        return None
-    if isinstance(previous, _Absent):
-        return FileChangeKind.CREATED
-    return FileChangeKind.MODIFIED
-
-
-def _names_a_declared_entry(relative: str, declared: str) -> bool:
-    """Whether a change at `relative` can alter `declared`'s own entry.
-
-    The entry is its own metadata: it changes when the path itself, an
-    ancestor that holds it, or (for a directory) one of its direct entries
-    changes. The root itself is an ancestor of every path.
-    """
-
-    return (
-        relative in ("", declared)
-        or declared.startswith(f"{relative}/")
-        or relative.rpartition("/")[0] == declared
-    )
+    return _reading(observed)
 
 
 # What one comparison of one directory may read. Listing and reading 1,000
@@ -254,30 +197,28 @@ def _names_a_declared_entry(relative: str, declared: str) -> bool:
 # was before patterns were compared at all.
 COMPARED_DIRECTORY_ENTRY_LIMIT: Final = 1000
 
-# How far before a subscription's registration an entry's modification time
-# may lie and still count as written after it. The registration time is read
+# How far before a registration, or a reopening from the archive, a file's time
+# may lie and still count as after it. The time of either is read
 # from the Host's clock and an entry's time is stamped by the kernel from its
 # tick clock, which trails by up to one tick: 10 ms at the coarsest tick rate
 # Linux ships. Two ticks of slack make the error an extra fire for an entry
-# written in the 20 ms before the registration, never a missing one.
+# written in the 20 ms before it, never a missing one.
 _REGISTRATION_SLACK_NS: Final = 20_000_000
 
-# How many entries the notification census authorizes under one acquisition
-# before it yields the event loop. Each entry is decided by the full file
-# policy, which measured about 1 ms on the machine this was decided on, so a
-# page keeps the loop's longest turn in the tens of milliseconds however large
-# a directory is; a directory is never read under one acquisition with another.
-_CENSUS_PAGE: Final = 32
+# How long before the last comparison a file a wildcard reaches below its folder
+# still counts as not told after a restart. The comparison does not read it: a
+# notification reports it, which took up to 90 s on a loaded machine.
+_NOTIFICATION_LAG_NS: Final = 300_000_000_000
 
 # How often the census starts a directory's listing again because the directory
 # was replaced between two of its pages, before it reads that directory as
 # unreadable this time. A replacement is a change, so a notification follows.
 _CENSUS_RESTARTS: Final = 3
 
-# How many directories or entries the kernel notifications acquire under one
-# acquisition before they yield the event loop. Each is acquired by the full
-# file policy, which measured a few milliseconds on the machine this was decided
-# on, so the up to 512 a Host holds are acquired a page at a time.
+# How many directories the kernel notifications acquire under one admission
+# before they yield the event loop. Each is acquired by the full file policy,
+# which measured a few milliseconds on the machine this was decided on, so the
+# up to 512 a Host holds are acquired a page at a time.
 _KERNEL_PAGE: Final = 8
 
 _WILDCARDS: Final = frozenset("*?[")
@@ -298,6 +239,20 @@ FILE_SETTLE_SECONDS: Final = 2.0
 # it fires when it is seen, as every change did before files were settled,
 # rather than being lost.
 SETTLING_FILE_LIMIT: Final = 4096
+
+
+def _file_time_ns() -> int:
+    """Now, by the clock that stamps files, which can trail the Host's.
+
+    Whatever changes from here on is stamped no earlier, so a file's time is
+    compared with this one and needs no slack.
+    """
+
+    try:
+        with tempfile.TemporaryFile() as stamped:
+            return os.fstat(stamped.fileno()).st_ctime_ns
+    except OSError:
+        return time.time_ns() - _REGISTRATION_SLACK_NS
 
 
 def _has_wildcard(component: str) -> bool:
@@ -416,7 +371,7 @@ class _OverLimit:
 type _DirectoryObservation = Mapping[str, _Present] | _OverLimit
 
 
-def _observe_directory(
+async def _observe_directory(
     source: AuthorizedFileWatchSource, compared: _ComparedDirectory
 ) -> _DirectoryObservation:
     """Read the entries one compared directory's patterns name, without descending."""
@@ -435,7 +390,7 @@ def _observe_directory(
         }
     entries: dict[str, _Present] = {}
     try:
-        listing = source.list_directory(
+        listing = await source.list_directory(
             compared.directory, limit=COMPARED_DIRECTORY_ENTRY_LIMIT + 1
         )
     except (FileNotFoundError, NotADirectoryError):
@@ -444,7 +399,7 @@ def _observe_directory(
         return _OverLimit()
     for entry in listing:
         if compared.names_entry(entry.name):
-            entries[entry.name] = _Present(size=entry.size, mtime_ns=entry.mtime_ns)
+            entries[entry.name] = _reading(entry)
     return entries
 
 
@@ -453,18 +408,8 @@ class _AgentTarget:
     """One active file subscription an Agent registered, and what it compares."""
 
     record: EventSubscriptionRecord
-    key: _RootKey
+    key: RootKey
     directories: tuple[_ComparedDirectory, ...]
-    changes: frozenset[FileChangeKind]
-
-
-@dataclass(frozen=True)
-class _DeclaredTarget:
-    """One live Run's active default watch over one declared root."""
-
-    record: EventSubscriptionRecord
-    key: _RootKey
-    paths: tuple[str, ...]
     changes: frozenset[FileChangeKind]
 
 
@@ -729,14 +674,6 @@ else:
             raise NotImplementedError
 
 
-class DataPlaneDeclarationsPort(Protocol):
-    """The registered resident-content declarations, read at reconcile time."""
-
-    async def __call__(
-        self, run: RunRecord
-    ) -> tuple[OwnedDataPlaneSurfaceBinding, ...]: ...
-
-
 @dataclass
 class _Settling:
     """A created or modified file waiting for its entry to stop changing.
@@ -759,15 +696,14 @@ class _CensusFrame:
 
     A kernel notification for a directory below a wildcard pattern runs the same
     census a hint runs, so the census, its last result and the notifier it arms
-    belong to one frame guarded by the binding's census lock. `closed` is set
-    under that lock before the notifier is released.
+    belong to one frame guarded by the binding's census lock, which gives it up
+    before the notifier is released.
     """
 
     roots: tuple[NativeNotificationRoot, ...]
     notifier: NativeNotifications
     watch_filter: DefaultFilter
     previous: dict[tuple[str, str], _Present]
-    closed: bool = False
 
 
 @dataclass(frozen=True)
@@ -834,15 +770,21 @@ class _TreeReading:
 
     `directories` maps each directory the census listed to the paths of the
     entries it held; `readings` holds every entry read, by source token and
-    relative path. Kept for the next census of the same watcher, which reads
-    again only what its scope names, while the same held source decides with
-    the same inputs.
+    relative path. Kept for the next census: one of the same watcher reads again
+    only what its scope names, while the same held source decides with the same
+    inputs, and any keeps what it cannot read.
     """
 
     token: str
     decision_inputs: object
     readings: dict[tuple[str, str], _Present]
     directories: dict[str, set[str]]
+    # What could not be read again since, whose earlier reading stands.
+    unread: set[str] = field(default_factory=set)
+
+    @property
+    def listed(self) -> frozenset[str]:
+        return frozenset(self.directories.keys() - self.unread)
 
     def copy(self) -> _TreeReading:
         return _TreeReading(
@@ -850,6 +792,7 @@ class _TreeReading:
             self.decision_inputs,
             dict(self.readings),
             {directory: set(names) for directory, names in self.directories.items()},
+            set(self.unread),
         )
 
     def forget(self, relative: str) -> None:
@@ -857,18 +800,40 @@ class _TreeReading:
 
         pending = [relative]
         while pending:
-            listed = self.directories.pop(pending.pop(), None)
+            directory = pending.pop()
+            self.unread.discard(directory)
+            listed = self.directories.pop(directory, None)
             if listed is None:
                 continue
             for child in listed:
                 self.readings.pop((self.token, child), None)
                 pending.append(child)
 
-    def relist(self, directory: str, entries: Iterable[FileWatchEntry]) -> list[str]:
+    def keep(self, before: _TreeReading, relative: str) -> None:
+        """Take over what was read of an entry that cannot be read now."""
+
+        pending = [relative]
+        while pending:
+            path = pending.pop()
+            if (reading := before.readings.get((self.token, path))) is not None:
+                self.readings[(self.token, path)] = reading
+            if (listed := before.directories.get(path)) is not None:
+                self.directories[path] = set(listed)
+                pending.extend(listed)
+            self.unread.add(path)
+
+    def relist(
+        self,
+        directory: str,
+        entries: Iterable[FileWatchEntry],
+        unread: Iterable[str],
+        before: _TreeReading | None,
+    ) -> list[str]:
         """Take a directory's fresh listing; the directories to list next.
 
         Those are the directories it holds that are not listed yet, and those
-        whose own entry changed, which a change to their listing does.
+        whose own entry changed, which a change to their listing does. For an
+        entry that is `unread`, what `before` read of it stands.
         """
 
         previous = self.directories.get(directory, set())
@@ -877,18 +842,24 @@ class _TreeReading:
         for entry in entries:
             child = f"{directory}/{entry.name}" if directory else entry.name
             listed.add(child)
-            reading = _Present(entry.size, entry.mtime_ns)
-            before = self.readings.get((self.token, child))
+            reading = _reading(entry)
+            earlier = self.readings.get((self.token, child))
             self.readings[(self.token, child)] = reading
             if entry.is_directory and not entry.is_symlink:
-                if child not in self.directories or before != reading:
+                if child not in self.listed or earlier != reading:
                     unlisted.append(child)
             else:
                 self.forget(child)
+        for name in unread:
+            child = f"{directory}/{name}" if directory else name
+            if before is not None and (self.token, child) in before.readings:
+                listed.add(child)
+                self.keep(before, child)
         for child in previous - listed:
             self.readings.pop((self.token, child), None)
             self.forget(child)
         self.directories[directory] = listed
+        self.unread.discard(directory)
         return unlisted
 
     def plan(self, scope: _CensusScope) -> tuple[set[str], set[str]] | None:
@@ -902,7 +873,7 @@ class _TreeReading:
 
         if "" not in self.directories:
             return None
-        listings: set[str] = set()
+        listings = set(self.unread)
         subtrees: set[str] = set()
 
         def anchor(relative: str) -> None:
@@ -946,14 +917,6 @@ def _ancestors(relative: str) -> Iterable[str]:
         parent = _parent(parent)
 
 
-@dataclass
-class _CensusTree:
-    """What the last census of one watcher read, by subscription."""
-
-    notifier: NativeNotifications
-    subscriptions: dict[SubscriptionId, _TreeReading]
-
-
 @dataclass(frozen=True)
 class _FileNotification:
     source_token: str
@@ -962,47 +925,55 @@ class _FileNotification:
 
 
 # What a Context log advance must differ in for a filesystem change to have
-# had a moment to originate, or for what is watched to differ: each live Run's
-# identity, phase and last transition (a Run starting, a Step exiting after
-# Agent code ran, a Run settling), the active subscriptions (a registration or
-# withdrawal), and the current file policy of the Context and its ancestors
-# (any grant, rule or goal epoch). `None` for a Context with nothing to watch.
-type _FilesystemMoment = tuple[
-    tuple[object, ...], frozenset[SubscriptionId], CurrentFilePolicy | None
-]
+# had a moment to originate, or for what is watched to differ: how many of the
+# Context's CodeRuns have settled (Agent code ran), the active subscriptions (a
+# registration or withdrawal), and the current file policy of the Context and
+# its ancestors (any grant, rule or goal epoch). `None` for a Context with
+# nothing to watch.
+type _FilesystemMoment = tuple[int, frozenset[SubscriptionId], CurrentFilePolicy | None]
 
 
-# The facts a file source's root depends on: which root it names, whose Run it
-# resolves for, and the directory it names instead of a root. None changes for a
+# The facts a file source's root depends on: which root it names and the
+# directory it names instead of a root. None changes for a
 # subscription's lifetime, so a root resolved once for this key is the root for
 # every later advance.
-_RootKey = tuple[DataPlaneContentRoot, RunId | None, str | None]
-
-
-def _root_key(record: EventSubscriptionRecord) -> _RootKey | None:
-    """The root key of an active file subscription, or `None` for any other."""
-
-    source = record.subscription.source
-    if record.status.value != "active" or not isinstance(source, FileEventSource):
-        return None
-    return (source.root, record.subscription.registered_by_run_id, source.directory)
-
-
 class _Binding:
     def __init__(
         self,
         *,
         context_id: ContextId,
         runtime: EventSourceBindingRuntimePort,
-        declarations: DataPlaneDeclarationsPort,
         entry_budget: _EntryBudget,
         file_sources: FileWatchAuthority,
         settle_seconds: float,
         clock: Callable[[], float],
+        opened_ns: int,
+        refused_inputs: RefusedInputs | None,
     ) -> None:
         self.context_id = context_id
+        self._refused_inputs = refused_inputs
+        # Every file changed before these times was read and told, one a
+        # comparison reads and one only a census does: by the binding before
+        # this one, whose Host may have been killed. Without its record both
+        # are the Host's opening. `_store_read` moves the stored times on.
+        self._read_path = (
+            context_store_root(file_sources.directories.instance_root, context_id)
+            / "runtime-state"
+            / "files-read"
+        )
+        try:
+            compared, census = self._read_path.read_text(encoding="ascii").split()
+            self._read_ns = (int(compared), int(census))
+        except (OSError, ValueError):
+            self._read_ns = (opened_ns, opened_ns)
+        # The times to store next, how many readings have changes not told
+        # yet, and whether telling one failed, after which nothing is stored.
+        self._read_next_ns = self._read_ns
+        self._read_stored = False
+        self._telling_depth = 0
+        self._telling_failed = False
+        self._reopened_ns = 0
         self.runtime = runtime
-        self.declarations = declarations
         self._entry_budget = entry_budget
         self._file_sources = file_sources
         self._settle_seconds = settle_seconds
@@ -1027,9 +998,8 @@ class _Binding:
         # and the directories that census reads: `None` for the whole tree.
         self._census_owed = False
         self._census_owed_listings: set[tuple[str, str]] | None = set()
-        # What the running watcher's last census read, for the next to start
-        # from.
-        self._census_tree: _CensusTree | None = None
+        # What the last census read, by subscription, for the next to start from.
+        self._census_trees: dict[SubscriptionId, _TreeReading] = {}
         self._census_asked: set[SubscriptionId] = set()
         # The reading of each notification-matched file at the moment it fired,
         # so a hint that arrives late for a version already fired, from FSEvents
@@ -1040,7 +1010,6 @@ class _Binding:
             tuple[frozenset[str], frozenset[str], tuple[str, ...]],
         ] = {}
         self._source_subscription_ids: frozenset[SubscriptionId] = frozenset()
-        self._runtime_source_runs: dict[SubscriptionId, frozenset[RunId]] = {}
         self._cancel_scope: anyio.CancelScope | None = None
         self._task_group: TaskGroup | None = None
         self._roots: frozenset[NativeNotificationRoot] = frozenset()
@@ -1049,62 +1018,35 @@ class _Binding:
         self._closed = anyio.Event()
         self._closing = False
         self._degraded = False
-        # Consecutive watch failures, and the open unavailability episode the
-        # Context was told about, if any.
-        self._watch_failures = 0
-        self._unavailable_episode: str | None = None
+        # When a failed watch is tried again and when the Context is told.
+        self._watch_retries = SourceRetries()
         # The kernel notifications over compared directories and their
         # entries, while `run` holds them; `None` on a platform without kqueue.
         self._kernel: _KernelWatches | None = None
         # Resolved roots of keys whose directory existed when first asked.
         self._resolved_roots: dict[SubscriptionId, NativeNotificationRoot] = {}
-        # The subscription records the key set below was derived from, compared
-        # by identity: frozen state is replaced, never edited, on a change.
-        self._indexed_state: (
-            tuple[
-                tuple[RunRecord, ...],
-                tuple[EventSubscriptionRecord, ...],
-                tuple[_DeclaredTarget, ...],
-            ]
-            | None
-        ) = None
-        self._active_keys: frozenset[_RootKey] = frozenset()
-        # The Run and subscription records, and the declared paths, the last
-        # default-subscription pass saw; an advance that changed none of them
-        # has no Run left to give a default watch.
-        # The last observation of each (default subscription, declared path)
-        # the comparison made. A slot it has not read yet is absent from the
-        # map, and its first observation is not a change.
-        self._observed: dict[tuple[SubscriptionId, _RootKey, str], _Observation] = {}
-        # The live Runs' active default watches, with the Run records,
-        # subscription records and declared paths they were derived from.
-        self._declared_targets: tuple[_DeclaredTarget, ...] = ()
-        self._declared_targets_seen: (
-            tuple[
-                tuple[RunRecord, ...],
-                tuple[EventSubscriptionRecord, ...],
-                Mapping[RunId, Mapping[DataPlaneContentRoot, tuple[str, ...]]],
-                Mapping[RunId, Mapping[DataPlaneContentRoot, FilesystemWatchSource]],
-            ]
-            | None
-        ) = None
         # The active file subscriptions Agents registered, by id, with the
         # subscription records they were derived from. Run identity is
         # provenance: an Agent subscription remains active after its Run ends.
         self._agent_targets: Mapping[SubscriptionId, _AgentTarget] = {}
         self._agent_targets_seen: tuple[EventSubscriptionRecord, ...] | None = None
-        # Every subscription id the previous derivation held, or `None` before
-        # the first: one that is there when the binding first looks may have been
-        # owed a fire while no binding was looking, if it has not fired yet.
-        self._known_subscriptions: frozenset[SubscriptionId] | None = None
-        # Subscriptions whose first reading is judged against their registration,
-        # by the Message that registered them, until that Message's time is read.
-        self._awaiting_registration: dict[SubscriptionId, MessageId] = {}
+        # The last place a subscription had taken at the previous derivation, or
+        # `None` before the first: one that is there when the binding first looks
+        # may have been owed a fire while no binding was looking, if it has not
+        # fired yet.
+        self._last_place: int | None = None
+        # The active ones the first look found, which a change not told yet is
+        # owed to, those of them that had fired, and whether the fires and the
+        # last reopening, before which an archived Context watched nothing, were
+        # read.
+        self._found_active: frozenset[SubscriptionId] = frozenset()
+        self._found_fired: frozenset[SubscriptionId] = frozenset()
+        self._history_read = False
+        # When each subscription whose first reading is judged against its
+        # registration was registered.
         self._registered_ns: dict[SubscriptionId, int] = {}
-        self._registrations_read: LogPosition = LogPosition(0)
-        # Registration times read for Messages whose subscription this binding
-        # has not yet looked at, by Message.
-        self._registration_times: dict[MessageId, int] = {}
+        # Those first seen since the last comparison, which has yet to judge them.
+        self._not_compared: set[SubscriptionId] = set()
         # Subscriptions whose first census reading was judged against their
         # registration, and the census entries written since a registration
         # that no notification has reported yet, with their change. While a
@@ -1126,52 +1068,21 @@ class _Binding:
             tuple[SubscriptionId, str], _DirectoryObservation
         ] = {}
         # The last filesystem moment a reconcile acted on, and whether the work
-        # it started is still owed: a watcher with no nursery yet, a default
-        # watch not yet registered, or a subscription whose root is not there.
+        # it started is still owed: a watcher with no nursery yet or a
+        # subscription whose root is not there.
         self._moment: _FilesystemMoment | None = None
-        self._moment_runs: tuple[tuple[RunRecord, ...], tuple[object, ...]] | None = (
-            None
-        )
-        self._moment_subscriptions: (
-            tuple[tuple[EventSubscriptionRecord, ...], frozenset[SubscriptionId]] | None
-        ) = None
         self._reconcile_owed = False
-        self._defaults_seen: (
-            tuple[
-                tuple[RunRecord, ...],
-                tuple[EventSubscriptionRecord, ...],
-                Mapping[RunId, Mapping[DataPlaneContentRoot, tuple[str, ...]]],
-                Mapping[RunId, Mapping[DataPlaneContentRoot, FilesystemWatchSource]],
-            ]
-            | None
-        ) = None
+        # The watches that could not be read at the last look, the retries of
+        # each, those the log says the Agent believes unavailable, and whether
+        # another attempt is on its way.
+        self._unread: Mapping[SubscriptionId, OSError] = {}
+        self._unread_retries: defaultdict[str, SourceRetries] = defaultdict(
+            SourceRetries
+        )
+        self._told_unavailable: frozenset[str] = frozenset()
+        self._retry_owed = False
 
-    def _index(
-        self,
-        state: ContextState,
-        declared_targets: tuple[_DeclaredTarget, ...],
-    ) -> None:
-        """Re-derive watcher roots when Runs or Event records change."""
-
-        signature = (state.runs, state.events.subscriptions, declared_targets)
-        if (
-            self._indexed_state is not None
-            and self._indexed_state[0] is signature[0]
-            and self._indexed_state[1] is signature[1]
-            and self._indexed_state[2] is signature[2]
-        ):
-            return
-        keys = {
-            key
-            for record in state.events.subscriptions
-            if not self._is_runtime_instruction_watch(record)
-            and (key := _root_key(record)) is not None
-        }
-        keys.update(target.key for target in declared_targets)
-        self._indexed_state = signature
-        self._active_keys = frozenset(keys)
-
-    async def _desired_roots(self) -> frozenset[NativeNotificationRoot] | None:
+    async def _desired_roots(self) -> frozenset[NativeNotificationRoot]:
         """The roots this Context's active file Events asked about.
 
         Each source names the root its patterns resolve against, and the same
@@ -1179,54 +1090,33 @@ class _Binding:
         matched root cannot disagree. Deriving the key set from current state
         keeps a root whose subscription is gone from surviving in an
         accumulated set. Agent Events are Context-owned and keep their roots
-        after the registering Run settles. Runtime instruction Events are held
-        only by their live Run and cannot keep a root after it settles. `None`
-        means neither the Run nor Event records changed and every asked root
-        already exists.
+        after the registering Run settles.
         """
 
-        state = await self.runtime.current(self.context_id)
-        declared_targets = await self._targets(state)
-        self._index(state, declared_targets)
+        events = await self.runtime.read(self.context_id, file_events)
         candidates = {
-            record.subscription.subscription_id: record
-            for record in state.events.subscriptions
-            if _root_key(record) is not None
-            and not self._is_runtime_instruction_watch(record)
+            record.subscription.subscription_id: record for record in events.active
         }
-        candidates.update(
-            (target.record.subscription.subscription_id, target.record)
-            for target in declared_targets
-        )
         active_ids = frozenset(
             record.subscription.subscription_id for record in candidates.values()
         )
         for subscription_id in self._source_subscription_ids - active_ids:
             self._file_sources.release(self.context_id, subscription_id)
-        runtime_runs: dict[SubscriptionId, set[RunId]] = {}
-        for target in declared_targets:
-            run_id = target.key[1]
-            if run_id is not None:
-                runtime_runs.setdefault(
-                    target.record.subscription.subscription_id, set()
-                ).add(run_id)
-        next_runtime_runs = {
-            subscription_id: frozenset(run_ids)
-            for subscription_id, run_ids in runtime_runs.items()
-        }
-        for subscription_id, run_ids in self._runtime_source_runs.items():
-            if next_runtime_runs.get(subscription_id) != run_ids:
-                self._file_sources.release(self.context_id, subscription_id)
+            self._unread_retries.pop(str(subscription_id), None)
+            self._file_sources.set_heard(
+                self.context_id, str(subscription_id), heard=True
+            )
         self._source_subscription_ids = active_ids
-        self._runtime_source_runs = next_runtime_runs
+        self._told_unavailable = events.told_unavailable
         resolved: dict[SubscriptionId, NativeNotificationRoot] = {}
         async with self._file_sources.hold_many(
-            state, tuple(candidates.values())
+            events.now, tuple(candidates.values())
         ) as held:
             for subscription_id, source in held.items():
                 # Equal directory spellings do not make two separately
                 # acquired subscription sources the same lifetime lease.
                 resolved[subscription_id] = source.notification_root
+            self._unread = held.unread
         self._resolved_roots = resolved
         if len(resolved) < len(candidates):
             # A root not there yet, or not acquirable now, is asked for again
@@ -1235,260 +1125,59 @@ class _Binding:
             self._reconcile_owed = True
         return frozenset(resolved.values())
 
-    async def _runtime_sources(
-        self,
-        declared: Mapping[RunId, Mapping[DataPlaneContentRoot, tuple[str, ...]]],
-    ) -> dict[RunId, dict[DataPlaneContentRoot, FilesystemWatchSource]]:
-        sources: dict[RunId, dict[DataPlaneContentRoot, FilesystemWatchSource]] = {}
-        for run_id, paths in declared.items():
-            sources[run_id] = await self._file_sources.runtime_sources(
-                self.context_id, run_id, tuple(paths)
-            )
-        return sources
-
     async def filesystem_moment(self) -> bool:
         """Whether this advance is a moment a watched file can have changed at.
 
-        A Run starting, a Step exiting after Agent code ran, a Run settling, a
-        file subscription registered or withdrawn, and a change of the file
-        policy of this Context or an ancestor are such moments; the
+        A CodeRun settling after Agent code ran, a file subscription
+        registered or withdrawn, and a change of the file policy of this
+        Context or an ancestor are such moments; the
         bookkeeping advances between them are not, and reconcile nothing.
         Notifications and watcher starts run the comparison themselves. Work a
         previous moment started and could not finish -- a watcher with no
-        nursery yet, a default watch not yet registered, a subscription whose
-        root does not exist yet -- is retried at every advance until it is
+        nursery yet or a subscription whose root does not exist yet -- is retried at every advance until it is
         done, as before.
         """
 
-        state = await self.runtime.current(self.context_id)
-        runs = self._moment_runs
-        if runs is None or runs[0] is not state.runs:
-            live = tuple(
-                (run.invocation.run_id, run.phase, run.transition_message_id)
-                for run in state.runs
-                if run.phase not in SETTLED_RUN_PHASES
-            )
-            runs = (state.runs, live)
-            self._moment_runs = runs
-        subscriptions = self._moment_subscriptions
-        if subscriptions is None or subscriptions[0] is not state.events.subscriptions:
-            active = frozenset(
-                record.subscription.subscription_id
-                for record in state.events.subscriptions
-                if _root_key(record) is not None
-            )
-            subscriptions = (state.events.subscriptions, active)
-            self._moment_subscriptions = subscriptions
+        events = await self.runtime.read(self.context_id, file_events)
+        active = frozenset(
+            record.subscription.subscription_id for record in events.active
+        )
         policy: CurrentFilePolicy | None = None
-        if runs[1] or subscriptions[1]:
+        if active:
             try:
-                policy = await self._file_sources.current_policy(state)
+                policy = await self._file_sources.current_policy(events.now)
             except ContextCommandRefused:
                 # A lineage that cannot be read now is not a settled moment;
                 # the full reconcile reports it as it always has.
                 self._moment = None
                 return True
-        moment: _FilesystemMoment = (runs[1], subscriptions[1], policy)
+        moment: _FilesystemMoment = (
+            events.last_settled if active else 0,
+            active,
+            policy,
+        )
         if moment == self._moment and not self._reconcile_owed:
             return False
         self._moment = moment
         self._reconcile_owed = False
         return True
 
-    async def reconcile_default_subscriptions(self) -> None:
-        """Give every live Run the resident-content watches it starts with.
-
-        The Context owns one subscription per root. Each live execution binds
-        that subscription to its current paths, so a later execution reuses
-        the record without retaining the preceding execution's workspace.
-        """
-
-        state = await self.runtime.current(self.context_id)
-        declared = {
-            run.invocation.run_id: _declared_watch_paths(await self.declarations(run))
-            for run in state.runs
-            if run.phase not in SETTLED_RUN_PHASES
-        }
-        sources = await self._runtime_sources(declared)
-        seen = (
-            state.runs,
-            state.events.subscriptions,
-            declared,
-            sources,
-        )
-        previous = self._defaults_seen
-        if (
-            previous is not None
-            and previous[0] is seen[0]
-            and previous[1] is seen[1]
-            and previous[2] == declared
-            and previous[3] == sources
-        ):
-            return
-        self._defaults_seen = seen
-        known = {
-            record.subscription.subscription_id for record in state.events.subscriptions
-        }
-        for run in state.runs:
-            if run.phase in SETTLED_RUN_PHASES:
-                continue
-            run_id = run.invocation.run_id
-            for root, paths in declared[run.invocation.run_id].items():
-                filesystem_source = sources[run_id].get(root)
-                if filesystem_source is None:
-                    self._defaults_seen = None
-                    continue
-                subscription_id = default_watch_id(root, filesystem_source)
-                if subscription_id in known:
-                    continue
-                registered = await self._register_default_subscription(
-                    subscription_id=subscription_id,
-                    registered_by_run_id=run_id,
-                    root=root,
-                    paths=paths,
-                    filesystem_source=filesystem_source,
-                )
-                if not registered:
-                    self._defaults_seen = None
-                    self._reconcile_owed = True
-                else:
-                    known.add(subscription_id)
-
-    async def _register_default_subscription(
-        self,
-        *,
-        subscription_id: SubscriptionId,
-        registered_by_run_id: RunId,
-        root: DataPlaneContentRoot,
-        paths: tuple[str, ...],
-        filesystem_source: FilesystemWatchSource,
-    ) -> bool:
-        occurred_at = self.runtime.command_time()
-        command_id = CommandId(
-            derive_intent_digest(
-                "default-instruction-watch",
-                str(self.context_id),
-                str(subscription_id),
-            )
-        )
-        command = Command(
-            command_id=command_id,
-            name=REGISTER_EVENT_SUBSCRIPTION,
-            data=RegisterEventSubscription(
-                subscription=EventSubscription(
-                    subscription_id=subscription_id,
-                    owner_context_id=self.context_id,
-                    registered_by_run_id=registered_by_run_id,
-                    source=FileEventSource(
-                        root=root,
-                        paths=paths,
-                        changes=(FileChangeKind.MODIFIED, FileChangeKind.CREATED),
-                        recursive=False,
-                    ),
-                    action=MsgActionSpec(text=_DEFAULT_INSTRUCTION_MESSAGE),
-                    origin=EventSubscriptionOrigin.RUNTIME,
-                    filesystem_source=filesystem_source,
-                ),
-                event_message_id=derive_message_id(command_id, 0),
-                schedule_message_id=None,
-                occurred_at=occurred_at,
-            ),
-        )
-        await self.runtime.submit(
-            self.context_id, command, deadline=self.runtime.new_deadline()
-        )
-        return True
-
-    async def _targets(self, state: ContextState) -> tuple[_DeclaredTarget, ...]:
-        """The live Runs' active default watches, re-derived only on a change.
-
-        Compared by identity, as the default-subscription pass compares: an
-        advance that replaced neither the Run nor the subscription records
-        nor the declarations reuses the targets it already has, so an
-        unchanged advance costs the live Runs' paths and nothing per ended
-        Run.
-        """
-
-        declared = {
-            run.invocation.run_id: _declared_watch_paths(await self.declarations(run))
-            for run in state.runs
-            if run.phase not in SETTLED_RUN_PHASES
-        }
-        sources = await self._runtime_sources(declared)
-        seen = (state.runs, state.events.subscriptions, declared, sources)
-        previous = self._declared_targets_seen
-        if (
-            previous is not None
-            and previous[0] is seen[0]
-            and previous[1] is seen[1]
-            and previous[2] == declared
-            and previous[3] == sources
-        ):
-            return self._declared_targets
-        self._declared_targets_seen = seen
-        by_id = {
-            record.subscription.subscription_id: record
-            for record in state.events.subscriptions
-        }
-        targets: list[_DeclaredTarget] = []
-        for run in state.runs:
-            if run.phase in SETTLED_RUN_PHASES:
-                continue
-            for root, paths in declared[run.invocation.run_id].items():
-                filesystem_source = sources[run.invocation.run_id].get(root)
-                if filesystem_source is None:
-                    continue
-                record = by_id.get(default_watch_id(root, filesystem_source))
-                if record is None or _root_key(record) is None:
-                    continue
-                if record.subscription.filesystem_source != filesystem_source:
-                    continue
-                source = record.subscription.source
-                if not isinstance(source, FileEventSource):
-                    continue
-                targets.append(
-                    _DeclaredTarget(
-                        record=record,
-                        key=(source.root, run.invocation.run_id, None),
-                        paths=paths,
-                        changes=frozenset(source.changes),
-                    )
-                )
-        self._declared_targets = tuple(targets)
-        return self._declared_targets
-
-    @staticmethod
-    def _is_runtime_instruction_watch(record: EventSubscriptionRecord) -> bool:
-        """Whether the runtime, rather than an Agent, registered this watch."""
-
-        return record.subscription.origin is EventSubscriptionOrigin.RUNTIME and str(
-            record.subscription.subscription_id
-        ).startswith(RUNTIME_INSTRUCTION_WATCH_ID_PREFIX)
-
     def _agent_subscriptions(
-        self, state: ContextState
+        self, events: FileEvents
     ) -> Mapping[SubscriptionId, _AgentTarget]:
         """The Agent's active file Events, re-derived on a change.
 
-        Agent Event ownership lasts for the Context, even after the Run that
-        registered one settles. Runtime instruction watches are excluded here
-        and are evaluated only for their live Run by `_targets`.
+        A watch lasts for the Context, even after the code that registered it settles.
         """
 
-        seen = state.events.subscriptions
-        previous = self._agent_targets_seen
-        if previous is seen:
+        if self._agent_targets_seen == events.active:
             return self._agent_targets
-        self._agent_targets_seen = seen
+        self._agent_targets_seen = events.active
         targets: dict[SubscriptionId, _AgentTarget] = {}
-        for record in state.events.subscriptions:
-            key = _root_key(record)
+        for record in events.active:
+            key = watched_root(record)
             source = record.subscription.source
-            if (
-                key is None
-                or not isinstance(source, FileEventSource)
-                or self._is_runtime_instruction_watch(record)
-            ):
+            if key is None or not isinstance(source, FileEventSource):
                 continue
             subscription_id = record.subscription.subscription_id
             targets[subscription_id] = _AgentTarget(
@@ -1497,117 +1186,199 @@ class _Binding:
                 directories=_compared_directories(source),
                 changes=frozenset(source.changes),
             )
-            owed_since_registration = (
-                record.fire_count == 0
-                if self._known_subscriptions is None
-                else subscription_id not in self._known_subscriptions
+            if (
+                self._last_place is None
+                or events.places[subscription_id] > self._last_place
+            ) and subscription_id not in self._registered_ns:
+                self._not_compared.add(subscription_id)
+                # The fires of one found fired say what it is owed.
+                if self._last_place is not None or not record.fire_count:
+                    self._registered_ns[subscription_id] = int(
+                        float(record.registered_at) * 1_000_000_000
+                    )
+        if self._last_place is None:
+            self._found_active = frozenset(targets)
+            self._found_fired = frozenset(
+                subscription_id
+                for subscription_id, target in targets.items()
+                if target.record.fire_count
             )
-            if owed_since_registration and subscription_id not in self._registered_ns:
-                self._awaiting_registration[subscription_id] = (
-                    record.registered_message_id
-                )
-        self._known_subscriptions = frozenset(
-            record.subscription.subscription_id for record in state.events.subscriptions
-        )
+        # One that ends here and comes back has been looked at.
+        self._found_active &= targets.keys()
+        self._last_place = events.last_place
         for slot in tuple(self._directories_observed):
             if slot[0] not in targets:
                 del self._directories_observed[slot]
-        for subscription_id in tuple(self._awaiting_registration):
-            if subscription_id not in targets:
-                del self._awaiting_registration[subscription_id]
+        self._not_compared &= targets.keys()
         self._agent_targets = targets
         return targets
 
-    async def _read_registration_times(self) -> None:
-        """Learn when each subscription owed a first judgement was registered.
+    async def _read_history(self) -> None:
+        """Read when the Context was last reopened.
 
-        One read of the registration Messages past the last one read, so the
-        cost follows the subscriptions registered since and not the Context's
-        history. The log can hold a registration the state this binding last
-        saw does not yet list, as when one Step registers several, so every
-        time read is kept by its Message until its subscription is looked at.
+        What was written while it was archived is not owed.
         """
 
-        while True:
-            resolved = [
-                subscription_id
-                for subscription_id, message_id in self._awaiting_registration.items()
-                if message_id in self._registration_times
-            ]
-            for subscription_id in resolved:
-                message_id = self._awaiting_registration.pop(subscription_id)
-                self._registered_ns[subscription_id] = self._registration_times.pop(
-                    message_id
-                )
-            if not self._awaiting_registration:
-                return
-            page = await self.runtime.read_by_name(
-                self.context_id,
-                EVENT_SUBSCRIPTION_REGISTERED,
-                after=self._registrations_read,
-                limit=256,
-            )
-            if not page:
-                return
-            for position, _, message in page:
-                self._registrations_read = position
-                self._registration_times[message.meta.id] = int(
-                    float(message.meta.at) * 1_000_000_000
-                )
+        after = LogPosition(0)
+        while page := await self.runtime.read_by_name(
+            self.context_id, CONTEXT_REOPENED, after=after, limit=256
+        ):
+            after, _, message = page[-1]
+            self._reopened_ns = int(float(message.meta.at) * 1_000_000_000)
+        self._history_read = True
 
-    async def _declared_changes(
-        self, state: ContextState
-    ) -> list[tuple[EventSubscriptionRecord, str, FileChangeKind]]:
-        fires: list[tuple[EventSubscriptionRecord, str, FileChangeKind]] = []
-        observed: dict[tuple[SubscriptionId, _RootKey, str], _Observation] = {}
-        for target in await self._targets(state):
-            async with self._file_sources.hold(state, target.record) as source:
-                if source is None:
-                    continue
-                for relative_path in target.paths:
-                    current = _observe(source, relative_path)
-                    slot = (
-                        target.record.subscription.subscription_id,
-                        target.key,
-                        relative_path,
-                    )
-                    previous = self._observed.get(slot)
-                    observed[slot] = current
-                    if previous is None:
-                        continue
-                    change = _change_between(previous, current)
-                    if change is not None and change in target.changes:
-                        fires.append((target.record, relative_path, change))
-        self._observed = observed
-        return fires
+    async def _owed_at_first_reading(
+        self,
+        subscription_id: SubscriptionId,
+        entries: Mapping[str, _Present],
+        read_ns: int,
+    ) -> Mapping[str, Change]:
+        """How the entries of a first reading changed; a baseline has none.
+
+        A path told before is told again only for content written since. One
+        reading cannot tell another path's creation from its modification.
+        """
+
+        registered_ns = self._registered_ns.get(subscription_id)
+        found = subscription_id in self._found_active
+        if registered_ns is None and not found:
+            return {}
+        fired = subscription_id in self._found_fired
+        since_ns = max(read_ns, self._reopened_ns - _REGISTRATION_SLACK_NS)
+        if registered_ns is not None:
+            registered_ns -= _REGISTRATION_SLACK_NS
+            since_ns = max(since_ns, registered_ns)
+
+        untold = {
+            path
+            for path, entry in entries.items()
+            if (
+                registered_ns is not None
+                and not fired
+                and entry.mtime_ns >= registered_ns
+            )
+            or entry.ctime_ns >= since_ns
+        }
+        if not found:
+            return dict.fromkeys(untold, Change.added)
+        target = self._agent_targets.get(subscription_id)
+        if target is None:
+            # It ended while its files were read.
+            return {}
+        # Nothing was told before the registration, so what is older is owed
+        # only by the rule above.
+        earliest = int(float(target.record.registered_at) * 1_000_000_000)
+        told = await self.runtime.read(
+            self.context_id,
+            partial(
+                last_told,
+                subscription_id=subscription_id,
+                paths=tuple(
+                    path
+                    for path, entry in entries.items()
+                    if path in untold or entry.mtime_ns > earliest
+                ),
+            ),
+        )
+        return {
+            path: Change.modified if path in told else Change.added
+            for path, entry in entries.items()
+            if (entry.mtime_ns > told[path] if path in told else path in untold)
+        }
+
+    @contextmanager
+    def _telling(self) -> Iterator[None]:
+        """Hold back the stored time while changes read here are not yet told."""
+
+        self._telling_depth += 1
+        try:
+            yield
+        except BaseException:
+            self._telling_failed = True
+            raise
+        finally:
+            self._telling_depth -= 1
+        self._store_read()
+
+    def _store_read(self) -> None:
+        """Store up to when this Context's files were read and told.
+
+        A Host that dies leaves this time, and the next one owes every file
+        that changed after it and that the log does not show as told. A time
+        that is too old costs nothing but that comparison, so whatever is still
+        on its way keeps the old one: a file that settles, a census entry not
+        matched yet, a wildcard whose folders no census has read.
+        """
+
+        if (
+            self._closing
+            or self._telling_depth
+            or self._telling_failed
+            or self._settling
+            or self._installing
+            or self._census_owed_entries
+            or self._not_compared
+            or self._unread_listings()
+            or any(
+                subscription_id not in self._census_judged
+                and isinstance(
+                    source := target.record.subscription.source, FileEventSource
+                )
+                and _literal_prefixes(source)
+                for subscription_id, target in self._agent_targets.items()
+            )
+        ):
+            return
+        self._write_read(self._read_next_ns)
+
+    def _write_read(self, read_ns: tuple[int, int]) -> None:
+        if not self._agent_targets:
+            return
+        written = self._read_path.with_suffix(".new")
+        try:
+            # A late census may finish after the Context store has gone away.
+            # The watcher owns runtime-state, never its ancestors.
+            self._read_path.parent.mkdir(exist_ok=True)
+            written.write_text("{} {}".format(*read_ns), encoding="ascii")
+            written.replace(self._read_path)
+        except OSError as error:
+            logger.warning(
+                "[event_source_binding] could not store when files were read | "
+                "context_id={} reason={!r}",
+                self.context_id,
+                str(error),
+            )
+            return
+        self._read_stored = True
 
     async def _agent_changes(
-        self, state: ContextState
+        self, events: FileEvents
     ) -> list[tuple[EventSubscriptionRecord, str, FileChangeKind]]:
         """Compare every directory an Agent's patterns name with its last reading.
 
         A directory read for the first time is the baseline, except for a
         subscription registered under this binding or found unfired when the
         binding first looked, as after a Host restart: an entry written since
-        its registration is a change the subscription was already owed. That
+        its registration is a change the subscription was already owed. So is,
+        for every subscription the binding found, an entry that changed since
+        the Host opened: its API can answer long before this first look. That
         reading cannot tell a creation from a modification, so it reports
-        `created` unless the subscription asks only for `modified`. A
-        subscription found already fired takes the baseline, so a restart alone
-        never fires it again. A directory over the limit, or back under it, is
-        taken as it stands.
+        `created` unless the subscription asks only for `modified`. What
+        changed before the Host opened is the baseline of a subscription found
+        already fired, so a restart alone never fires it again. A directory
+        over the limit, or back under it, is taken as it stands.
         """
 
         fires: list[tuple[EventSubscriptionRecord, str, FileChangeKind]] = []
-        for subscription_id, target in self._agent_subscriptions(state).items():
-            if subscription_id in self._awaiting_registration:
-                continue
+        for subscription_id, target in self._agent_subscriptions(events).items():
+            self._not_compared.discard(subscription_id)
             for compared in target.directories:
                 slot = (subscription_id, compared.directory)
                 previous = self._directories_observed.get(slot)
-                async with self._file_sources.hold(state, target.record) as source:
+                async with self._hold(events.now, target.record) as source:
                     if source is None:
                         continue
-                    current = _observe_directory(source, compared)
+                    current = await _observe_directory(source, compared)
                 self._directories_observed[slot] = current
                 if isinstance(current, _OverLimit):
                     if not isinstance(previous, _OverLimit):
@@ -1625,19 +1396,21 @@ class _Binding:
                     continue
                 prefix = f"{compared.directory}/" if compared.directory else ""
                 if previous is None:
-                    registered_ns = self._registered_ns.get(subscription_id)
-                    if registered_ns is None:
-                        continue
-                    written_since = registered_ns - _REGISTRATION_SLACK_NS
-                    owed_change = (
-                        FileChangeKind.CREATED
-                        if FileChangeKind.CREATED in target.changes
-                        else FileChangeKind.MODIFIED
+                    owed = await self._owed_at_first_reading(
+                        subscription_id,
+                        {f"{prefix}{name}": entry for name, entry in current.items()},
+                        self._read_ns[0],
                     )
                     changed = [
-                        (name, owed_change)
-                        for name, entry in sorted(current.items())
-                        if entry.mtime_ns >= written_since
+                        (
+                            name,
+                            FileChangeKind.CREATED
+                            if change is Change.added
+                            and FileChangeKind.CREATED in target.changes
+                            else FileChangeKind.MODIFIED,
+                        )
+                        for name in sorted(current)
+                        if (change := owed.get(f"{prefix}{name}")) is not None
                     ]
                 else:
                     changed = [
@@ -1689,8 +1462,8 @@ class _Binding:
         """Fire every compared path that changed since it was last read.
 
         A notification can be lost -- macOS FSEvents drops them under load and
-        says nothing -- so for declared resident content, and for a pattern
-        that names one directory's own entries, the comparison is what fires
+        says nothing -- so for a pattern that names one directory's own
+        entries, the comparison is what fires
         and a notification is only one of the moments that run it. Every
         observation is recorded before the first submission awaits, so a
         trigger that runs meanwhile finds the change already taken and one
@@ -1700,42 +1473,47 @@ class _Binding:
 
         if self._closing:
             return
-        with self._file_sources.compilation_pass():
+        with self._file_sources.compilation_pass(), self._telling():
             await self._announce_compared_changes()
 
     async def _announce_compared_changes(self) -> None:
         async with self._comparison_lock:
             if self._closing:
                 return
-            state = await self.runtime.current(self.context_id)
-            await self._targets(state)
-            self._agent_subscriptions(state)
-            if self._awaiting_registration:
-                await self._read_registration_times()
+            events = await self.runtime.read(self.context_id, file_events)
+            self._agent_subscriptions(events)
+            if self._agent_targets and not self._read_stored:
+                self._write_read(self._read_ns)
+            if self._found_active and not self._history_read:
+                await self._read_history()
                 if self._closing:
                     return
-                state = await self.runtime.current(self.context_id)
-            # A resident-content watch lasts only while its execution is live,
-            # and an execution that parks right after writing its instructions
-            # would end the watch inside the settle window. Its fire only tells
-            # the Agent that the next Step reads them again, so it fires when
-            # the comparison sees the change; an Agent's file fires settle.
-            declared = await self._declared_changes(state)
-            fires = await self._agent_changes(state)
-            rearmed = await self._rewatch_kernel()
-        for record, relative_path, change in declared:
-            await self._submit(record, relative_path, change)
+                events = await self.runtime.read(self.context_id, file_events)
+            read_ns = _file_time_ns()
+            observed = dict(self._directories_observed)
+            try:
+                fires = await self._agent_changes(events)
+                rearmed = await self._rewatch_kernel()
+            except OSError:
+                # The next comparison finds the changes this one cannot tell.
+                self._directories_observed = observed
+                raise
         for record, relative_path, change in fires:
             await self._offer(record, relative_path, change)
+        # A notification may still be on its way for what only a census reads.
+        compared, census = self._read_next_ns
+        self._read_next_ns = (
+            max(compared, read_ns),
+            max(census, read_ns - _NOTIFICATION_LAG_NS),
+        )
         if rearmed:
             await self.announce_compared_changes()
-        frame = self._census_frame
-        if self._census_owed and frame is not None:
+        if self._census_owed and self._census_frame is not None:
             # A census holds the census lock, and this may run inside one: the
             # owed census is a task of its own that waits for the lock.
             scope = self._take_owed_census()
             if self._task_group is not None:
-                self._task_group.start_soon(self._census_on_kernel, frame, scope)
+                self._task_group.start_soon(self._census_if_running, scope)
         await self._settle()
 
     async def reconcile_watches(self) -> None:
@@ -1759,8 +1537,12 @@ class _Binding:
             self._reconcile_owed = True
             return
         async with self._comparison_lock:
+            unread = self._unread
             desired = await self._desired_roots()
-        if desired is None or desired == self._roots:
+        await self._tell_unread()
+        # What changed while a watch could not be read is found by a new first
+        # census: the notifications of it are spent.
+        if desired == self._roots and not unread.keys() - self._unread.keys():
             return
         await self._halt_watch()
         if self._closing:
@@ -1787,7 +1569,9 @@ class _Binding:
         if self._kernel is None or self._closing:
             return
         async with self._comparison_lock:
-            self._agent_subscriptions(await self.runtime.current(self.context_id))
+            self._agent_subscriptions(
+                await self.runtime.read(self.context_id, file_events)
+            )
             await self._rewatch_kernel()
 
     async def _rewatch_kernel(self) -> bool:
@@ -1810,11 +1594,11 @@ class _Binding:
         subdirectories: dict[Path, int] = {}
         entries: dict[Path, int] = {}
         census_paths: set[Path] = set()
-        state = await self.runtime.current(self.context_id)
-        self._agent_subscriptions(state)
+        events = await self.runtime.read(self.context_id, file_events)
+        self._agent_subscriptions(events)
         with ExitStack() as release:
             for target in self._agent_targets.values():
-                async with self._file_sources.hold(state, target.record) as source:
+                async with self._hold(events.now, target.record) as source:
                     if source is None:
                         continue
                     root = Path(source.notification_root.token)
@@ -1855,7 +1639,7 @@ class _Binding:
                     # Never retain current authority across this cooperative
                     # yield: each page of directories is acquired afresh.
                     await checkpoint()
-                    async with self._file_sources.hold(state, target.record) as source:
+                    async with self._hold(events.now, target.record) as source:
                         if source is None:
                             break
                         root = Path(source.notification_root.token)
@@ -1874,55 +1658,37 @@ class _Binding:
                             except (FileNotFoundError, NotADirectoryError):
                                 census_paths.discard(path)
             for subscription_id, target in self._agent_targets.items():
-                wanted: list[tuple[str, Path]] = []
-                async with self._file_sources.hold(state, target.record) as source:
+                async with self._hold(events.now, target.record) as source:
                     if source is None:
                         continue
-                    token = source.notification_root.token
+                    root = Path(source.notification_root.token)
                     for compared in target.directories:
-                        directory = Path(token) / compared.directory
-                        if directory not in directories:
-                            continue
+                        directory = root / compared.directory
                         reading = self._directories_observed.get(
                             (subscription_id, compared.directory)
                         )
                         if (
-                            FileChangeKind.MODIFIED not in target.changes
-                            or reading is None
+                            directory not in directories
+                            or FileChangeKind.MODIFIED not in target.changes
                             or isinstance(reading, _OverLimit)
+                            or not reading
                         ):
                             continue
-                        wanted.extend(
-                            (
-                                f"{compared.directory}/{name}"
-                                if compared.directory
-                                else name,
-                                directory / name,
+                        try:
+                            opened_entries = await source.duplicate_entries(
+                                compared.directory,
+                                reading,
+                                limit=max(
+                                    0, capacity - len(subdirectories) - len(entries)
+                                ),
+                                release=release,
                             )
-                            for name in reading
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        entries.update(
+                            (directory / name, descriptor)
+                            for name, descriptor in opened_entries.items()
                         )
-                for start in range(0, len(wanted), _KERNEL_PAGE):
-                    if len(entries) >= capacity - len(subdirectories):
-                        break
-                    # Never retain current authority across this cooperative
-                    # yield: each page of entries is acquired afresh.
-                    await checkpoint()
-                    async with self._file_sources.hold(state, target.record) as source:
-                        if source is None or source.notification_root.token != token:
-                            break
-                        for relative, path in wanted[start : start + _KERNEL_PAGE]:
-                            if len(entries) >= capacity - len(subdirectories):
-                                break
-                            try:
-                                metadata = source.observe(relative)
-                                if metadata is None or metadata.is_symlink:
-                                    continue
-                                with source.borrow_entry(relative) as held:
-                                    descriptor = os.dup(held)
-                                    release.callback(os.close, descriptor)
-                                    entries[path] = descriptor
-                            except (FileNotFoundError, NotADirectoryError):
-                                continue
             self._census_paths = frozenset(census_paths)
             opened, opened_subdirectories = kernel.watch(
                 directories, subdirectories, entries, self.context_id
@@ -1948,43 +1714,33 @@ class _Binding:
         while True:
             await anyio.wait_readable(kernel.fileno())
             ready = kernel.drain()
-            frame = self._census_frame
             changed = ready & self._census_paths
-            if (
-                frame is not None
-                and changed
-                and await self._census_on_kernel(
-                    frame,
-                    _CensusScope(frozenset(map(_census_location, changed))),
-                )
+            if changed and await self._census_if_running(
+                _CensusScope(frozenset(map(_census_location, changed)))
             ):
                 continue
-            await self.announce_compared_changes()
+            async with self.degrading():
+                await self.announce_compared_changes()
 
-    async def _census_on_kernel(
-        self, frame: _CensusFrame, scope: _CensusScope | None
-    ) -> bool:
-        """Take the census a kernel notification for a wildcard directory owes.
+    async def _census_if_running(self, scope: _CensusScope | None) -> bool:
+        """Take the census owed by a kernel notification or a refused listing.
 
         A directory below a wildcard pattern's literal prefix changed, and a
         file written into it, or a directory made in it, is matched only from
         what the census reads: the census lists the directories `scope` names
-        again, or reads the whole tree for `None`. Returns whether the running
-        watcher took it; the census runs the comparison too, as every hint does.
+        again, or reads the whole tree for `None`. A watcher that is starting
+        may have read the directory before the change, so this waits until it
+        runs. Returns whether a running watcher took it: the first census of the
+        next one finds the change otherwise. The census runs the comparison
+        too, as every hint does.
         """
 
         async with self._census_lock:
-            if frame.closed:
+            frame = self._census_frame
+            if frame is None:
                 return False
             try:
-                frame.previous = await self._follow_hints(
-                    frame.roots,
-                    frame.notifier,
-                    (),
-                    frame.previous,
-                    frame.watch_filter,
-                    scope,
-                )
+                await self._follow_hints(frame, (), scope)
             except OSError as error:
                 await self._degrade(error, frame.roots[0].host_path)
         return True
@@ -2035,24 +1791,20 @@ class _Binding:
                             )
                             if frame.watch_filter(change, relative)
                         }
-                        if owed:
-                            await self._admit(owed)
+                        with self._telling():
+                            if owed:
+                                await self._admit(owed)
+                            self._census_owed_entries.clear()
+                            await self._settle()
                     await self._source_restored()
                     async with anyio.create_task_group() as group:
                         group.start_soon(stop_notifications, group)
                         try:
                             while True:
                                 hints = await notifier.receive()
-                                if not self._hints_may_change_a_watch(hints):
-                                    continue
                                 async with self._census_lock:
-                                    frame.previous = await self._follow_hints(
-                                        roots,
-                                        notifier,
-                                        hints,
-                                        frame.previous,
-                                        frame.watch_filter,
-                                        _hint_scope(hints),
+                                    await self._follow_hints(
+                                        frame, hints, _hint_scope(hints)
                                     )
                         except OSError as error:
                             await self._degrade(error, roots[0].host_path)
@@ -2062,12 +1814,6 @@ class _Binding:
                     # is about to close: wait out one that is running.
                     with anyio.CancelScope(shield=True):
                         async with self._census_lock:
-                            frame.closed = True
-                            if (
-                                self._census_tree is not None
-                                and self._census_tree.notifier is notifier
-                            ):
-                                self._census_tree = None
                             if self._census_frame is frame:
                                 self._census_frame = None
                                 # No census reads the tree until the next
@@ -2117,12 +1863,13 @@ class _Binding:
                     self._take_owed_census()
                     current = await self._notification_census(roots, notifier)
                     await self.announce_compared_changes()
-        finally:
-            self._installing = False
+            # A start that failed judged nothing: the next one judges afresh.
             for subscription_id, owed in self._install_owed.items():
                 self._census_judged.add(subscription_id)
                 self._census_baselines.pop(subscription_id, None)
                 self._census_owed_entries.update(owed)
+        finally:
+            self._installing = False
             self._install_owed.clear()
         return current
 
@@ -2145,61 +1892,35 @@ class _Binding:
             await self._rewatch_kernel()
         return self._census_owed
 
-    def _hints_may_change_a_watch(
-        self, hints: tuple[NativeNotificationHint, ...]
-    ) -> bool:
-        """Whether one of these hints can name something a watch reads.
-
-        A resident-content watch compares only its declared paths' own
-        entries, and only the comparison fires it, so a name below such a
-        root that is neither a declared path, its ancestor nor its direct
-        entry changes nothing it reads: the Run's own writes into its working
-        directory are such names. An unnamed hint, a hint from a root another
-        subscription watches, and the root itself always run the census and
-        the comparison, as every hint did before.
-        """
-
-        declared: dict[str, set[str]] = {}
-        for target in self._declared_targets:
-            if not self._is_runtime_instruction_watch(target.record):
-                continue
-            root = self._resolved_roots.get(target.record.subscription.subscription_id)
-            if root is not None:
-                declared.setdefault(root.token, set()).update(target.paths)
-        for hint in hints:
-            token, relative = hint.source_token, hint.relative
-            if token is None or relative is None or token not in declared:
-                return True
-            if any(_names_a_declared_entry(relative, path) for path in declared[token]):
-                return True
-        return False
-
     async def _follow_hints(
         self,
-        roots: tuple[NativeNotificationRoot, ...],
-        notifier: NativeNotifications,
+        frame: _CensusFrame,
         hints: tuple[NativeNotificationHint, ...],
-        previous: Mapping[tuple[str, str], _Present],
-        watch_filter: DefaultFilter,
         scope: _CensusScope | None,
-    ) -> dict[tuple[str, str], _Present]:
+    ) -> None:
         """Census, compare and match one batch of hints in one derivation pass.
 
         The census reads again what `scope` names, or the whole tree for
         `None`. The census, the comparison and the matching share one pass, so
         a notification derives each watch profile once; the next notification
-        derives afresh.
+        derives afresh. A hint in a folder this census could not read tells
+        nothing: the next census that can read it finds the change. The frame
+        takes the census once every change it found waits to be told: until then
+        a failure leaves them to the next census.
         """
 
-        with self._file_sources.compilation_pass():
-            current = await self._notification_census(roots, notifier, scope)
+        with self._file_sources.compilation_pass(), self._telling():
+            previous = frame.previous
+            current = await self._notification_census(
+                frame.roots, frame.notifier, scope
+            )
             batch = self._notification_changes(previous, current)
             # An owed entry that also changed since the last census is in the
             # batch already, as that change.
             batch.update(
                 (token, relative, change)
                 for token, relative, change in self._owed_census_changes(current)
-                if previous.get((token, relative)) == current[(token, relative)]
+                if previous.get((token, relative)) == current.get((token, relative))
             )
             changed = {(token, relative) for token, relative, _ in batch}
             raw: dict[tuple[str, str], Change] = {}
@@ -2208,6 +1929,7 @@ class _Binding:
                     hint.source_token is not None
                     and hint.relative is not None
                     and hint.change is not None
+                    and not self._kept_reading(hint.source_token, hint.relative)
                 ):
                     key = (hint.source_token, hint.relative)
                     if key not in changed and (
@@ -2223,22 +1945,28 @@ class _Binding:
             filtered = {
                 (token, relative, change)
                 for token, relative, change in batch
-                if watch_filter(change, relative)
+                if frame.watch_filter(change, relative)
             }
             if filtered:
                 await self._admit(filtered)
             else:
                 await self.announce_compared_changes()
+            frame.previous = current
+            self._census_owed_entries.clear()
+            await self._settle()
         if await self._rewatch_after_census():
-            return await self._follow_hints(
-                roots,
-                notifier,
-                (),
-                current,
-                watch_filter,
-                self._take_owed_census(),
-            )
-        return current
+            await self._follow_hints(frame, (), self._take_owed_census())
+
+    def _kept_reading(self, token: str, relative: str) -> bool:
+        """Whether the last census kept an earlier reading of this path's folder."""
+
+        folders = {"", *_ancestors(relative)}
+        read = [
+            subscription_id not in self._unread and tree.unread.isdisjoint(folders)
+            for subscription_id, tree in self._census_trees.items()
+            if tree.token == token
+        ]
+        return bool(read) and not any(read)
 
     async def _notification_census(
         self,
@@ -2264,55 +1992,26 @@ class _Binding:
         notifier: NativeNotifications,
         scope: _CensusScope | None,
     ) -> dict[tuple[str, str], _Present]:
-        state = await self.runtime.current(self.context_id)
+        events = await self.runtime.read(self.context_id, file_events)
         records = {
-            record.subscription.subscription_id: record
-            for record in state.events.subscriptions
-            if _root_key(record) is not None
+            record.subscription.subscription_id: record for record in events.active
         }
-        records.update(
-            (target.record.subscription.subscription_id, target.record)
-            for target in await self._targets(state)
-        )
-        instruction_watches = frozenset(
-            subscription_id
-            for subscription_id, record in records.items()
-            if self._is_runtime_instruction_watch(record)
-        )
-        kept = (
-            self._census_tree.subscriptions
-            if scope is not None
-            and self._census_tree is not None
-            and self._census_tree.notifier is notifier
-            else {}
-        )
+        kept = self._census_trees
         trees: dict[SubscriptionId, _TreeReading] = {}
-        armed: dict[SubscriptionId, str] = {}
         # Each directory is read under acquisitions of its own, one page each.
         work: deque[tuple[SubscriptionId, str, bool]] = deque()
-        async with self._file_sources.hold_many(state, tuple(records.values())) as held:
+        async with self._file_sources.hold_many(
+            events.now, tuple(records.values())
+        ) as held:
+            self._note_unread(held.unread)
             for subscription_id in records:
+                if subscription_id in held.unread and subscription_id in kept:
+                    trees[subscription_id] = kept[subscription_id].copy()
+                    continue
                 source = held.get(subscription_id)
                 if source is None or source.notification_root not in roots:
                     continue
                 token = source.notification_root.token
-                if subscription_id in instruction_watches:
-                    # A resident-content watch serves the fixed files its
-                    # declarations name at the top of its root, and the
-                    # comparison alone fires it. A notification only runs that
-                    # comparison, so its census arms the root itself and reads
-                    # none of the tree below it.
-                    try:
-                        with source.notification_directory() as held_root:
-                            notifier.watch_directory(token, "", held_root)
-                    except PermissionError:
-                        continue
-                    except OSError as error:
-                        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                            continue
-                        raise
-                    armed[subscription_id] = token
-                    continue
                 inputs = source.decision_inputs
                 previous = kept.get(subscription_id)
                 plan = (
@@ -2341,62 +2040,70 @@ class _Binding:
             await checkpoint()
             subscription_id, directory, observe_itself = work.popleft()
             tree = trees[subscription_id]
-            entries = await self._census_listing(
-                state,
-                records[subscription_id],
-                roots,
-                notifier,
-                tree,
-                directory,
-                observe_itself=observe_itself,
-            )
-            if entries is None:
+            before = kept.get(subscription_id)
+            if before is not None and before.token != tree.token:
+                before = None
+            try:
+                listing = await self._census_listing(
+                    events.now,
+                    records[subscription_id],
+                    roots,
+                    notifier,
+                    tree,
+                    directory,
+                    observe_itself=observe_itself,
+                )
+            except (PermissionError, BlockingIOError):
+                if before is not None:
+                    tree.keep(before, directory)
+                else:
+                    tree.unread.add(directory)
+                continue
+            if listing is None:
                 tree.forget(directory)
                 continue
             work.extend(
                 (subscription_id, child, False)
-                for child in tree.relist(directory, entries)
+                for child in tree.relist(directory, *listing, before)
             )
         await checkpoint()
         observed: dict[tuple[str, str], _Present] = {}
         watched: set[tuple[str, str]] = set()
         kept_next: dict[SubscriptionId, _TreeReading] = {}
-        async with self._file_sources.hold_many(state, tuple(records.values())) as held:
+        async with self._file_sources.hold_many(
+            events.now, tuple(records.values())
+        ) as held:
+            self._note_unread(held.unread)
+            for subscription_id in held.unread.keys() & trees.keys():
+                before = kept.get(subscription_id, trees[subscription_id])
+                observed.update(before.readings)
+                watched.update((before.token, listed) for listed in before.listed)
+                kept_next[subscription_id] = trees[subscription_id] = before
             for subscription_id, source in held.items():
                 if source.notification_root not in roots:
                     continue
                 tree = trees.get(subscription_id)
                 if tree is not None:
                     observed.update(tree.readings)
-                    watched.update((tree.token, listed) for listed in tree.directories)
+                    watched.update((tree.token, listed) for listed in tree.listed)
                     if source.decision_inputs == tree.decision_inputs:
                         kept_next[subscription_id] = tree
-                elif subscription_id in armed:
-                    watched.add((armed[subscription_id], ""))
         notifier.retain_directories(frozenset(watched))
-        self._census_tree = _CensusTree(notifier, kept_next)
+        self._census_trees = kept_next
+        if self._unread_listings() and not self._retry_owed:
+            self._retry_after(self._watch_retries.failed())
         directories = {
-            subscription_id: frozenset(tree.directories)
+            subscription_id: tree.listed
             for subscription_id, tree in trees.items()
             if tree.directories
         }
-        directories.update(
-            (subscription_id, frozenset(("",))) for subscription_id in armed
-        )
         self._census_directories = directories
-        self._judge_first_census(
-            {
-                subscription_id: trees[subscription_id].readings
-                if subscription_id in trees
-                else {}
-                for subscription_id in records
-            }
-        )
+        await self._judge_first_census(records.keys(), trees)
         return observed
 
     async def _census_listing(
         self,
-        state: ContextState,
+        now: ContextNow,
         record: EventSubscriptionRecord,
         roots: tuple[NativeNotificationRoot, ...],
         notifier: NativeNotifications,
@@ -2404,22 +2111,30 @@ class _Binding:
         directory: str,
         *,
         observe_itself: bool,
-    ) -> list[FileWatchEntry] | None:
-        """One directory's authorized entries, a page per acquisition.
+    ) -> tuple[list[FileWatchEntry], list[str]] | None:
+        """One directory's authorized entries and unread names, page by page.
 
         Every page acquires the subscription's source afresh and is bracketed
         by the directory's acquisition, and the loop is yielded between pages,
         never with authority held. A page that fails discards the directory's
         whole listing, as a directory replaced between pages restarts it.
         With `observe_itself`, the directory's own entry is read again too, as
-        its parent's listing would. `None` when the directory cannot be read.
+        its parent's listing would. `None` when the directory is gone. One that
+        may not be read is a `PermissionError`, and one that keeps changing a
+        `BlockingIOError`: neither says anything of the files below it.
         """
 
         entries: list[FileWatchEntry] = []
+        unread: list[str] = []
         rest: FileWatchListing | None = None
         restarts = 0
         while True:
-            async with self._file_sources.hold(state, record) as source:
+            async with self._hold(now, record) as source:
+                if (
+                    source is None
+                    and record.subscription.subscription_id in self._unread
+                ):
+                    raise PermissionError("The watch cannot be read now")
                 if (
                     source is None
                     or source.notification_root not in roots
@@ -2431,28 +2146,19 @@ class _Binding:
                     if rest is None:
                         if observe_itself:
                             key = (tree.token, directory)
-                            try:
-                                itself = source.notification_observe(directory)
-                            except PermissionError:
-                                tree.readings.pop(key, None)
-                                raise
+                            itself = source.notification_observe(directory)
                             if itself is None:
                                 tree.readings.pop(key, None)
                             else:
-                                tree.readings[key] = _Present(
-                                    itself.size, itself.mtime_ns
-                                )
-                        page = source.notification_page(
+                                tree.readings[key] = _reading(itself)
+                        page = await source.notification_page(
                             directory,
                             watch_directory=partial(
                                 notifier.watch_directory, tree.token, directory
                             ),
-                            limit=_CENSUS_PAGE,
                         )
                     else:
-                        page = source.notification_page_after(rest, limit=_CENSUS_PAGE)
-                except PermissionError:
-                    return None
+                        page = await source.notification_page_after(rest)
                 except OSError as error:
                     if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
                         return None
@@ -2460,19 +2166,44 @@ class _Binding:
             if page is None:
                 restarts += 1
                 if restarts > _CENSUS_RESTARTS:
-                    return None
+                    raise BlockingIOError("The watched folder kept changing")
                 entries.clear()
+                unread.clear()
                 rest = None
             else:
                 entries.extend(page.entries)
+                unread.extend(page.unread)
                 rest = page.rest
                 if rest is None:
-                    return entries
+                    return entries, unread
             # Never retain current authority across this cooperative yield.
             await checkpoint()
 
-    def _judge_first_census(
-        self, readings: Mapping[SubscriptionId, Mapping[tuple[str, str], _Present]]
+    @asynccontextmanager
+    async def _hold(
+        self, now: ContextNow, record: EventSubscriptionRecord
+    ) -> AsyncIterator[AuthorizedFileWatchSource | None]:
+        """Its source, `None` also for one that cannot be read, now `_unread`."""
+
+        if record.subscription.subscription_id in self._unread:
+            yield None
+            return
+        async with self._file_sources.hold_many(now, (record,)) as held:
+            self._note_unread(held.unread)
+            yield held.get(record.subscription.subscription_id)
+
+    def _note_unread(self, unread: Mapping[SubscriptionId, OSError]) -> None:
+        """Look again soon at a watch that cannot be read since the last look."""
+
+        if unread.keys() - self._unread.keys():
+            self._unread = {**self._unread, **unread}
+            if not self._retry_owed:
+                self._retry_after(0.0)
+
+    async def _judge_first_census(
+        self,
+        active: Set[SubscriptionId],
+        trees: Mapping[SubscriptionId, _TreeReading],
     ) -> None:
         """Owe a subscription what changed before its census could see it.
 
@@ -2480,16 +2211,18 @@ class _Binding:
         reads what is there as the baseline no notification reports. As in the
         comparison, a subscription registered under this binding, or found
         unfired when it first looked, is owed every entry written since its
-        registration; one found already fired takes the baseline. A watcher is
+        registration, and each one found then is owed what changed since the
+        Host opened. A watcher is
         replaced whenever its roots change, as when a parked Run's own roots
         drop, and a subscription the replaced watcher read is owed every entry
         that differs from its last census.
         """
 
-        for subscription_id in self._census_baselines.keys() - readings.keys():
+        for subscription_id in self._census_baselines.keys() - active:
             # The subscription ended before a census read it again.
             del self._census_baselines[subscription_id]
-        for subscription_id, reading in readings.items():
+        for subscription_id, tree in trees.items():
+            reading = tree.readings
             if (
                 subscription_id in self._census_judged
                 or subscription_id not in self._census_directories
@@ -2503,16 +2236,19 @@ class _Binding:
                     path: Change.modified if path in baseline else Change.added
                     for path, present in reading.items()
                     if baseline.get(path) != present
+                } | {
+                    path: Change.deleted
+                    for path in baseline.keys() - reading.keys()
+                    if path[0] == tree.token
                 }
             else:
-                registered_ns = self._registered_ns.get(subscription_id)
-                if registered_ns is None:
-                    continue
-                written_since = registered_ns - _REGISTRATION_SLACK_NS
+                changes = await self._owed_at_first_reading(
+                    subscription_id,
+                    {path: present for (_token, path), present in reading.items()},
+                    self._read_ns[1],
+                )
                 owed = {
-                    path: Change.added
-                    for path, present in reading.items()
-                    if present.mtime_ns >= written_since
+                    entry: changes[entry[1]] for entry in reading if entry[1] in changes
                 }
             if self._installing:
                 # The installation's last census is its baseline.
@@ -2525,13 +2261,11 @@ class _Binding:
     def _owed_census_changes(
         self, current: Mapping[tuple[str, str], _Present]
     ) -> set[tuple[str, str, Change]]:
-        owed = {
+        return {
             (*path, change)
             for path, change in self._census_owed_entries.items()
-            if path in current and self._fired_readings.get(path) != current[path]
+            if (path in current) is (change is not Change.deleted)
         }
-        self._census_owed_entries.clear()
-        return owed
 
     @staticmethod
     def _notification_changes(
@@ -2548,10 +2282,17 @@ class _Binding:
         )
         return changes
 
+    def _stop_watching(self) -> None:
+        if not self._closing and self._last_place is not None:
+            # A binding that ends in order waits for no notification.
+            self._read_next_ns = (self._read_next_ns[0], _file_time_ns())
+            self._store_read()
+        self._closing = True
+
     async def aclose(self) -> None:
         """Stop this binding and wait until every owned task has exited."""
 
-        self._closing = True
+        self._stop_watching()
         if self._stop_watch is not None:
             self._stop_watch.set()
         cancel_scope = self._cancel_scope
@@ -2569,15 +2310,54 @@ class _Binding:
         `EMFILE` once the per-user inotify instance quota is spent, `ENOSPC`
         once its watch quota is, or the notifier reporting that its running
         watcher failed -- this one Context's file event sources are
-        unavailable as a whole and it keeps everything else. The Context is
-        told once per episode (`event.source_unavailable`), and the watch is
-        retried with `SOURCE_RETRY_BACKOFF` until one starts, which tells the
-        Context it is restored.
+        unavailable as a whole and it keeps everything else. The watch is
+        retried with `SourceRetries` until one starts. A Context that was told
+        of the outage, because it lasted, is told that it is restored.
         """
 
         self._degraded = True
-        self._watch_failures += 1
-        delay = SOURCE_RETRY_BACKOFF.delay(self._watch_failures)
+        if not self._retry_owed:
+            self._retry_after(await self._tell(self._watch_retries, "", error, path))
+
+    @asynccontextmanager
+    async def degrading(self) -> AsyncIterator[None]:
+        """Handle a failed read of what is watched like a refused watch."""
+
+        try:
+            yield
+        except OSError as error:
+            await self._degrade(error, None)
+
+    async def _tell_unread(self) -> None:
+        """Tell which watches cannot be read, and which of those can be again."""
+
+        for name in {
+            str(watch) for watch in self._source_subscription_ids - self._unread.keys()
+        } & (self._told_unavailable | self._file_sources.unheard(self.context_id)):
+            await self._restored(self._unread_retries[name], name)
+        if self._unread and not self._retry_owed:
+            self._retry_after(
+                min(
+                    [
+                        await self._tell(
+                            self._unread_retries[str(watch)], str(watch), error, None
+                        )
+                        for watch, error in self._unread.items()
+                    ]
+                )
+            )
+
+    async def _tell(
+        self,
+        retries: SourceRetries,
+        name: str,
+        error: OSError | WatchfilesRustInternalError,
+        path: Path | None,
+    ) -> float:
+        """Tell this Context of an outage that lasts; the wait before a retry."""
+
+        delay = retries.failed()
+        self._file_sources.set_heard(self.context_id, name, heard=False)
         logger.warning(
             "[event_source_binding] file event sources unavailable for this "
             "Context; retrying in {}s | context_id={} errno={} path={} reason={!r}",
@@ -2587,50 +2367,63 @@ class _Binding:
             str(path),
             str(error),
         )
-        if self._closing:
-            return
-        if self._unavailable_episode is None:
-            self._unavailable_episode = uuid4().hex
+        if retries.lasting and not self._closing:
             await self._state_file_source(
+                name,
                 SourceHandling.UNAVAILABLE,
-                reason=f"the OS refused the file watch: {error}",
+                reason=f"files could not be watched: {error}",
             )
+        return delay
+
+    def _retry_after(self, delay: float) -> None:
         task_group = self._task_group
-        if task_group is not None:
+        if task_group is not None and not self._closing:
+            self._retry_owed = True
             task_group.start_soon(self._retry_watch, delay)
+
+    def _unread_listings(self) -> bool:
+        return any(tree.unread for tree in self._census_trees.values())
 
     async def _retry_watch(self, delay: float) -> None:
         """After `delay`, ask for the watch again from the current roots."""
 
         await anyio.sleep(delay)
+        self._retry_owed = False
         if self._closing:
             return
-        self._degraded = False
-        self._roots = frozenset()
-        await self.reconcile_watches()
+        if self._degraded:
+            self._degraded = False
+            self._roots = frozenset()
+        async with self.degrading():
+            await self.reconcile_watches()
+            if self._unread_listings():
+                await self._census_if_running(_CensusScope())
 
     async def _source_restored(self) -> None:
-        """A watcher started: end an unavailability episode, if one is open."""
+        """A watcher started: end what the Agent was told of its absence."""
 
-        self._watch_failures = 0
-        if self._unavailable_episode is None:
-            return
-        await self._state_file_source(SourceHandling.RESTORED)
-        self._unavailable_episode = None
+        await self._restored(self._watch_retries, "")
+
+    async def _restored(self, retries: SourceRetries, name: str) -> None:
+        retries.started()
+        self._file_sources.set_heard(self.context_id, name, heard=True)
+        await self._state_file_source(name, SourceHandling.RESTORED)
 
     async def _state_file_source(
-        self, handling: SourceHandling, *, reason: str = ""
+        self, name: str, handling: SourceHandling, *, reason: str = ""
     ) -> None:
-        episode = self._unavailable_episode
-        if episode is None:
-            return
+        """Tell the Context, unless its rows say that it knows, also from an earlier Host."""
+
         try:
+            told = await self.runtime.read(self.context_id, unavailable_file_events)
+            if (name in told) is (handling is SourceHandling.UNAVAILABLE):
+                return
             await state_source_failure(
                 self.runtime,
                 context_id=self.context_id,
-                source=SourceIdentity(kind=SourceKind.FILE_EVENTS),
+                source=SourceIdentity(kind=SourceKind.FILE_EVENTS, name=name),
                 handling=handling,
-                occurrence=episode,
+                occurrence=uuid4().hex,
                 reason=reason,
             )
         except Exception as error:
@@ -2666,7 +2459,7 @@ class _Binding:
                     try:
                         await anyio.sleep_forever()
                     finally:
-                        self._closing = True
+                        self._stop_watching()
                         stop_watch = self._stop_watch
                         if stop_watch is not None:
                             stop_watch.set()
@@ -2682,7 +2475,7 @@ class _Binding:
                 self._closed.set()
 
     async def _admit(self, batch: set[tuple[str, str, Change]]) -> None:
-        """Match one coalesced batch against active subscriptions, once.
+        """Offer one coalesced batch to the active subscriptions, once.
 
         The mechanism groups changes before waking this, so the Context state is
         read once for the batch rather than once per change.
@@ -2702,13 +2495,11 @@ class _Binding:
         with self._file_sources.compilation_pass():
             await self.announce_compared_changes()
             if notifications:
-                state = await self.runtime.current(self.context_id)
-                await self._targets(state)
-                self._agent_subscriptions(state)
-                by_root = self._subscriptions_by_root(state.events.subscriptions)
+                events = await self.runtime.read(self.context_id, file_events)
+                self._agent_subscriptions(events)
+                by_root = self._subscriptions_by_root(events.active)
                 for notification in notifications:
                     await self._admit_one(by_root, notification)
-                await self._settle()
 
     def _subscriptions_by_root(
         self, subscriptions: tuple[EventSubscriptionRecord, ...]
@@ -2721,8 +2512,8 @@ class _Binding:
 
         by_root: dict[str, list[tuple[int, EventSubscriptionRecord]]] = {}
         for position, record in enumerate(subscriptions):
-            key = _root_key(record)
-            if key is None or self._is_runtime_instruction_watch(record):
+            key = watched_root(record)
+            if key is None:
                 continue
             root = self._resolved_roots.get(record.subscription.subscription_id)
             if root is None:
@@ -2770,20 +2561,19 @@ class _Binding:
         *,
         source_token: str | None = None,
     ) -> None:
-        """Fire a deletion now; hold a created or modified file until it settles.
+        """Hold a deletion until it is told, any other change until it settles.
 
         A file already waiting keeps its first kind, so a file created and
-        then written again fires `created` once. A deletion ends its wait.
+        then written again fires `created` once. A deletion takes its place.
         Beyond `SETTLING_FILE_LIMIT` waiting files a change fires at once.
         """
 
         key = (record.subscription.subscription_id, relative_path)
-        if change is FileChangeKind.DELETED:
-            self._settling.pop(key, None)
-            await self._submit(record, relative_path, change, source_token=source_token)
-            return
         waiting = self._settling.get(key)
-        if waiting is not None:
+        if waiting is not None and FileChangeKind.DELETED not in (
+            change,
+            waiting.change,
+        ):
             waiting.record = record
             return
         if len(self._settling) >= SETTLING_FILE_LIMIT:
@@ -2808,10 +2598,11 @@ class _Binding:
         self._settling_wakeup.set()
 
     async def _settle(self) -> None:
-        """Re-read every waiting file and fire each that has held still.
+        """Re-read every waiting file and fire each deletion or settled change.
 
         A reading that differs from the last one restarts that file's window;
         a file that is gone, unreadable or no longer subscribed stops waiting.
+        One whose folder cannot be read when it fires waits again.
         Every reading is taken, and every due file leaves the waiting set,
         before the first submission awaits, so one version fires once.
         """
@@ -2827,17 +2618,15 @@ class _Binding:
             if self._closing:
                 self._settling.clear()
                 return
-            state = await self.runtime.current(self.context_id)
+            events = await self.runtime.read(self.context_id, file_events)
             active = {
-                record.subscription.subscription_id: record
-                for record in state.events.subscriptions
-                if _root_key(record) is not None
+                record.subscription.subscription_id: record for record in events.active
             }
             for key, waiting in tuple(self._settling.items()):
                 record = active.get(key[0])
                 current: _Present | None = None
                 if record is not None:
-                    async with self._file_sources.hold(state, record) as source:
+                    async with self._hold(events.now, record) as source:
                         if source is not None:
                             try:
                                 observed = source.notification_observe(waiting.relative)
@@ -2848,9 +2637,14 @@ class _Binding:
                                     raise
                                 observed = None
                             if observed is not None:
-                                current = _Present(
-                                    size=observed.size, mtime_ns=observed.mtime_ns
-                                )
+                                current = _reading(observed)
+                if key[0] in self._unread:
+                    # It waits until its folder can be read again.
+                    waiting.since = self._clock()
+                    continue
+                if waiting.change is FileChangeKind.DELETED:
+                    due.append(waiting)
+                    continue
                 if current is None:
                     del self._settling[key]
                     continue
@@ -2861,21 +2655,35 @@ class _Binding:
                     waiting.reading = current
                     waiting.since = now
                 if now - waiting.since >= self._settle_seconds:
-                    del self._settling[key]
                     due.append(waiting)
-                    if waiting.source_token is not None:
-                        if len(self._fired_readings) >= SETTLING_FILE_LIMIT:
-                            self._fired_readings.clear()
-                        self._fired_readings[
-                            (waiting.source_token, waiting.relative)
-                        ] = current
+            for waiting in due:
+                del self._settling[
+                    (waiting.record.subscription.subscription_id, waiting.relative)
+                ]
+                if waiting.source_token is not None and waiting.reading is not None:
+                    if len(self._fired_readings) >= SETTLING_FILE_LIMIT:
+                        self._fired_readings.clear()
+                    self._fired_readings[(waiting.source_token, waiting.relative)] = (
+                        waiting.reading
+                    )
+        failed: OSError | None = None
         for waiting in due:
-            await self._submit(
-                waiting.record,
-                waiting.relative,
-                waiting.change,
-                source_token=waiting.source_token,
-            )
+            try:
+                await self._submit(
+                    waiting.record,
+                    waiting.relative,
+                    waiting.change,
+                    source_token=waiting.source_token,
+                )
+            except OSError as error:
+                subscription_id = waiting.record.subscription.subscription_id
+                waiting.since = self._clock()
+                self._settling.setdefault((subscription_id, waiting.relative), waiting)
+                self._settling_wakeup.set()
+                if subscription_id not in self._unread:
+                    failed = error
+        if failed is not None:
+            raise failed
 
     async def _follow_settling(self) -> None:
         """Re-read the waiting files when the earliest of them is due.
@@ -2892,7 +2700,9 @@ class _Binding:
             earliest = min(waiting.since for waiting in self._settling.values())
             await anyio.sleep(max(0.0, earliest + self._settle_seconds - self._clock()))
             with self._file_sources.compilation_pass():
-                await self._settle()
+                async with self.degrading():
+                    with self._telling():
+                        await self._settle()
 
     async def _submit(
         self,
@@ -2902,20 +2712,23 @@ class _Binding:
         *,
         source_token: str | None = None,
     ) -> None:
-        state = await self.runtime.current(self.context_id)
+        events = await self.runtime.read(self.context_id, file_events)
         current = next(
             (
                 candidate
-                for candidate in state.events.subscriptions
+                for candidate in events.active
                 if candidate.subscription.subscription_id
                 == record.subscription.subscription_id
             ),
             None,
         )
-        if current is None or _root_key(current) is None:
+        if current is None:
             return
-        async with self._file_sources.hold(state, current) as source:
+        async with self._hold(events.now, current) as source:
             if source is None:
+                unread = self._unread.get(record.subscription.subscription_id)
+                if unread is not None:
+                    raise unread
                 return
             if (
                 source_token is not None
@@ -2957,9 +2770,26 @@ class _Binding:
                 occurred_at=occurred_at,
             ),
         )
-        await self.runtime.submit(
-            self.context_id, command, deadline=self.runtime.new_deadline()
-        )
+        try:
+            await self.runtime.submit(
+                self.context_id, command, deadline=self.runtime.new_deadline()
+            )
+        except ContextRuntimeUnavailableError as error:
+            if (
+                error.context_id == self.context_id
+                and error.failure is not ContextOwnerFailure.RECORDS_INVALID
+            ):
+                raise
+            # The stored time stays before this change, so the next start of
+            # this Context's observers owes it again.
+            self._telling_failed = True
+            if self._refused_inputs is not None:
+                self._refused_inputs.refused(
+                    self.context_id,
+                    RefusedInputKind.FILE,
+                    f"The change of {clip_cell(relative_path, 200)} was not told.",
+                    error,
+                )
 
 
 class EventSourceBindingRuntime:
@@ -2969,17 +2799,21 @@ class EventSourceBindingRuntime:
         self,
         *,
         runtime: EventSourceBindingRuntimePort,
-        declarations: DataPlaneDeclarationsPort,
         file_sources: FileWatchAuthority,
         settle_seconds: float = FILE_SETTLE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        refused_inputs: RefusedInputs | None = None,
     ) -> None:
         self._runtime = runtime
-        self._declarations = declarations
+        self._refused_inputs = refused_inputs
         self._file_sources = file_sources
         self._settle_seconds = settle_seconds
         self._clock = clock
         self._bindings: dict[ContextId, _Binding] = {}
+        # Files are watched only once a Context's observers start, one Context
+        # after another while the API already answers. What changes from here on
+        # is reported at a binding's first look, so no start waits for it.
+        self._opened_ns = _file_time_ns()
         # Every Context's binding draws its entry notifications from this one
         # budget, so watches cannot spend the Host's open-file limit.
         self._entry_budget = _EntryBudget(entry_notification_budget())
@@ -2990,111 +2824,133 @@ class EventSourceBindingRuntime:
                 "EventSourceBindingRuntime.start: binding already exists; "
                 f"context_id={context_id!r}"
             )
+        await self._watch_instructions(context_id)
         binding = _Binding(
             context_id=context_id,
             runtime=self._runtime,
-            declarations=self._declarations,
             entry_budget=self._entry_budget,
             file_sources=self._file_sources,
             settle_seconds=self._settle_seconds,
             clock=self._clock,
+            opened_ns=self._opened_ns,
+            refused_inputs=self._refused_inputs,
         )
         self._bindings[context_id] = binding
         await task_group.start(self._run, binding)
+
+    async def _watch_instructions(self, context_id: ContextId) -> None:
+        events = await self._runtime.read(context_id, file_events)
+        if events.now.record.layer is not AgentRole.WORKSPACE or any(
+            record.subscription.origin is EventSubscriptionOrigin.RUNTIME
+            for record in events.active
+        ):
+            return
+        command_id = CommandId(
+            derive_intent_digest("workspace-instructions", context_id)
+        )
+        subscription = EventSubscription(
+            subscription_id=registered_subscription_id(str(command_id)),
+            owner_context_id=context_id,
+            origin=EventSubscriptionOrigin.RUNTIME,
+            source=FileEventSource(
+                paths=(AGENT_INSTRUCTIONS_FILENAME,),
+                changes=(FileChangeKind.CREATED, FileChangeKind.MODIFIED),
+                recursive=False,
+            ),
+            filesystem_source=self._file_sources.workspace_source(context_id),
+        )
+        await self._runtime.submit(
+            context_id,
+            Command(
+                command_id=command_id,
+                name=REGISTER_EVENT_SUBSCRIPTION,
+                data=RegisterEventSubscription(
+                    subscription=subscription,
+                    event_message_id=derive_message_id(command_id, 0),
+                    occurred_at=self._runtime.command_time(),
+                ),
+            ),
+            deadline=self._runtime.new_deadline(),
+        )
 
     async def reconcile(self, context_id: ContextId) -> None:
         binding = self._bindings.get(context_id)
         if binding is None:
             return
-        # Default subscriptions, file watching and webhook targets reconcile
-        # from the same trigger for the same reason: each makes the external
-        # runtime match current state, and this edge already fires when that
-        # state changes. Registering runs first so each Run's default watch
-        # is in the set the watcher is then built over. File work runs only at
-        # an advance that is a filesystem moment; every other advance is
-        # bookkeeping that can neither change a watched file nor what is
-        # watched.
+        # File watching and webhook targets both reconcile from committed
+        # state advances. Only a filesystem moment requires file work.
         with self._file_sources.compilation_pass():
-            if await binding.filesystem_moment():
-                await binding.reconcile_default_subscriptions()
-                await binding.reconcile_watches()
-                await binding.reconcile_kernel_watches()
-                await binding.announce_compared_changes()
+            async with binding.degrading():
+                if await binding.filesystem_moment():
+                    await binding.reconcile_watches()
+                    await binding.reconcile_kernel_watches()
+                    await binding.announce_compared_changes()
         await self._reconcile_webhooks(context_id)
 
     async def _reconcile_webhooks(self, context_id: ContextId) -> None:
-        state = await self._runtime.current(context_id)
-        registered_endpoints = {
-            str(endpoint.config.endpoint_id)
+        endpoints = {
+            str(endpoint.config.endpoint_id): endpoint
             for endpoint in self._runtime.webhook_state.endpoints
         }
         desired = {
-            (
-                source.endpoint_id,
-                subscription.subscription.subscription_id,
+            (endpoint_id, subscription_id)
+            for endpoint_id, subscription_id in await self._runtime.read(
+                context_id, webhook_subscriptions
             )
-            for subscription in state.events.subscriptions
-            if subscription.status.value == "active"
-            and isinstance(
-                (source := subscription.subscription.source),
-                WebhookEventSource,
-            )
-            and source.endpoint_id in registered_endpoints
+            if endpoint_id in endpoints
         }
         actual = {
             (
                 str(endpoint.config.endpoint_id),
                 str(target.subscription_id),
             )
-            for endpoint in self._runtime.webhook_state.endpoints
+            for endpoint in endpoints.values()
             for target in endpoint.config.targets
             if target.context_id == context_id
         }
         for endpoint_id, subscription_id in sorted(desired - actual):
             await self._submit_webhook_target(
-                AttachWebhookEventTarget(
-                    endpoint_id=endpoint_id,
-                    target=WebhookEventTarget(
-                        context_id=context_id,
-                        subscription_id=SubscriptionId(str(subscription_id)),
-                    ),
-                    message_id=MessageId(
-                        f"event-webhook-attach:{context_id}:{subscription_id}"
-                    ),
-                    occurred_at=self._runtime.command_time(),
-                ),
-                attach=True,
+                endpoints[endpoint_id], context_id, subscription_id, attach=True
             )
         for endpoint_id, subscription_id in sorted(actual - desired):
             await self._submit_webhook_target(
-                DetachWebhookEventTarget(
-                    endpoint_id=endpoint_id,
-                    target=WebhookEventTarget(
-                        context_id=context_id,
-                        subscription_id=SubscriptionId(subscription_id),
-                    ),
-                    message_id=MessageId(
-                        f"event-webhook-detach:{context_id}:{subscription_id}"
-                    ),
-                    occurred_at=self._runtime.command_time(),
-                ),
+                endpoints[endpoint_id],
+                context_id,
+                SubscriptionId(subscription_id),
                 attach=False,
             )
 
     async def _submit_webhook_target(
         self,
-        data: AttachWebhookEventTarget | DetachWebhookEventTarget,
+        endpoint: WebhookEndpointRecord,
+        context_id: ContextId,
+        subscription_id: SubscriptionId,
         *,
         attach: bool,
     ) -> None:
-        command_name = (
-            ATTACH_WEBHOOK_EVENT_TARGET if attach else DETACH_WEBHOOK_EVENT_TARGET
+        name = ATTACH_WEBHOOK_EVENT_TARGET if attach else DETACH_WEBHOOK_EVENT_TARGET
+        command_id = CommandId(
+            derive_intent_digest(
+                name,
+                endpoint.registered_message_id,
+                str(endpoint.targets_changed_by),
+                context_id,
+                subscription_id,
+            )
         )
+        change = AttachWebhookEventTarget if attach else DetachWebhookEventTarget
         await self._runtime.submit_instance(
             Command(
-                command_id=CommandId(str(data.message_id)),
-                name=command_name,
-                data=data,
+                command_id=command_id,
+                name=name,
+                data=change(
+                    endpoint_id=endpoint.config.endpoint_id,
+                    target=WebhookEventTarget(
+                        context_id=context_id, subscription_id=subscription_id
+                    ),
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=self._runtime.command_time(),
+                ),
             )
         )
 
@@ -3102,13 +2958,11 @@ class EventSourceBindingRuntime:
         binding = self._bindings.get(context_id)
         if binding is None:
             self._file_sources.close_context(context_id)
-            await self._file_sources.settle_context(context_id)
             return
         await binding.aclose()
         if self._bindings.get(context_id) is binding:
             del self._bindings[context_id]
         self._file_sources.close_context(context_id)
-        await self._file_sources.settle_context(context_id)
 
     async def close(self) -> None:
         for context_id in tuple(self._bindings):
@@ -3126,13 +2980,11 @@ class EventSourceBindingRuntime:
             if self._bindings.get(binding.context_id) is binding:
                 del self._bindings[binding.context_id]
                 self._file_sources.close_context(binding.context_id)
-                await self._file_sources.settle_context(binding.context_id)
 
 
 __all__ = [
     "FILE_SETTLE_SECONDS",
     "SETTLING_FILE_LIMIT",
-    "DataPlaneDeclarationsPort",
     "EventSourceBindingRuntime",
     "EventSourceBindingRuntimePort",
 ]

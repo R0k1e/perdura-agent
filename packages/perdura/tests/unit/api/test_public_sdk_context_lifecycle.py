@@ -1,11 +1,10 @@
-"""Context lifecycle transport and JSON goal observations."""
+"""Context lifecycle transport."""
 
 from __future__ import annotations
 
 import json
 
 import httpx
-import pytest
 from perdura.sdk import (
     Client,
     ClientCallOptions,
@@ -33,7 +32,7 @@ async def test_context_lifecycle_client_preserves_typed_wire_contracts() -> None
         cursor="cursor-4",
     )
     metadata = ContextMetadataView(
-        context_id="ctx-1", revision=5, title="Changed", goal="Keep goal"
+        context_id="ctx-1", revision=5, title="Changed", instructions="Keep goal"
     )
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -97,38 +96,3 @@ async def test_context_lifecycle_client_preserves_typed_wire_contracts() -> None
         {"expected_revision": 4},
         {"expected_revision": 4, "title": "Changed"},
     ]
-
-
-@pytest.mark.parametrize("wait_for_result", [False, True])
-@pytest.mark.parametrize("status", ["pending", "returned", "failed"])
-async def test_context_goal_result_query_preserves_wait_and_json_null(
-    wait_for_result: bool, status: str
-) -> None:
-    requests: list[httpx.Request] = []
-    payload = {
-        "context_id": "ctx-goal",
-        "status": status,
-        "output": None,
-        "error": {"code": "run_failure", "message": "Cannot complete the goal"}
-        if status == "failed"
-        else None,
-        "usage": {},
-    }
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json=payload)
-
-    async with Client.connect(
-        "http://sdk.example", transport=httpx.MockTransport(handler)
-    ) as client:
-        result = await client.contexts.result(
-            ContextId("ctx-goal"), wait_for_result=wait_for_result
-        )
-        observed = result.unwrap()
-        assert observed.status.value == status
-        assert observed.output is None
-        assert (observed.error is not None) is (status == "failed")
-    (request,) = requests
-    assert request.url.path == "/api/v1/contexts/ctx-goal/result"
-    assert dict(request.url.params) == {"wait_for_result": str(wait_for_result).lower()}

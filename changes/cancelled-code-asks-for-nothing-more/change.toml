@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "cancelled-code-asks-for-nothing-more"
+
+[change.source]
+kind = "human_direction"
+summary = "A call that code asked for after a person cancelled, before its process heard of the cancel, was still carried out: a message could go out after the cancel."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Directed that a fault is traced to its cause and repaired there. The coordinating Agent ordered this repair and its rule; the repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "7c5b57c8cd6a9a02b242f3a0f62a5d1956b5dee5" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Code that a person cancelled starts nothing more, whenever it asks."
+acceptance = ["A send asked for after the cancel, before the process hears of it, is refused, and the code is recorded as cancelled.", "Work that already runs outside goes on.", "A call of code that was taken after the cancel is not touched."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The end of the code and the refusal of its calls rest on one stored fact."
+acceptance = ["The claim of a CodeRun keeps the control revision it was taken under, and both compare it with the Context's last cancel.", "No comparison of times remains.", "A store of a release gets both revisions from its log."]
+
+[change.contract.autonomy]
+allowed = ["Store the control revision with the claim", "Remove the stored time of the last cancel"]
+requires_confirmation = ["Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Hold a request until after the cancel in a test that fails first, then compare the claim's revision wherever a call may start."

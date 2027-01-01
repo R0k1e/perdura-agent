@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from anyio import to_thread
 from perdura.abi.context import ContextLifecycle
@@ -64,7 +64,8 @@ from perdura.app.plugin.package import (
     PluginArchiveWrite,
     PortablePluginPackage,
 )
-from perdura.app.plugin_host.validation.model import RuleSeverity
+from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
+from perdura.app.plugin_host.validation.model import RuleId, RuleSeverity, Violation
 from perdura.app.plugin_scaffold import (
     PluginScaffoldCapability,
     PluginScaffoldRequest,
@@ -77,6 +78,7 @@ from perdura.contracts.dashboard.plugins import (
     PluginFamilyRemovalBlockedRefusal,
     PluginFamilyRemovalBlockedVersion,
     PluginFamilyRemovalResultView,
+    PluginInferenceReference,
     PluginOwnerReference,
     PluginPackageReference,
     PluginRemovalAbsentRefusal,
@@ -86,12 +88,19 @@ from perdura.contracts.dashboard.plugins import (
     PluginRemovalRefusal,
     PluginRemovalResultView,
     PluginRemovalSkillPinnedRefusal,
-    PluginRunReference,
     PluginSkillReference,
 )
+from perdura.kernel.context.code_run_state import inference_public_id
+from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
+from perdura.kernel.context.rows import active_inference, context_record
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.instance.plugin_commands import (
     ADMIT_INSTANCE_PLUGIN,
@@ -107,6 +116,7 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ContextId,
+    InferenceAddress,
     PluginContentDigest,
     PluginName,
     PluginVersion,
@@ -164,7 +174,7 @@ def _removal_refusal_message(
         execution_owners = ", ".join(
             f"context:{context_id}"
             for context_id in dict.fromkeys(
-                reference.context_id for reference in refusal.runs
+                reference.context_id for reference in refusal.inferences
             )
         )
         references = ", ".join(value for value in (owners, execution_owners) if value)
@@ -481,94 +491,6 @@ async def prepare_agent_authoring(
     )
 
 
-def agent_checkout(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    name: PluginName,
-    version: PluginVersion,
-) -> JsonObject:
-    package = _catalog_package(self, runtime, name, version)
-    if package is None:
-        raise ValueError(
-            "workspace.plugins.dev.checkout requires an exact Catalog package; "
-            f"name={name!r} version={version!r}"
-        )
-    return self._package_archive.checkout(
-        package=package,
-        private_root=filesystem_projection.shared_root,
-    )
-
-
-def agent_new(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    name: PluginName,
-    version: PluginVersion,
-) -> JsonObject:
-    del runtime
-    if self._registry.plugin_package(str(name), str(version)) is not None:
-        raise ValueError(
-            "workspace.plugins.dev.new Catalog identity already exists; "
-            f"name={name!r} version={version!r}"
-        )
-    scaffold = render_plugin_scaffold(
-        PluginScaffoldRequest(
-            name=name,
-            version=version,
-            capabilities=(PluginScaffoldCapability.DASHBOARD,),
-        )
-    )
-    return self._package_archive.initialize(
-        private_root=filesystem_projection.shared_root,
-        scaffold=scaffold,
-    )
-
-
-def agent_pack(
-    self: PluginUseCases,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    path: str,
-) -> JsonObject:
-    package = self._package_archive.build_task_draft(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    package_path = self._package_archive.write_task_package(
-        package,
-        private_root=filesystem_projection.shared_root,
-    )
-    return {
-        "name": package.manifest.name,
-        "version": package.manifest.version,
-        "path": package_path,
-        "content_digest": package.content_digest,
-        "components": [component.value for component in _components(self, package)],
-    }
-
-
-def agent_prepare_install(
-    self: PluginUseCases,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    path: str,
-) -> JsonObject:
-    package = self._package_archive.read_task_install_source(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    return {
-        "name": package.manifest.name,
-        "version": package.manifest.version,
-        "content_digest": package.content_digest,
-        "facts": install_facts(package).model_dump(mode="json"),
-    }
-
-
 def install_facts(package: PortablePluginPackage) -> PluginInstallFacts:
     """What the package asks for, as its manifest states it."""
 
@@ -609,36 +531,6 @@ def plugin_request_facts(
         version=manifest.version,
         source=source,
         content_digest=package.content_digest,
-    )
-
-
-async def agent_install(
-    self: PluginUseCases,
-    runtime: PluginCatalogRuntime,
-    *,
-    filesystem_projection: ContextFilesystemProjection,
-    context_id: ContextId,
-    path: str,
-    expected_name: PluginName,
-    expected_version: PluginVersion,
-    expected_content_digest: PluginContentDigest,
-    expected_facts: PluginInstallFacts,
-    idempotency_key: IdempotencyKey,
-) -> JsonObject:
-    portable = self._package_archive.read_task_install_source(
-        filesystem_projection=filesystem_projection,
-        raw_path=path,
-    )
-    return await agent_install_captured(
-        self,
-        runtime,
-        package=portable,
-        context_id=context_id,
-        expected_name=expected_name,
-        expected_version=expected_version,
-        expected_content_digest=expected_content_digest,
-        expected_facts=expected_facts,
-        idempotency_key=idempotency_key,
     )
 
 
@@ -699,7 +591,73 @@ async def agent_install_captured(
         "content_digest": receipt.content_digest,
         "artifact_location": receipt.artifact_location.value,
         "status": receipt.status.value,
+        **({"warnings": list(receipt.warnings)} if receipt.warnings else {}),
     }
+
+
+async def hooks_that_never_run(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    package: PortablePluginPackage,
+    *,
+    operation: str,
+    workspace_authored: bool = False,
+    run_package_code: bool = True,
+) -> Result[tuple[str, ...], BoundaryError]:
+    """The hooks that never run here, or why the Catalog refuses this package.
+
+    A preview passes `run_package_code=False`: only admission runs the code of
+    a package, so a failing `register()` is still first seen there.
+    """
+
+    name = package.manifest.name
+    version = package.manifest.version
+    # Identity is decided before content: a Built-in name can never be
+    # admitted, so what the package contains cannot change the answer.
+    builtin = self._registry.plugin_package(str(name), str(version))
+    if builtin is not None:
+        return Failure(
+            ConflictBoundaryError(
+                problem=BoundaryProblem(
+                    message=(
+                        f"{operation} cannot shadow a Built-in Catalog package; "
+                        f"name={name!r} version={version!r}"
+                    ),
+                    detail={"name": str(name), "version": str(version)},
+                )
+            )
+        )
+    warnings = await _source_warnings(
+        self,
+        package,
+        self.catalog_packages(runtime),
+        operation=operation,
+        workspace_authored=workspace_authored,
+        run_package_code=run_package_code,
+    )
+    if isinstance(warnings, Failure):
+        return warnings
+    existing = runtime.state.plugins.package(name, version)
+    if existing is not None and existing.content_digest != package.content_digest:
+        return Failure(
+            ConflictBoundaryError(
+                problem=BoundaryProblem(
+                    message=(
+                        f"{operation} immutable version conflict; "
+                        f"name={name!r} version={version!r} "
+                        f"existing_digest={existing.content_digest!r} "
+                        f"received_digest={package.content_digest!r}"
+                    ),
+                    detail={
+                        "name": str(name),
+                        "version": str(version),
+                        "existing_digest": str(existing.content_digest),
+                        "received_digest": str(package.content_digest),
+                    },
+                )
+            )
+        )
+    return warnings
 
 
 async def _admit_canonical_package(
@@ -721,50 +679,17 @@ async def _admit_canonical_package(
     """
     name = package.manifest.name
     version = package.manifest.version
-    # Identity is decided before content: a Built-in name can never be
-    # admitted, so what the package contains cannot change the answer.
-    builtin = self._registry.plugin_package(str(name), str(version))
-    if builtin is not None:
-        return Failure(
-            ConflictBoundaryError(
-                problem=BoundaryProblem(
-                    message=(
-                        f"{operation} cannot shadow a Built-in Catalog package; "
-                        f"name={name!r} version={version!r}"
-                    ),
-                    detail={"name": str(name), "version": str(version)},
-                )
-            )
-        )
-    invalid_source = await _invalid_plugin_source_refusal(
+    checked = await hooks_that_never_run(
         self,
+        runtime,
         package,
-        self.catalog_packages(runtime),
         operation=operation,
         workspace_authored=workspace_authored,
     )
-    if invalid_source is not None:
-        return Failure(invalid_source)
+    if isinstance(checked, Failure):
+        return Failure(checked.failure())
+    warnings = (*_admission_warning_messages(package), *checked.unwrap())
     existing = runtime.state.plugins.package(name, version)
-    if existing is not None and existing.content_digest != package.content_digest:
-        return Failure(
-            ConflictBoundaryError(
-                problem=BoundaryProblem(
-                    message=(
-                        f"{operation} immutable version conflict; "
-                        f"name={name!r} version={version!r} "
-                        f"existing_digest={existing.content_digest!r} "
-                        f"received_digest={package.content_digest!r}"
-                    ),
-                    detail={
-                        "name": str(name),
-                        "version": str(version),
-                        "existing_digest": str(existing.content_digest),
-                        "received_digest": str(package.content_digest),
-                    },
-                )
-            )
-        )
     if existing is not None:
         return Success(
             PluginAdmissionReceipt(
@@ -773,10 +698,10 @@ async def _admit_canonical_package(
                 content_digest=package.content_digest,
                 artifact_location=PluginArtifactLocation.CATALOG,
                 status=PluginAdmissionStatus.ALREADY_INSTALLED,
-                warnings=_admission_warning_messages(package),
+                warnings=warnings,
             )
         )
-    package_record = runtime.instance_resource_service().prepare(
+    package_record = await runtime.instance_resource_service().prepare(
         idempotency_key=_derived_key(idempotency_key, "package-resource"),
         data=package.content,
         media_type=MediaType("application/zip"),
@@ -806,7 +731,7 @@ async def _admit_canonical_package(
             content_digest=package.content_digest,
             artifact_location=PluginArtifactLocation.CATALOG,
             status=PluginAdmissionStatus.INSTALLED,
-            warnings=_admission_warning_messages(package),
+            warnings=warnings,
         )
     )
 
@@ -925,20 +850,6 @@ async def agent_remove_prepared(
     }
 
 
-async def agent_remove(
-    self: PluginUseCases,
-    runtime: PluginLibraryRuntime,
-    *,
-    name: PluginName,
-    version: PluginVersion,
-    idempotency_key: IdempotencyKey,
-) -> JsonObject:
-    target = prepare_plugin_removal(self, runtime, name=name, version=version)
-    return await agent_remove_prepared(
-        self, runtime, target=target, idempotency_key=idempotency_key
-    )
-
-
 async def _submit_removal(
     self: PluginUseCases,
     runtime: PluginCatalogRuntime,
@@ -1001,31 +912,43 @@ async def _removal_refusal(
         None,
     )
     if package is None:
-        refused = runtime.state.plugins.refused_package(name, version)
-        if refused is None:
-            return PluginRemovalAbsentRefusal()
+        # A refused package, or a stored one whose content cannot be read.
         # Nothing depends on a refused package; only live pins keep it.
-        binding_references, run_references = await _binding_references(
-            runtime, name, version, refused.content_digest
+        unreadable = runtime.state.plugins.package(name, version)
+        stored = unreadable or runtime.state.plugins.refused_package(name, version)
+        if stored is None:
+            return PluginRemovalAbsentRefusal()
+        binding_references, inference_references = await _binding_references(
+            runtime, name, version, stored.content_digest
         )
-        if binding_references or run_references:
+        if binding_references or inference_references:
             return PluginRemovalBoundRefusal(
-                references=binding_references, runs=run_references
+                references=binding_references, inferences=inference_references
             )
-        return None
+        if unreadable is None:
+            return None
+        return _dependency_refusal(catalog, name, version)
     if package.artifact_location is PluginArtifactLocation.BUILTIN:
         return PluginRemovalBuiltinRefusal()
-    binding_references, run_references = await _binding_references(
+    binding_references, inference_references = await _binding_references(
         runtime,
         name,
         version,
         package.content_digest,
     )
-    if binding_references or run_references:
+    if binding_references or inference_references:
         return PluginRemovalBoundRefusal(
             references=binding_references,
-            runs=run_references,
+            inferences=inference_references,
         )
+    return _dependency_refusal(catalog, name, version)
+
+
+def _dependency_refusal(
+    catalog: tuple[ResolvedCatalogPackage, ...],
+    name: PluginName,
+    version: PluginVersion,
+) -> PluginRemovalRefusal | None:
     dependents = tuple(
         PluginPackageReference(name=candidate.name, version=candidate.version)
         for candidate in catalog
@@ -1040,14 +963,34 @@ async def _removal_refusal(
     return None
 
 
+class _PluginUse(NamedTuple):
+    """What a Context declares, and what its running Inference was given."""
+
+    record: ContextRecord
+    running: tuple[InferenceAddress, ResolvedContext] | None
+
+
+def _plugin_use(rows: ContextRows) -> _PluginUse:
+    active = active_inference(rows)
+    return _PluginUse(
+        record=context_record(rows),
+        running=None
+        if active is None
+        else (
+            inference_public_id(active.origin),
+            kept_configuration(rows, active.configuration_ref),
+        ),
+    )
+
+
 async def _binding_references(
     runtime: PluginLibraryRuntime,
     name: PluginName,
     version: PluginVersion,
     content_digest: PluginContentDigest,
-) -> tuple[tuple[PluginOwnerReference, ...], tuple[PluginRunReference, ...]]:
+) -> tuple[tuple[PluginOwnerReference, ...], tuple[PluginInferenceReference, ...]]:
     references: list[PluginOwnerReference] = []
-    run_references: list[PluginRunReference] = []
+    inference_references: list[PluginInferenceReference] = []
     binding = runtime.state.plugins.binding(name)
     if (
         binding is not None
@@ -1055,17 +998,17 @@ async def _binding_references(
         and binding.content_digest == content_digest
     ):
         references.append(PluginOwnerReference(scope=OwnerScopeKind.INSTANCE))
-    states: dict[ContextId, ContextState] = {}
+    uses: dict[ContextId, _PluginUse] = {}
     for entry in runtime.state.contexts.entries:
         if entry.phase is not ContextProvisioningPhase.READY:
             continue
-        state = await runtime.context_snapshot(entry.intent.context_id)
-        if state.record.context_id != entry.intent.context_id:
+        use = await runtime.read(entry.intent.context_id, _plugin_use)
+        if use.record.context_id != entry.intent.context_id:
             raise ValueError("Plugin retention scan returned a different Context")
-        states[state.record.context_id] = state
+        uses[use.record.context_id] = use
 
-    for state in states.values():
-        context_is_live = state.record.lifecycle in {
+    for use in uses.values():
+        context_is_live = use.record.lifecycle in {
             ContextLifecycle.OPEN,
             ContextLifecycle.CLOSING,
         }
@@ -1073,7 +1016,7 @@ async def _binding_references(
         if context_is_live:
             lineage = []
             seen: set[ContextId] = set()
-            current: ContextState | None = state
+            current: _PluginUse | None = use
             while current is not None:
                 context_id = current.record.context_id
                 if context_id in seen:
@@ -1081,7 +1024,7 @@ async def _binding_references(
                 seen.add(context_id)
                 lineage.append(current.record)
                 parent_id = current.record.parent_context_id
-                current = None if parent_id is None else states.get(parent_id)
+                current = None if parent_id is None else uses.get(parent_id)
                 if parent_id is not None and current is None:
                     raise ValueError(
                         "Plugin retention scan is missing a Context ancestor: "
@@ -1099,36 +1042,87 @@ async def _binding_references(
             references.append(
                 PluginOwnerReference(
                     scope=OwnerScopeKind.CONTEXT,
-                    context_id=state.record.context_id,
+                    context_id=use.record.context_id,
                 )
             )
-        for run in state.runs:
-            if run.settled_at is not None:
-                continue
+        if use.running is not None:
+            inference_id, configuration = use.running
             if any(
                 plugin.name == name
                 and plugin.binding is not None
                 and plugin.binding.version == version
                 and plugin.binding.content_digest == content_digest
-                for plugin in run.configuration.plugins
+                for plugin in configuration.plugins
             ):
-                run_references.append(
-                    PluginRunReference(
-                        context_id=state.record.context_id,
-                        run_id=run.invocation.run_id,
+                inference_references.append(
+                    PluginInferenceReference(
+                        context_id=use.record.context_id, inference_id=inference_id
                     )
                 )
-    return tuple(references), tuple(run_references)
+    return tuple(references), tuple(inference_references)
 
 
-async def _invalid_plugin_source_refusal(
+async def present_warnings(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    package: PluginPackageRegistration | ResolvedCatalogPackage,
+) -> tuple[str, ...]:
+    """Why a catalogued package is refused here, and its hooks that never run.
+
+    A package admitted by an earlier version is judged here by the present one.
+    A package of the Host itself carries no warnings.
+    """
+
+    if not isinstance(package, ResolvedCatalogPackage):
+        return ()
+    return tuple(
+        violation.remediation.problem
+        for violation in await _source_violations(
+            self,
+            package,
+            self.catalog_packages(runtime),
+            workspace_authored=False,
+            run_package_code=True,
+        )
+        if violation.severity is RuleSeverity.ERROR
+        or violation.rule_id is RuleId.SURFACE_HOOK_SELECTS_NO_CALL
+    )
+
+
+async def _source_violations(
+    self: PluginUseCases,
+    portable: PortablePluginPackage,
+    catalog: tuple[ResolvedCatalogPackage, ...],
+    *,
+    workspace_authored: bool,
+    run_package_code: bool,
+) -> tuple[Violation, ...]:
+    """Every rule the present Host finds broken in this package."""
+
+    return await to_thread.run_sync(
+        partial(
+            self._package_archive.validate_source,
+            portable,
+            available_plugins=frozenset(
+                (package.name, package.version) for package in catalog
+            ),
+            hooked_names=self._registry.names_known_to_hooks(),
+            operations_of_perdura=self._registry.operation_names(),
+            workspace_authored=workspace_authored,
+            run_package_code=run_package_code,
+        )
+    )
+
+
+async def _source_warnings(
     self: PluginUseCases,
     portable: PortablePluginPackage,
     catalog: tuple[ResolvedCatalogPackage, ...],
     *,
     operation: str,
     workspace_authored: bool,
-) -> BoundaryError | None:
+    run_package_code: bool,
+) -> Result[tuple[str, ...], BoundaryError]:
     """Full admission gate for one brand-new, not-yet-catalogued package.
 
     Runs once, against the immutable package content, before it is ever
@@ -1141,14 +1135,12 @@ async def _invalid_plugin_source_refusal(
     environment-relative recheck remains the authority at activation
     time, when the package is already admitted and immutable.
     """
-    available = frozenset((package.name, package.version) for package in catalog)
-    violations = await to_thread.run_sync(
-        partial(
-            self._package_archive.validate_source,
-            portable,
-            available_plugins=available,
-            workspace_authored=workspace_authored,
-        )
+    violations = await _source_violations(
+        self,
+        portable,
+        catalog,
+        workspace_authored=workspace_authored,
+        run_package_code=run_package_code,
     )
     blocking = tuple(
         violation
@@ -1156,21 +1148,29 @@ async def _invalid_plugin_source_refusal(
         if violation.severity is RuleSeverity.ERROR
     )
     if not blocking:
-        return None
+        return Success(
+            tuple(
+                violation.remediation.problem
+                for violation in violations
+                if violation.rule_id is RuleId.SURFACE_HOOK_SELECTS_NO_CALL
+            )
+        )
     problems = tuple(violation.remediation.problem for violation in blocking)
-    return ValidationBoundaryError(
-        problem=BoundaryProblem(
-            message=(
-                f"{operation} plugin validation failed; "
-                f"name={portable.manifest.name!r} "
-                f"version={portable.manifest.version!r} "
-                f"problems={problems!r}"
-            ),
-            detail={
-                "name": str(portable.manifest.name),
-                "version": str(portable.manifest.version),
-                "problems": list(problems),
-                "rules": [violation.rule_id.value for violation in blocking],
-            },
+    return Failure(
+        ValidationBoundaryError(
+            problem=BoundaryProblem(
+                message=(
+                    f"{operation} plugin validation failed; "
+                    f"name={portable.manifest.name!r} "
+                    f"version={portable.manifest.version!r} "
+                    f"problems={problems!r}"
+                ),
+                detail={
+                    "name": str(portable.manifest.name),
+                    "version": str(portable.manifest.version),
+                    "problems": list(problems),
+                    "rules": [violation.rule_id.value for violation in blocking],
+                },
+            )
         )
     )

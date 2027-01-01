@@ -10,7 +10,6 @@ import type {
   LocalizedSettingsSurface,
 } from "./settingsPresentation";
 import type { ScopedSettingsTarget } from "./scopedSettingsTarget";
-import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { Select } from "@/primitives/Select";
 import type { SelectOption } from "@/primitives/Select";
 import { SettingsGroup, SettingsRow, SettingsSectionFrame } from "@/primitives/settingsDisplay";
@@ -20,7 +19,7 @@ import { languageName } from "@/infra/i18n/languageName";
 import { LOCALES } from "@/infra/i18n/locale";
 import { ProductUpdatesGroup, type BackendSectionQuery } from "./BackendSection";
 import { ScopedSettingsSection } from "./ScopedSettingsSection";
-import { SystemSetupGroup } from "./SystemSection";
+import { SetupEntryBlock } from "@/domains/setup/SetupEntryBlock";
 import { settingsGroupAnchorId } from "./settingsSearch";
 
 // The catalog group that carries the operator's presentation settings: the
@@ -33,8 +32,6 @@ type GeneralGroupRendererProps = {
   document: LocalizedSettingsDocument | null;
   group: LocalizedSettingsGroup;
   onSave: (patch: ScopedSettingsPatch) => Promise<void>;
-  scopedSettingsFailed: boolean;
-  scopedSettingsLoading: boolean;
   target: ScopedSettingsTarget;
 };
 
@@ -56,16 +53,12 @@ export function GeneralSettingsSection({
   backendSectionQuery,
   document,
   onSave,
-  scopedSettingsFailed,
-  scopedSettingsLoading,
   surface,
   target,
 }: {
   backendSectionQuery: BackendSectionQuery;
   document: LocalizedSettingsDocument | null;
   onSave: (patch: ScopedSettingsPatch) => Promise<void>;
-  scopedSettingsFailed: boolean;
-  scopedSettingsLoading: boolean;
   surface: LocalizedSettingsSurface;
   target: ScopedSettingsTarget;
 }) {
@@ -81,8 +74,6 @@ export function GeneralSettingsSection({
             group={group}
             key={group.id}
             onSave={onSave}
-            scopedSettingsFailed={scopedSettingsFailed}
-            scopedSettingsLoading={scopedSettingsLoading}
             target={target}
           />
         );
@@ -147,41 +138,23 @@ function renderScopedFieldsGroup(props: GeneralGroupRendererProps) {
 
 function renderProductUpdatesGroup({ group }: GeneralGroupRendererProps) {
   return (
-    <ProductUpdatesGroup
-      anchorId={settingsGroupAnchorId(group.id)}
-      title={group.title}
-    />
+    <ProductUpdatesGroup anchorId={settingsGroupAnchorId(group.id)} />
   );
 }
 
 function renderSetupGroup({ group }: GeneralGroupRendererProps) {
   return (
-    <SystemSetupGroup
-      anchorId={settingsGroupAnchorId(group.id)}
-      title={group.title}
-    />
+    <SetupEntryBlock anchorId={settingsGroupAnchorId(group.id)} />
   );
 }
 
-function renderScopedAvailability({
-  group,
-  scopedSettingsFailed,
-  scopedSettingsLoading,
-}: GeneralGroupRendererProps) {
+function renderScopedAvailability({ group }: GeneralGroupRendererProps) {
   return (
     <SettingsGroup
       anchorId={settingsGroupAnchorId(group.id)}
       title={group.title}
     >
-      {scopedSettingsLoading ? (
-        <LoadingIndicator label={t("settings.routeView.loadingSettings")} />
-      ) : null}
-      {scopedSettingsFailed ? (
-        <p className="status-error">{t("settings.routeView.settingsLoadError")}</p>
-      ) : null}
-      {!scopedSettingsLoading && !scopedSettingsFailed ? (
-        <p className="status-note">{t("settings.routeView.settingsUnavailable")}</p>
-      ) : null}
+      <p className="status-note">{t("settings.routeView.settingsUnavailable")}</p>
     </SettingsGroup>
   );
 }

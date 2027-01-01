@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from types import ModuleType
 
 from perdura.abi.plugin.implementation import (
@@ -13,6 +14,7 @@ from perdura.abi.plugin.module_reference import (
     PluginModulePackage,
     package_module_reference,
 )
+from perdura.app.secret_reads import load_beside_the_loop
 
 type PluginModuleImport = Callable[[PluginModulePackage, str], ModuleType]
 
@@ -55,7 +57,10 @@ class PluginImplementations:
             local = package_module_reference(
                 package, reference.module, "__name__"
             ).module
-            module = self._module_loader(package, local)
+            load = partial(self._module_loader, package, local)
+            # An SDK may take seconds to import, and the Host must go on meanwhile.
+            load_beside_the_loop((package.content_digest, local), load)
+            module = load()
         except Exception as error:
             raise PluginImplementationLoadError(
                 plugin=reference.plugin,

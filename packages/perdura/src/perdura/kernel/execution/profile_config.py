@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Protocol
 
+from perdura.abi.plugin.output_cap import resolve_reply_output_tokens
 from perdura.abi.plugin.provider import ReasoningEffort
 from perdura.kernel.config import RuntimeConfig
 from perdura.primitive.secrets import EnvRef
@@ -16,10 +16,6 @@ class OTelExporterType(StrEnum):
     OTLP = "otlp"
     CONSOLE = "console"
     NONE = "none"
-
-
-class StrategyKind(StrEnum):
-    REACT = "react"
 
 
 class RetryConfig(BaseModel):
@@ -74,6 +70,17 @@ class ModelConfig(BaseModel):
     supports_audio_input: bool | None = None
     supports_video_input: bool | None = None
 
+    def reply_limit(self, configured: int) -> int:
+        return min(
+            max(1, self.context_window // 2),
+            resolve_reply_output_tokens(
+                request_cap=None,
+                operator_cap=self.args.get("max_tokens"),
+                configured=configured,
+                model_limit=None,
+            ),
+        )
+
     @field_validator("api_key", mode="before")
     @classmethod
     def _coerce_api_key(cls, v: object) -> object:
@@ -86,29 +93,6 @@ class ModelConfig(BaseModel):
         if not provider:
             raise ValueError("ModelConfig.provider must be a non-empty string")
         return provider
-
-
-def model_streams_completion(
-    models: Mapping[str, ModelConfig],
-    *,
-    model_id: str | None,
-    default_model_id: str,
-) -> bool:
-    """Whether this Step's model streams, defaulting to the shipped ``True``.
-
-    A missing model id or an unknown id is treated as streaming: that is the
-    production default, and it is the conservative choice for the decision
-    mint (idle-only rather than a total wall clock that would kill a
-    healthy stream).
-    """
-
-    resolved = (model_id or default_model_id).strip()
-    if not resolved:
-        return True
-    model = models.get(resolved)
-    if model is None:
-        return True
-    return model.stream
 
 
 class SystemRuntimeConfig(Protocol):
@@ -125,16 +109,10 @@ class SystemRuntimeConfig(Protocol):
     def models(self) -> dict[str, ModelConfig]: ...
 
     @property
-    def strategy_kind(self) -> StrategyKind: ...
-
-    @property
     def context_budget_measured_factor(self) -> float: ...
 
     @property
     def context_budget_estimated_factor(self) -> float: ...
-
-    @property
-    def code_context_keep_steps(self) -> int: ...
 
     @property
     def observation_window(self) -> int: ...
@@ -144,9 +122,6 @@ class SystemRuntimeConfig(Protocol):
 
     @property
     def user_timezone(self) -> str | None: ...
-
-    @property
-    def provider_app_config(self) -> dict[str, dict[str, object]]: ...
 
     @property
     def public_base_url(self) -> str: ...

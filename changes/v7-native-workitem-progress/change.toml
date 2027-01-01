@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-workitem-progress"
+
+[change.source]
+kind = "human_direction"
+summary = "Retain WorkItem observation and real state-change progress invariants in native CodeRuns before Step retirement."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continuing the v7 Runtime refactor through retirement of the legacy execution path on the trial branch."
+
+[change.contract]
+version = 1
+approved_base = "0911f2dff7e9dbf04c6696026e23c37bae89e357" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Repeated WorkItem state observations do not keep a native inference's code tool open, and an actual WorkItem transition restarts its progress window."
+acceptance = ["A real Host completes a WorkItem, observes its terminal state repeatedly without mutating Operations, and reaches the configured no-progress closure.", "A real Host observes an active WorkItem repeatedly, commits a successful completion, and records the reset progress verdict and the new phase while keeping one inference."]
+
+[change.contract.autonomy]
+allowed = ["Exercise native WorkItem state and progress verdicts through real Host and provider boundaries, retaining the old Step tests. Repair a confirmed defect within this contract if required."]
+requires_confirmation = ["Changing unrelated WorkItem wake policies or the legacy Step-specific no-progress contract."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove the repeated-observation and committed-work-change boundaries on native CodeRuns."

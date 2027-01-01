@@ -1,13 +1,13 @@
 """Catalog observation and mutation share the Host prepared-effect authority."""
 
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_execution import bind_responsible, read_responsible
 from helpers.plugin_acquisition_context import context as acquisition_context
 from helpers.process_scratch import process_scratch_for_tests
 from perdura.abi.execution.context_operations import ContextCaller
@@ -47,23 +47,21 @@ from perdura.app.plugin.library import PreparedPluginRemoval, install_facts
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCases
 from perdura.app.plugin_scaffold import PluginScaffoldRequest, render_plugin_scaffold
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
-from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
+    LogPosition,
     OperationId,
     PluginContentDigest,
     PluginName,
     PluginVersion,
-    RunId,
 )
 
 
@@ -109,33 +107,19 @@ def fixture(tmp_path: Path, level: PermissionLevel | None):
             ),
         )
     )
-    state = bind_responsible(
-        ContextState(
-            record=ContextRecord(
-                context_id=owner,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title="Owner",
-                goal="",
-                declarations=ContextDeclarations(
-                    permissions=PermissionConfiguration(rules=rules)
-                ),
-            ),
-        )
-    )
-    lineage = ContextLineage(nodes=(state.record,))
-    caller = ContextCaller(
-        context_id=owner, run_id=RunId("run"), operation_id=OperationId("plugin")
-    )
-    state = admit_run(
-        state,
-        RunInvocation(
-            context_id=owner, run_id=caller.run_id, operation_id=OperationId("invoke")
+    record = ContextRecord(
+        context_id=owner,
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Owner",
+        instructions="",
+        declarations=ContextDeclarations(
+            permissions=PermissionConfiguration(rules=rules)
         ),
-        lineage,
-        configuration=resolve_context(lineage),
-        responsible=read_responsible(state),
-        system_recovery_ceiling=3,
+    )
+    lineage = ContextLineage(nodes=(record,))
+    caller = ContextCaller(
+        context_id=owner, run_id=None, operation_id=OperationId("plugin")
     )
     source = CurrentLineage(lineage)
     live = ContextLivePermissions(owner, source)
@@ -157,11 +141,12 @@ def fixture(tmp_path: Path, level: PermissionLevel | None):
         filesystem_ownership=(),
     )
     contexts = MagicMock()
-    contexts.resident_state.return_value = state
+    contexts.now_at_once.return_value = ContextNow(
+        position=LogPosition(0), record=record
+    )
     configurations = MagicMock(require_context_access=AsyncMock())
     lower = MagicMock(
         agent_list=AsyncMock(return_value={"packages": []}),
-        agent_search_external=AsyncMock(return_value={"sources": [], "candidates": []}),
         agent_remove_prepared=AsyncMock(return_value={"status": "removed"}),
         prepare_agent_external_search=AsyncMock(
             return_value=SimpleNamespace(
@@ -218,13 +203,20 @@ async def test_catalog_read_is_required_before_target_metadata(
     tmp_path, level, operation, typed_request, method
 ):
     app, lower, context, caller, projection = fixture(tmp_path, level)
-    prepared = await app.prepare(
+    preparing = partial(
+        app.prepare,
         operation=operation,
         request=typed_request,
         caller=caller,
         ctx=context,
         filesystem_projection=projection,
     )
+    if level is PermissionLevel.NONE:
+        with pytest.raises(PermissionError):
+            await preparing()
+        getattr(lower, method).assert_not_called()
+        return
+    prepared = await preparing()
     try:
         if operation is PluginOperation.LIST:
             assert await prepared.invoke(context) == {"packages": []}
@@ -328,11 +320,9 @@ async def test_current_catalog_none_refuses_an_already_prepared_effect(
             ),
         )
     )
-    if operation is PluginOperation.LIST:
-        assert await prepared.invoke(context) == {"packages": []}
-    else:
-        assert await prepared.invoke(context) == {"status": "removed"}
-        lower.agent_remove_prepared.assert_awaited()
+    with pytest.raises(PermissionError):
+        await prepared.invoke(context)
+    lower.agent_remove_prepared.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -498,31 +488,12 @@ async def test_local_install_uses_the_captured_package_binding_before_mutation(
             capture_agent_plugin_source=AsyncMock(side_effect=capture),
             agent_install_captured=AsyncMock(return_value={"status": "installed"}),
         )
-        state = bind_responsible(
-            ContextState(
-                record=policy.record,
-            )
-        )
-        policy.record = state.record
-        resolved = await policy.lineage(context.context_id)
-        state = admit_run(
-            state,
-            RunInvocation(
-                context_id=context.context_id,
-                run_id=context.run_id,
-                operation_id=OperationId("native-package-invocation"),
-            ),
-            resolved,
-            configuration=resolve_context(resolved),
-            responsible=read_responsible(state),
-            system_recovery_ceiling=3,
-        )
 
         class AdmittedContext:
-            def resident_state(self, context_id):
-                if context_id != state.record.context_id:
+            def now_at_once(self, context_id):
+                if context_id != policy.record.context_id:
                     raise ValueError("The fixture owns another Context")
-                return state.model_copy(update={"record": policy.record})
+                return ContextNow(position=LogPosition(0), record=policy.record)
 
         app = PluginAgentUseCases(
             lower,

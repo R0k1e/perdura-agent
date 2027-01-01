@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "v7-small-fixes"
+
+[change.source]
+kind = "human_direction"
+summary = "Four small fixes to the v7 Runtime decided by the repository owner on 2026-12-24."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized the four fixes in this record: no semantic check of WorkItem results, subscriptions that outlive an instructions revision, no-inference evidence for subscription actions, and clearer sandbox refusals."
+
+[change.contract]
+version = 1
+approved_base = "4805c37e2ee863e9ec38afbc2ffd4d8d2c2f106f" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "WorkItem completion checks only the declared returns schema and the size bound; the Runtime judges no result content."
+acceptance = ["A completion holding filler text succeeds when it matches returns; a schema mismatch and an oversized value are refused."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A subscription stays active across an instructions revision until it is cancelled."
+acceptance = ["Message and timer subscriptions registered before a revision run their action after it."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A subscription action that succeeds wakes no inference for timer, file and webhook sources."
+acceptance = ["Real-Host tests fire each source and observe the action run and no further model request."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Sandbox refusals for process creation, top-level return and Host storage say what to do instead."
+acceptance = ["Unit tests show each refusal names the sanctioned calls or states that no path reaches the storage."]
+
+[change.contract.autonomy]
+allowed = ["Change product code, docs, tests and the decision log needed for these outcomes"]
+requires_confirmation = ["Changing a persisted format incompatibly"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Change each existing owner, extend its tests and reconcile the architecture pages and the decision constraint."

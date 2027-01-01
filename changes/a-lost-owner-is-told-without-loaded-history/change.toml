@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-lost-owner-is-told-without-loaded-history"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: telling a delegator that an owner of its work is lost assumed its Inbox history was loaded, so an idle or just opened Context lost its observers instead."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Authorized fixing the reads that fail when a Context's history is not loaded, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "6cbd0fdaccf74b30fee7d9bd82f359024e2591a6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A delegator that holds only its current state is told once that an owner of its open delegation is lost, and its observers keep running."
+acceptance = ["After a Host start that quarantines an owner, an idle delegator reads the loss without any other message.", "A loss told before a restart is not told again, for a closed, deleted and quarantined owner.", "Each test case that covers a repaired read fails without the change."]
+
+[change.contract.autonomy]
+allowed = ["Choose how an earlier loss is found without the history", "Extend the existing test of a lost Workspace"]
+requires_confirmation = ["A storage format change", "A change of Agent-visible behaviour beyond the stated outcome"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the stopped observers on a real Host, then find earlier losses by input name and read their bodies from the log."

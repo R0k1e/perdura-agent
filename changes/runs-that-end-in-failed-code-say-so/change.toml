@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "runs-that-end-in-failed-code-say-so"
+
+[change.source]
+kind = "human_direction"
+summary = "Member of the architecture consolidation plan approved 2026-12-23/24: tests whose last program fails on purpose follow the helper that reports such a program."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-24
+statement = "Covered by the approved architecture consolidation plan as a repair of its tests; no separate approval was recorded."
+
+[change.contract]
+version = 1
+approved_base = "1cbecf3a4f68bff1fa3b96278a5829518c7ff356" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A test whose last program fails on purpose says so, and any other run with an unfinished last program still reads as failed."
+acceptance = ["The tests of repeated failed code pass and state that their last program fails.", "The statement is refused when the last program finished.", "Every test file that reads a run's end through the helper and holds a program that fails has been run."]
+
+[change.contract.autonomy]
+allowed = ["Choose the interfaces and names of test helpers"]
+requires_confirmation = ["Any product change", "Reading a run with an unfinished last program as returned by default"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Let a test read how the inference ended after a program that fails on purpose, and use it where the program fails on purpose."

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import os
 import re
 import socket
@@ -14,7 +15,9 @@ from pathlib import Path
 
 import pytest
 from hypothesis import settings as hypothesis_settings
+from loguru import logger
 from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
+from perdura.infra import update_surface
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.plugin.builtin_declaration_documents import (
     write_builtin_declaration_documents,
@@ -26,7 +29,6 @@ from perdura.primitive.identity_span import CROSS_CHECK_INCREMENTAL_STATE_ENV
 configure_host_sdk_environment()
 
 _KEYRING_ISOLATION_EXEMPT_MARKERS = frozenset({"network"})
-_CONTRACT_FAMILY_MARKER = "contract_family"
 _INTEGRATION_PATH_PARTS = ("tests", "integration")
 _ASSET_REPORT_ENV = "PERDURA_INTEGRATION_ASSET_REPORT_DIR"
 
@@ -47,6 +49,8 @@ _RELEASE_INPUT_AUTHORITY = (
 _VALIDATION_SCRIPT_ROOT = _RELEASE_INPUT_AUTHORITY.parent
 if str(_VALIDATION_SCRIPT_ROOT) not in sys.path:
     sys.path.insert(0, str(_VALIDATION_SCRIPT_ROOT))
+
+pytest_plugins = ("waiting_stacks",)
 
 
 def _load_release_input_authority():
@@ -81,6 +85,17 @@ _release_input = _load_release_input_authority()
 # Before any fixture runs: this process and every child it launches use a home
 # of their own, so no test can read the developer's logins or Keychain.
 importlib.import_module("isolated_user_home").isolate_test_process_home(os.environ)
+# Nor can one start the installed Tailscale, whatever path names it.
+importlib.import_module("installed_tailscale").refuse_to_start_installed_tailscale(
+    os.environ
+)
+# Nor does any of them leave this machine, unless the test says so by its marker.
+sys.path.insert(0, str(_VALIDATION_SCRIPT_ROOT / "outside_network"))
+_refuse_outside = importlib.import_module("refuse_outside")
+_OUTSIDE_RECORD = Path(os.environ["HOME"]) / "outside-attempts.jsonl"
+_refuse_outside.hold_processes_to_this_machine(os.environ, _OUTSIDE_RECORD)
+_refuse_outside.refuse_to_go_outside()
+_OUTSIDE_MARKERS = ("network", "environment_install", "platform_package_manager")
 # The gate's prebuild links the same run root, so both use one authority.
 _schedule_weights = importlib.import_module("schedule_weights")
 _SCHEDULE_WEIGHTS_INI = "schedule_weights"
@@ -171,16 +186,6 @@ def pytest_collection_modifyitems(
             excluded = set(deselected)
             items[:] = [item for item in items if item not in excluded]
             config.hook.pytest_deselected(items=deselected)
-    for item in items:
-        if not _is_integration_item(item):
-            continue
-        families = tuple(item.iter_markers(_CONTRACT_FAMILY_MARKER))
-        if len(families) != 1 or len(families[0].args) != 1:
-            raise pytest.UsageError(
-                "location=conftest.py:pytest_collection_modifyitems "
-                "cause=integration node must declare exactly one contract family "
-                f"context=node_id={item.nodeid} markers={len(families)}"
-            )
     # Run after pytest has grouped parametrized fixtures, or that grouping
     # would replace the measured dispatch order.
     # xdist sets `loadgroup` on each worker of a `--dist loadgroup` run, whose
@@ -268,13 +273,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     for item in session.items:
         if not _is_integration_item(item):
             continue
-        family = next(item.iter_markers(_CONTRACT_FAMILY_MARKER))
-        inventory.append(
-            {
-                "node_id": item.nodeid,
-                "family": str(family.args[0]),
-            }
-        )
+        inventory.append({"node_id": item.nodeid})
     destination = Path(report_root) / f"inventory-{os.getpid()}.jsonl"
     destination.write_text(
         "".join(json.dumps(item, sort_keys=True) + "\n" for item in inventory),
@@ -290,11 +289,9 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[object]):
     report_root = os.environ.get(_ASSET_REPORT_ENV)
     if report_root is None or report.when != "call" or not _is_integration_item(item):
         return
-    family = next(item.iter_markers(_CONTRACT_FAMILY_MARKER))
     group = next(item.iter_markers("xdist_group"), None)
     payload = {
         "node_id": item.nodeid,
-        "family": str(family.args[0]),
         "group": None if group is None else str(group.args[0]),
         "seconds": report.duration,
     }
@@ -360,6 +357,68 @@ hypothesis_settings.register_profile("perdura", deadline=None)
 hypothesis_settings.load_profile("perdura")
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Let a test whose marker says that its work is outside leave this machine."""
+
+    if any(item.get_closest_marker(name) for name in _OUTSIDE_MARKERS):
+        os.environ[_refuse_outside.ALLOWED_ENV] = "1"
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown() -> Iterator[None]:
+    """Fail a test that tried to leave this machine.
+
+    Read after every fixture has ended: a fixture may attempt it as well, and
+    what a test replaced, such as a function of `os`, is itself again.
+    """
+
+    try:
+        return (yield)
+    finally:
+        os.environ.pop(_refuse_outside.ALLOWED_ENV, None)
+        attempts = _refuse_outside.take_attempts(_OUTSIDE_RECORD)
+        if attempts:
+            pytest.fail(
+                "a test may not go outside this machine:\n"
+                + "\n".join(json.dumps(attempt, indent=1) for attempt in attempts),
+                pytrace=False,
+            )
+
+
+class _NothingPublished:
+    """GitHub's answer for a product without a release, given on this machine."""
+
+    status = 404
+
+    def __init__(self, _host: str, timeout: int) -> None:
+        del timeout
+
+    def request(self, method: str, path: str, *, headers: dict[str, str]) -> None:
+        del method, path, headers
+
+    def getresponse(self) -> _NothingPublished:
+        return self
+
+    def read(self) -> bytes:
+        return b"{}"
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _release_lookup_stays_here() -> Iterator[None]:
+    """Every opened Dashboard page asks its Host for the latest release.
+
+    A test about releases replaces this answer with its own.
+    """
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(update_surface, "HTTPSConnection", _NothingPublished)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_perdura_instance_dir(
     request: pytest.FixtureRequest,
@@ -372,6 +431,42 @@ def _isolate_perdura_instance_dir(
     ):
         return
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / ".perdura"))
+
+
+@pytest.fixture(autouse=True)
+def _process_logging_ends_with_its_test() -> Iterator[None]:
+    """Give the next test the logging that stood before this one.
+
+    A CLI call inside the test process sets up the logging of a whole process:
+    it binds Loguru to this test's stderr, which is closed afterwards, changes
+    the shape of every record, and sends the libraries' records to Loguru. The
+    handlers pytest keeps on the root logger are its own and stay.
+    """
+
+    root = logging.getLogger()
+    level = root.level
+    libraries = [
+        (named, list(named.handlers), named.level, named.propagate)
+        for named in tuple(root.manager.loggerDict.values())
+        if isinstance(named, logging.Logger)
+    ]
+    yield
+    installed = [
+        handler
+        for handler in root.handlers
+        if type(handler).__module__.startswith("perdura.")
+    ]
+    if not installed:
+        return
+    # Loguru starts with one plain handler on stderr and an unchanged record.
+    logger.configure(handlers=[{"sink": sys.stderr}], patcher=lambda _record: None)
+    for handler in installed:
+        root.removeHandler(handler)
+    root.setLevel(level)
+    for named, handlers, named_level, propagate in libraries:
+        named.handlers[:] = handlers
+        named.setLevel(named_level)
+        named.propagate = propagate
 
 
 _SHIPPED_SPARES = SpareSandboxProcesses.__init__
@@ -445,13 +540,13 @@ def tmp_path(
 ) -> Iterator[Path]:
     """Pytest's `tmp_path`, whose teardown does not wait for the removal.
 
-    The directory and its name are pytest's own, and so is which trees are
-    kept: a tree is reclaimed exactly when `tmp_path_retention_policy` would
+    Its name is given once in this worker, unlike pytest's own. Which trees are
+    kept is pytest's choice: a tree is reclaimed exactly when `tmp_path_retention_policy` would
     have removed it, and a failed test's tree stays where it was.
     """
 
-    name = re.sub(r"[\W]", "_", request.node.name)[:30]
-    path = tmp_path_factory.mktemp(name, numbered=True)
+    name = scratch_tree_deleter.unused_name(re.sub(r"[\W]", "_", request.node.name))
+    path = tmp_path_factory.mktemp(name, numbered=False)
     yield path
     phases = request.node.stash.get(_PHASE_PASSED, {})
     if _scratch_tree_deletion.reclaims_test_tree(
@@ -531,9 +626,3 @@ def _cross_check_incremental_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """
 
     monkeypatch.setenv(CROSS_CHECK_INCREMENTAL_STATE_ENV, "1")
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    # The validation scripts are on the path only after this module started;
-    # the collector registers itself only when a gate asked for observation.
-    importlib.import_module("test_impact_collector").register(config)

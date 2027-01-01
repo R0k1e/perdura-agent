@@ -23,6 +23,9 @@ toi = "toi"
 extend-ignore-re = [
   "\\b[0-9a-f]*[0-9][0-9a-f]*\\b",
   "\\bresp_[0-9a-f]+\\b",
+  # A Perdura entity id — a Message, an entry, a CodeRun, a Context — is a
+  # one-letter kind, an underscore and twelve random base-32 characters.
+  "\\b[a-z]_[a-z2-7]{12}\\b",
 ]
 
 [default.extend-identifiers]
@@ -46,4 +49,8 @@ DIRECTORYS = "DIRECTORYS"
 
 [files]
 # ISPDB hostnames and domain names are upstream data.
-extend-exclude = ["packages/perdura/src/perdura/plugins/builtin/email/ispdb_snapshot.json"]
+extend-exclude = [
+  "packages/perdura/src/perdura/plugins/builtin/email/ispdb_snapshot.json",
+  # Random revision tokens a released build stored.
+  "packages/perdura/tests/fixtures/persisted/released_secrets_1/instance/secrets/",
+]

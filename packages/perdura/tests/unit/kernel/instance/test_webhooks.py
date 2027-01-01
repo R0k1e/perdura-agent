@@ -1,25 +1,20 @@
 from __future__ import annotations
 
 import pytest
+from helpers.instance_rows import after_commands, instance_rows, run_command
 from helpers.instance_state import (
     build_empty_instance_state,
 )
+from perdura.abi.notice.message import Message
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.security import SecretBindingMetadata
-from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.scheduling.models import SubscriptionId
-from perdura.kernel.instance.definitions import (
-    build_instance_command_definitions,
-    build_instance_message_definitions,
-)
 from perdura.kernel.instance.webhook_delivery_state import (
     WebhookTargetId,
     WebhookTargetOutcome,
     WebhookTargetOutcomeStatus,
 )
 from perdura.kernel.instance.webhooks import (
-    MARK_WEBHOOK_DELIVERY_ROUTED,
-    REGISTER_WEBHOOK_ENDPOINT,
     InstanceWebhookState,
     MarkWebhookDeliveryRouted,
     ReceiveWebhookDelivery,
@@ -33,20 +28,8 @@ from perdura.kernel.instance.webhooks import (
     WebhookEventTarget,
     WebhookHeader,
     WebhookSecretRef,
-    decide_mark_webhook_delivery_routed,
-    decide_receive_webhook_delivery,
-    decide_record_webhook_target_outcome,
-    decide_register_webhook_endpoint,
-    decide_remove_webhook_endpoint,
-    reduce_webhook_message,
 )
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.definition_installation import (
-    compose_effective_message_definition_registry,
-)
-from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
-    CommandId,
     ContextId,
     MessageId,
     OccurredAt,
@@ -55,11 +38,15 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ValidationError
 
 
-def _effective_message_definitions():
-    effective, _installer = compose_effective_message_definition_registry(
-        build_instance_message_definitions()
-    )
-    return effective
+def _run(
+    state: InstanceWebhookState, data: BaseModel
+) -> tuple[InstanceWebhookState, tuple[Message, ...]]:
+    rows, facts = run_command(instance_rows(webhooks=state), data)
+    return rows.webhooks, facts
+
+
+def _after(state: InstanceWebhookState, data: BaseModel) -> InstanceWebhookState:
+    return _run(state, data)[0]
 
 
 def _config() -> WebhookEndpointConfig:
@@ -89,15 +76,7 @@ def _registered() -> InstanceWebhookState:
         message_id=MessageId("webhook-registered-1"),
         occurred_at=OccurredAt(1.0),
     )
-    return reduce_webhook_message(
-        InstanceWebhookState(),
-        decide_register_webhook_endpoint(command, InstanceWebhookState()),
-    )
-
-
-def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
-    del record, state
-    return False
+    return _after(InstanceWebhookState(), command)
 
 
 def test_endpoint_config_retains_only_opaque_secret_ref_and_typed_target() -> None:
@@ -140,24 +119,20 @@ def test_endpoint_registration_delivery_dedup_and_removal_replay() -> None:
         message_id=MessageId("webhook-delivery-1"),
         occurred_at=OccurredAt(2.0),
     )
-    message = decide_receive_webhook_delivery(delivery, registered)
-    delivered = reduce_webhook_message(registered, message)
+    delivered, (message,) = _run(registered, delivery)
 
     assert delivered.has_delivery(
         WebhookEndpointId("github-main"), WebhookDeliveryId("delivery-1")
     )
     with pytest.raises(ValueError, match="already committed"):
-        decide_receive_webhook_delivery(delivery, delivered)
+        _after(delivered, delivery)
 
     removal = RemoveWebhookEndpoint(
         endpoint_id=WebhookEndpointId("github-main"),
         message_id=MessageId("webhook-removed-1"),
         occurred_at=OccurredAt(3.0),
     )
-    removed = reduce_webhook_message(
-        delivered,
-        decide_remove_webhook_endpoint(removal, delivered),
-    )
+    removed = _after(delivered, removal)
     assert removed.endpoint(WebhookEndpointId("github-main")) is None
     assert removed.deliveries == ()
 
@@ -174,8 +149,7 @@ def test_delivery_without_provider_id_is_recorded_but_not_deduplicated() -> None
         occurred_at=OccurredAt(2.0),
     )
 
-    first = decide_receive_webhook_delivery(delivery, registered)
-    reduced = reduce_webhook_message(registered, first)
+    reduced, (first,) = _run(registered, delivery)
 
     assert len(reduced.deliveries) == 1
     assert reduced.deliveries[0].delivery.delivery_id is None
@@ -184,7 +158,8 @@ def test_delivery_without_provider_id_is_recorded_but_not_deduplicated() -> None
 
 def test_target_outcome_and_delivery_completion_are_replayed() -> None:
     registered = _registered()
-    received = decide_receive_webhook_delivery(
+    pending, (received,) = _run(
+        registered,
         ReceiveWebhookDelivery(
             endpoint_id=WebhookEndpointId("github-main"),
             delivery_id=None,
@@ -194,9 +169,8 @@ def test_target_outcome_and_delivery_completion_are_replayed() -> None:
             message_id=MessageId("received-1"),
             occurred_at=OccurredAt(2.0),
         ),
-        registered,
     )
-    pending = reduce_webhook_message(registered, received)
+
     assert pending.deliveries[0].routed_message_id is None
     outcome = WebhookTargetOutcome(
         target_id=WebhookTargetId("context-1:subscription-1"),
@@ -205,16 +179,15 @@ def test_target_outcome_and_delivery_completion_are_replayed() -> None:
         error_type="RuntimeError",
         error_message="Downstream webhook target submission failed.",
     )
-    outcome_message = decide_record_webhook_target_outcome(
+    with_outcome, (outcome_message,) = _run(
+        pending,
         RecordWebhookTargetOutcome(
             received_message_id=received.meta.id,
             outcome=outcome,
             message_id=MessageId("target-outcome-1"),
             occurred_at=OccurredAt(2.5),
         ),
-        pending,
     )
-    with_outcome = reduce_webhook_message(pending, outcome_message)
 
     routed_command = MarkWebhookDeliveryRouted(
         received_message_id=received.meta.id,
@@ -222,51 +195,28 @@ def test_target_outcome_and_delivery_completion_are_replayed() -> None:
         message_id=MessageId("routed-1"),
         occurred_at=OccurredAt(3.0),
     )
-    routed_message = decide_mark_webhook_delivery_routed(routed_command, with_outcome)
-    routed = reduce_webhook_message(with_outcome, routed_message)
+    routed, (routed_message,) = _run(with_outcome, routed_command)
 
     assert routed.deliveries[0].routed_message_id == MessageId("routed-1")
     assert routed.deliveries[0].effect_count == 2
     assert routed.deliveries[0].target_outcomes == (outcome,)
     assert routed.deliveries[0].delivery.payload is None
 
-    definitions = build_instance_command_definitions(
-        message_definitions=_effective_message_definitions(),
-        resource_integrity_validator=_resource_invalid,
-    )
-    assert definitions.resolve(MARK_WEBHOOK_DELIVERY_ROUTED).name == (
-        MARK_WEBHOOK_DELIVERY_ROUTED
-    )
 
-
-def test_instance_definition_registry_reduces_webhook_slice_only() -> None:
-    commands = build_instance_command_definitions(
-        message_definitions=_effective_message_definitions(),
-        resource_integrity_validator=_resource_invalid,
-    )
-    messages = build_instance_message_definitions()
+def test_registering_an_endpoint_changes_no_other_object() -> None:
     initial = build_empty_instance_state()
-    registration = RegisterWebhookEndpoint(
-        config=_config(),
-        message_id=MessageId("definition-webhook-registered"),
-        occurred_at=OccurredAt(5.0),
-    )
-    message = commands.decide(
-        Command(
-            command_id=CommandId("definition-webhook-register"),
-            name=REGISTER_WEBHOOK_ENDPOINT,
-            data=registration,
-        ),
+    after = after_commands(
         initial,
-    )[0]
-    reduced_base = messages.resolve_current(message.meta.name).reducer(initial, message)
-    reduced = InstanceState.model_validate(
-        reduced_base.model_dump(mode="python", round_trip=True)
+        RegisterWebhookEndpoint(
+            config=_config(),
+            message_id=MessageId("definition-webhook-registered"),
+            occurred_at=OccurredAt(5.0),
+        ),
     )
 
-    assert reduced.webhooks.endpoint(WebhookEndpointId("github-main")) is not None
-    assert reduced.contexts == initial.contexts
-    assert reduced.settings == initial.settings
+    assert after.webhooks.endpoint(WebhookEndpointId("github-main")) is not None
+    assert after.contexts == initial.contexts
+    assert after.settings == initial.settings
 
 
 def _owned_config(
@@ -297,24 +247,21 @@ def test_owned_endpoint_name_is_unique_per_context() -> None:
         message_id=MessageId("owned-registered-1"),
         occurred_at=OccurredAt(1.0),
     )
-    state = reduce_webhook_message(
-        InstanceWebhookState(),
-        decide_register_webhook_endpoint(first, InstanceWebhookState()),
-    )
+    state = _after(InstanceWebhookState(), first)
     second = RegisterWebhookEndpoint(
         config=_owned_config(endpoint_id="owned-2"),
         message_id=MessageId("owned-registered-2"),
         occurred_at=OccurredAt(2.0),
     )
     with pytest.raises(ValueError, match="name is taken"):
-        decide_register_webhook_endpoint(second, state)
+        _after(state, second)
 
     other_context = RegisterWebhookEndpoint(
         config=_owned_config(endpoint_id="owned-other", context_id="context-2"),
         message_id=MessageId("owned-registered-other"),
         occurred_at=OccurredAt(3.0),
     )
-    decide_register_webhook_endpoint(other_context, state)
+    _after(state, other_context)
 
 
 def test_owned_endpoint_count_is_limited_per_context() -> None:
@@ -326,9 +273,7 @@ def test_owned_endpoint_count_is_limited_per_context() -> None:
             occurred_at=OccurredAt(float(index + 1)),
             owner_endpoint_limit=2,
         )
-        state = reduce_webhook_message(
-            state, decide_register_webhook_endpoint(command, state)
-        )
+        state = _after(state, command)
     overflow = RegisterWebhookEndpoint(
         config=_owned_config(name="orders-2", endpoint_id="owned-2"),
         message_id=MessageId("owned-limit-2"),
@@ -336,24 +281,22 @@ def test_owned_endpoint_count_is_limited_per_context() -> None:
         owner_endpoint_limit=2,
     )
     with pytest.raises(ValueError, match="owner endpoint limit"):
-        decide_register_webhook_endpoint(overflow, state)
+        _after(state, overflow)
 
 
 def test_routed_deliveries_drop_payload_and_are_bounded() -> None:
-    registered = reduce_webhook_message(
+    registered = _after(
         InstanceWebhookState(),
-        decide_register_webhook_endpoint(
-            RegisterWebhookEndpoint(
-                config=_config(),
-                message_id=MessageId("bound-registered"),
-                occurred_at=OccurredAt(1.0),
-            ),
-            InstanceWebhookState(),
+        RegisterWebhookEndpoint(
+            config=_config(),
+            message_id=MessageId("bound-registered"),
+            occurred_at=OccurredAt(1.0),
         ),
     )
     state = registered
     for index in range(3):
-        received = decide_receive_webhook_delivery(
+        pending, (received,) = _run(
+            state,
             ReceiveWebhookDelivery(
                 endpoint_id=WebhookEndpointId("github-main"),
                 delivery_id=WebhookDeliveryId(f"delivery-{index}"),
@@ -363,10 +306,10 @@ def test_routed_deliveries_drop_payload_and_are_bounded() -> None:
                 message_id=MessageId(f"received-{index}"),
                 occurred_at=OccurredAt(float(index + 2)),
             ),
-            state,
         )
-        pending = reduce_webhook_message(state, received)
-        routed = decide_mark_webhook_delivery_routed(
+
+        state, (routed,) = _run(
+            pending,
             MarkWebhookDeliveryRouted(
                 received_message_id=received.meta.id,
                 effect_count=0,
@@ -374,9 +317,7 @@ def test_routed_deliveries_drop_payload_and_are_bounded() -> None:
                 occurred_at=OccurredAt(float(index + 2.5)),
                 delivery_record_limit=2,
             ),
-            pending,
         )
-        state = reduce_webhook_message(pending, routed)
 
     assert len(state.deliveries) == 2
     assert all(record.delivery.payload is None for record in state.deliveries)

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-mailbox-tests"
+
+[change.source]
+kind = "human_direction"
+summary = "Continue implementing the v7 Runtime convergence plan and migrate the non-IM and non-email Mailbox tests assigned to M4b in the P7 retirement plan."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-21
+statement = "Authorized continued parallel implementation of the existing v7 plan on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "37c93fdccc2feb943123c57be98b496548e2919c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Non-IM and non-email tests of Mailbox-era behavior exercise the corresponding native CodeRun, Subscription, Inbox and Message semantics."
+acceptance = ["Each retained behavior is driven by native code through the existing public boundary; message attribution, event consumption, cancellation, and outcomes keep their existing positive and negative evidence. Obsolete Step-only behavior is identified for retirement."]
+
+[change.contract.autonomy]
+allowed = ["Migrate non-IM and non-email test scripts and their observations, preserve existing evidence, and use the shared native test helpers."]
+requires_confirmation = ["Changing a v7 architectural decision or dropping evidence for a retained behavior."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Classify Mailbox cases by behavior, replace Step-based scenarios with native public scenarios, and validate the changed files."

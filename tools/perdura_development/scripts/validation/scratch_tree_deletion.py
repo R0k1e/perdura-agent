@@ -28,6 +28,9 @@ from pathlib import Path
 
 TreeRemover = Callable[[Path], None]
 
+# Long enough to name the test; a socket path below the tree has little room.
+_TREE_NAME_CHARACTERS = 31
+
 _REMOVE_TREE_PROGRAM = (
     "import os, shutil, sys\n"
     "for directory, _, _ in os.walk(sys.argv[1]):\n"
@@ -122,14 +125,26 @@ class BackgroundTreeDeleter:
         self._waiting: deque[Path] = deque()
         self._outstanding = 0
         self._draining = False
-        self._failure: BaseException | None = None
+        self._failures: list[Exception] = []
         self._names = itertools.count()
+        self._given = itertools.count()
         self._thread = threading.Thread(
             target=self._remove_waiting_trees,
             name="scratch-tree-deleter",
             daemon=True,
         )
         self._thread.start()
+
+    def unused_name(self, name: str) -> str:
+        """A name for a tree, `name` and a number this worker gives only once.
+
+        A discarded tree leaves its path free, and pytest's own numbering would
+        give it to the next test of the same name. What the process still holds
+        under that path, such as the failed close of a store, would reach it.
+        """
+
+        number = f"-{next(self._given)}"
+        return name[: _TREE_NAME_CHARACTERS - len(number)] + number
 
     def discard(self, tree: Path) -> bool:
         """Take `tree` off its path and return whether the path is now free.
@@ -143,7 +158,6 @@ class BackgroundTreeDeleter:
         if not _lexists(tree):
             return True
         with self._condition:
-            self._raise_failure()
             if self._draining:
                 raise RuntimeError(
                     "scratch_tree_deletion.BackgroundTreeDeleter.discard: the "
@@ -167,7 +181,12 @@ class BackgroundTreeDeleter:
         return not _lexists(tree)
 
     def drain(self) -> None:
-        """Remove every pending tree and the pending directory, then stop."""
+        """Remove every pending tree and the pending directory, then stop.
+
+        A tree waits here after its test has ended, so a failed removal is
+        raised once, at the end, and names its tree. A test that happens to end
+        next keeps its own result.
+        """
 
         with self._condition:
             self._draining = True
@@ -175,11 +194,13 @@ class BackgroundTreeDeleter:
         self._thread.join()
         if self._pending_root.exists():
             if any(self._pending_root.iterdir()):
-                self._remove_tree(self._pending_root)
+                self._remove(self._pending_root)
             else:
                 self._pending_root.rmdir()
-        with self._condition:
-            self._raise_failure()
+        if self._failures:
+            raise ExceptionGroup(
+                f"{len(self._failures)} scratch tree removals failed", self._failures
+            )
 
     def _remove_waiting_trees(self) -> None:
         while True:
@@ -189,23 +210,19 @@ class BackgroundTreeDeleter:
                 if not self._waiting:
                     return
                 tree = self._waiting.popleft()
-            try:
-                self._remove_tree(tree)
-            except BaseException as error:
-                with self._condition:
-                    self._failure = error
-                    self._outstanding -= 1
-                return
+            self._remove(tree)
             self._settle_one()
+
+    def _remove(self, tree: Path) -> None:
+        try:
+            self._remove_tree(tree)
+        except Exception as error:
+            error.add_note(f"tree={os.fspath(tree)!r}")
+            self._failures.append(error)
 
     def _settle_one(self) -> None:
         with self._condition:
             self._outstanding -= 1
-
-    def _raise_failure(self) -> None:
-        failure = self._failure
-        if failure is not None:
-            raise failure
 
 
 __all__ = [

@@ -4,7 +4,7 @@ from enum import StrEnum
 
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import ContextId, OccurredAt
-from pydantic import BaseModel, ConfigDict, RootModel
+from pydantic import BaseModel, ConfigDict
 
 
 class NodeKind(StrEnum):
@@ -29,10 +29,6 @@ class FileContent(BaseModel):
     media_type: str
 
 
-class FileTreeNodeListResponse(RootModel[tuple[FileTreeNode, ...]]):
-    model_config = ConfigDict(frozen=True)
-
-
 class FilesystemTreeView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
@@ -44,6 +40,5 @@ class FilesystemTreeView(BaseModel):
 __all__ = [
     "FileContent",
     "FileTreeNode",
-    "FileTreeNodeListResponse",
     "NodeKind",
 ]

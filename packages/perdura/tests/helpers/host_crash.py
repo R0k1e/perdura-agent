@@ -34,7 +34,19 @@ def _run_worker(
         connection.close()
 
 
-async def kill_host_at_cut(worker: HostCrashWorker, root: Path, cut: str) -> bytes:
+async def kill_host_at_cut(
+    worker: HostCrashWorker,
+    root: Path,
+    cut: str,
+    *,
+    kill_first: Callable[[bytes], None] | None = None,
+) -> bytes:
+    """Kill a held Host and return its evidence.
+
+    ``kill_first`` reads that evidence and kills another process just before the
+    Host. The Host is held, so it cannot answer that death before its own.
+    """
+
     context = multiprocessing.get_context("spawn")
     receiving, sending = context.Pipe(duplex=False)
     process = context.Process(target=_run_worker, args=(worker, root, sending, cut))
@@ -47,6 +59,8 @@ async def kill_host_at_cut(worker: HostCrashWorker, root: Path, cut: str) -> byt
             )
         assert payload.startswith(b"cut:"), payload.decode(errors="replace")
         assert process.is_alive()
+        if kill_first is not None:
+            kill_first(payload.removeprefix(b"cut:"))
         process.kill()
         await anyio.to_thread.run_sync(process.join, 10)
         assert process.exitcode == -signal.SIGKILL

@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Request
 from perdura.api.http.boundary import invoke_application, request_call_context
+from perdura.api.http.dashboard.inference_address import InferenceQueryAddress
 from perdura.api.http.deps import ApplicationServicesDep, DashboardMutationContextDep
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
 from perdura.app.application_boundary import BoundarySourcePlane
@@ -11,7 +12,7 @@ from perdura.contracts.dashboard.context_plugins import (
     DashboardContextPluginConfigView,
     DashboardContextPluginListView,
 )
-from perdura.primitive.identities import ContextId, PluginName, RunId
+from perdura.primitive.identities import ContextId, PluginName
 
 router = APIRouter(
     prefix="/ui-api/v1/contexts", responses=APPLICATION_PROBLEM_RESPONSES
@@ -27,11 +28,12 @@ async def context_plugins(
     request: Request,
     context_id: str,
     services: ApplicationServicesDep,
-    run_id: RunId | None = None,
+    inference_id: InferenceQueryAddress,
 ) -> DashboardContextPluginListView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
-        request, services.context_plugins.list(call, ContextId(context_id), run_id)
+        request,
+        services.context_plugins.list(call, ContextId(context_id), inference_id),
     )
 
 
@@ -45,13 +47,13 @@ async def context_plugin_config(
     context_id: str,
     name: str,
     services: ApplicationServicesDep,
-    run_id: RunId | None = None,
+    inference_id: InferenceQueryAddress,
 ) -> DashboardContextPluginConfigView:
     call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
     return await invoke_application(
         request,
         services.context_plugins.read(
-            call, ContextId(context_id), PluginName(name), run_id
+            call, ContextId(context_id), PluginName(name), inference_id
         ),
     )
 

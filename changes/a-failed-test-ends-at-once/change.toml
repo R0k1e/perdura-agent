@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-failed-test-ends-at-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Six tests let a waiting thread or Actor go only where they succeed. When one of them fails, it ends after 300 seconds, or hangs until the limit of a test ends the whole process and with it the results of the other tests."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the core closure these tests belong to. On 2026-12-27 the coordinating Agent, not the owner, asked for this repair."
+
+[change.contract]
+version = 1
+approved_base = "40d1f38916f26f806a747566dab4e3a9555b0180" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each of the six tests ends at once when one of its checks fails."
+acceptance = ["With a failure put behind its last check, each test fails within seconds and names that failure.", "No expectation of a test is changed."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the wait is let go"]
+requires_confirmation = ["Changing what a test expects"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Let the wait go in a finally block."

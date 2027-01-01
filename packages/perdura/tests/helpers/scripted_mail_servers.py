@@ -90,8 +90,8 @@ class TlsMaterial:
         return context
 
 
-def create_tls_material(root: Path, host: str) -> TlsMaterial:
-    """Issue a private CA and one server certificate valid for ``host``."""
+def create_tls_material(root: Path, *hosts: str) -> TlsMaterial:
+    """Issue a private CA and one server certificate valid for ``hosts``."""
 
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC)
@@ -129,19 +129,21 @@ def create_tls_material(root: Path, host: str) -> TlsMaterial:
         .sign(ca_key, hashes.SHA256())
     )
     server_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    try:
-        alt_name: x509.GeneralName = x509.IPAddress(ipaddress.ip_address(host))
-    except ValueError:
-        alt_name = x509.DNSName(host)
+    alt_names: list[x509.GeneralName] = []
+    for host in hosts:
+        try:
+            alt_names.append(x509.IPAddress(ipaddress.ip_address(host)))
+        except ValueError:
+            alt_names.append(x509.DNSName(host))
     server_cert = (
         x509.CertificateBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]))
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hosts[0])]))
         .issuer_name(ca_cert.subject)
         .public_key(server_key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([alt_name]), critical=False)
+        .add_extension(x509.SubjectAlternativeName(alt_names), critical=False)
         .add_extension(
             x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
             critical=False,
@@ -448,6 +450,7 @@ class ScriptedIMAPServer:
         interleave_flag_updates: bool = False,
         structure_literals: bool = False,
         unreadable_structure_uids: frozenset[int] = frozenset(),
+        ignore_partial: bool = False,
         capabilities: tuple[str, ...] = ("IDLE", "MOVE"),
         authenticated_capabilities: tuple[str, ...] | None = None,
         uidvalidity: int = 1,
@@ -477,6 +480,7 @@ class ScriptedIMAPServer:
         self._interleave_flag_updates = interleave_flag_updates
         self._structure = _Structure(literals=structure_literals)
         self._unreadable_structure_uids = unreadable_structure_uids
+        self._ignore_partial = ignore_partial
         self.capabilities = capabilities
         self._authenticated_capabilities = authenticated_capabilities
         self._xoauth2 = xoauth2
@@ -558,6 +562,11 @@ class ScriptedIMAPServer:
         """Every received command of one kind, ``UID FETCH`` counting as ``FETCH``."""
 
         return [command for command in list(self.commands) if command.name == name]
+
+    def arrives(self, uid: int, mail: bytes) -> None:
+        """A new mail lies in the mailbox; the next search finds it."""
+
+        self._messages[uid] = mail
 
     def release_greeting(self) -> None:
         """Let every waiting connection past the greeting."""
@@ -760,7 +769,9 @@ class ScriptedIMAPServer:
         if match is None:
             return (f"{tag} BAD unsupported FETCH\r\n".encode(),)
         requested = _uid_set(match.group(1))
-        items = re.findall(r"[A-Za-z0-9.]+(?:\[[^\]]*\])?", match.group(2))
+        items = re.findall(
+            r"[A-Za-z0-9.]+(?:\[[^\]]*\](?:<\d+\.\d+>)?)?", match.group(2)
+        )
         self.fetched_uids.extend(str(uid) for uid in requested)
         self._observations.changed()
         if self._empty_fetch:
@@ -827,10 +838,12 @@ class ScriptedIMAPServer:
             elif name == "RFC822.SIZE":
                 pieces.append(f"RFC822.SIZE {len(raw)}".encode())
             elif name.startswith(("BODY[", "BODY.PEEK[")):
-                section = item.partition("[")[2].rstrip("]")
-                pieces.append(
-                    f"BODY[{section}] ".encode() + _literal(_section(raw, section))
-                )
+                section, _, partial_range = item.partition("[")[2].partition("]")
+                octets, origin = _section(raw, section), ""
+                if partial_range and not self._ignore_partial:
+                    start, size = map(int, partial_range.strip("<>").split("."))
+                    octets, origin = octets[start : start + size], f"<{start}>"
+                pieces.append(f"BODY[{section}]{origin} ".encode() + _literal(octets))
             else:
                 raise AssertionError(f"scripted IMAP server has no item {item!r}")
         uid_piece = f"UID {uid}".encode()
@@ -892,6 +905,7 @@ class ScriptedSMTPServer:
         starttls: ssl.SSLContext | None = None,
         hold_greeting: bool = False,
         refuse_login: bool = False,
+        echo_auth_on_refusal: bool = False,
         response_delay: float = 0.0,
         hold_data: bool = False,
         reject_first_data: bool = False,
@@ -904,6 +918,7 @@ class ScriptedSMTPServer:
         self._implicit_tls = implicit_tls
         self._starttls = starttls
         self.refuse_login = refuse_login
+        self._echo_auth_on_refusal = echo_auth_on_refusal
         self._xoauth2 = xoauth2
         self._xoauth2_challenge = xoauth2_challenge
         self._xoauth2_refusal = xoauth2_refusal
@@ -1085,7 +1100,12 @@ class ScriptedSMTPServer:
                                 stream.flush()
                                 continue
                         if not accepted:
-                            stream.write(b"535 5.7.8 authentication failed\r\n")
+                            if self._echo_auth_on_refusal:
+                                stream.write(
+                                    f"535 5.7.8 Auth rejected payload={line}\r\n".encode()
+                                )
+                            else:
+                                stream.write(b"535 5.7.8 authentication failed\r\n")
                         else:
                             stream.write(b"235 authenticated\r\n")
                     elif upper == "MAIL":

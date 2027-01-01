@@ -1,22 +1,31 @@
 """Native navigation reads retain exact ownership and unavailable sources."""
 
+import gc
+import weakref
+from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import anyio
 import pytest
-from helpers.context_execution import bind_responsible, responsible_descriptor
+from helpers.context_execution import responsible_descriptor
+from helpers.context_store import SOURCE
+from helpers.dashboard_queries import dashboard_queries
 from helpers.file_watch_authority import prepared_host_watch_source
-from helpers.long_context_history import long_context, personal_run_naming_history
-from helpers.namespace_snapshots import namespace_observation, namespace_snapshot
-from helpers.python_values import python_value_ref
-from helpers.step_prompts import recorded_step_prompt
-from helpers.work_result_facts import recorded_result
+from helpers.held_contexts import HeldContext, StatedFacts
+from helpers.histories_on_rows import (
+    DashboardReads,
+    Workspaces,
+    open_worked_context,
+)
+from helpers.message_sends import message_send
+from helpers.work_rows import queued_inference
 from helpers.workspace_folders import workspace_folder_policy
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -25,13 +34,11 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.observability import ContextUnavailableCause
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
-    FireOrdinal,
-    MsgActionSpec,
     SubscriptionId,
     TimerAtSource,
     WebhookEventSource,
@@ -47,7 +54,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequest,
     PermissionRequirement,
 )
-from perdura.abi.plugin.provider_usage import ProviderErrorCode
+from perdura.abi.plugin.provider_usage import ProviderErrorCode, UsageMetrics
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.tool.availability import AgentRole
@@ -60,51 +67,59 @@ from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
 )
-from perdura.app.context_dashboard_queries import (
-    ContextDashboardQueries,
-    run_failure_cause,
-)
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.context_use_cases import ContextUseCases
+from perdura.app.directory_rows import failed_owner_alerts
 from perdura.contracts.dashboard.contexts import (
-    DashboardContextApplicationView,
     DashboardContextRequestView,
     DashboardContextResultView,
 )
-from perdura.contracts.dashboard.runs import DashboardRunFailureCause
+from perdura.contracts.dashboard.inferences import DashboardInferenceFailureCause
+from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
-from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
-from perdura.kernel.context.goal import ContextGoalReturned
+from perdura.kernel.context.code_run_state import (
+    CodeRunRecord,
+    InferenceAdmission,
+    InferenceLifecycle,
+    InferencePhase,
+    inference_public_id,
+)
+from perdura.kernel.context.configuration_rows import keep_configuration
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.scheduling.models import (
-    EventTimerTarget,
-    SchedulePurpose,
-    ScheduleRecord,
-    ScheduleState,
+from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
+    ContextTransaction,
+    context_record,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.settings_commands import (
+    CHANGE_CONTEXT_SETTINGS,
+    ChangeContextSettings,
+)
 from perdura.kernel.context.work.models import WorkCompleted, WorkResultVersion
 from perdura.kernel.context.work.records import (
+    WorkClock,
     WorkItemRecord,
     WorkPhase,
     WorkRef,
-    WorkState,
+    WorkResultHead,
 )
+from perdura.kernel.delivery.models import DeliveryError, DeliveryErrorCategory
 from perdura.kernel.execution.models import (
     ErrorCategory,
     ModelRequestFailure,
-    StepOutput,
-    StepTerminal,
-    StepTerminalKind,
 )
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -112,40 +127,28 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.instance.dashboard_seen import (
-    DashboardSeenRecord,
-    DashboardSeenRecorded,
-    InstanceDashboardSeenState,
-    reduce_dashboard_seen,
-)
+from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
     canonical_resource_locator,
 )
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.run.models import RunInvocation, RunRecord
-from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.dashboard_seen import DashboardSeenKind
+from perdura.kernel.run.configuration_storage import configuration_ref
+from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DashboardDescriptorId,
     InstanceId,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
-    PluginName,
-    PluginVersion,
     PrincipalId,
     RequestId,
     ResourceId,
     RunId,
     RuntimeComponentId,
-    ScheduleId,
-    StepId,
-    StepSeq,
+    SchemaVersion,
     WorkItemId,
 )
 
@@ -160,7 +163,29 @@ def call():
     )
 
 
+def _result_body() -> ResourceRecord:
+    digest = ResourceDigest("a" * 64)
+    return ResourceRecord(
+        resource_id=ResourceId("result-body"),
+        digest=digest,
+        size=ByteCount(12),
+        media_type=MediaType("text/markdown"),
+        locator=canonical_resource_locator(digest),
+    )
+
+
+class _Facts(StatedFacts):
+    def __init__(self, fact: Callable[[MessageId], Message]) -> None:
+        super().__init__()
+        self._fact = fact
+
+    def message(self, message_id: MessageId) -> PositionedMessage:
+        return LogPosition(1), SchemaVersion(1), self._fact(message_id)
+
+
 class ReadPort:
+    """One Context of rows held in memory, built anew at each read of it."""
+
     def __init__(self, title: str | None = "Current title"):
         self.title = title
         self.owner = ContextId("personal")
@@ -168,6 +193,33 @@ class ReadPort:
         self.denied = False
         self.foreign = False
         self.position = LogPosition(1)
+        self.cards: tuple[PostedCommunicationMessage, ...] = ()
+
+    def record(self, context_id: ContextId) -> ContextRecord:
+        return ContextRecord(
+            context_id=context_id,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            title=self.title,
+            instructions="Current goal",
+        )
+
+    def rows(self, tx: ContextTransaction) -> None:
+        """What a test states in the Context besides who it is."""
+
+    def held(self, context_id: ContextId) -> HeldContext:
+        if self.unavailable:
+            raise ContextRuntimeUnavailableError(context_id)
+        held = HeldContext(
+            self.record(ContextId("foreign") if self.foreign else context_id)
+        )
+        held.write(self.rows)
+        return held
+
+    async def read(self, call, context_id, question):
+        return self.held(context_id).ask(
+            question, position=self.position, facts=_Facts(self.fact)
+        )
 
     async def directory(self, call):
         if self.denied:
@@ -182,7 +234,7 @@ class ReadPort:
                         layer=AgentRole.PERSONAL,
                         operation_id=OperationId("create"),
                         title="Original",
-                        goal="Original goal",
+                        instructions="Original goal",
                         initial_responsible=responsible_descriptor(self.owner),
                         initial_declarations=ContextDeclarations(
                             settings=ExecutionSettings(user_timezone="UTC")
@@ -196,29 +248,14 @@ class ReadPort:
             ),
         )
 
-    async def current(self, call, context_id):
-        return (await self.snapshot(call, context_id)).current_view()
-
-    async def snapshot(self, call, context_id):
-        if self.unavailable:
-            raise ContextRuntimeUnavailableError(context_id)
-        owner = ContextId("foreign") if self.foreign else context_id
-        return ContextState(
-            log_position=self.position,
-            record=ContextRecord(
-                context_id=owner,
-                parent_context_id=None,
-                layer=AgentRole.PERSONAL,
-                title=self.title,
-                goal="Current goal",
-            ),
-        )
-
     async def applications(self, call, state, run_id=None):
         return ()
 
-    async def pending_requests(self, call, state):
-        return ()
+    async def pending_requests(self, call, context_id):
+        return self.cards
+
+    async def receipt_positions(self, call, context_id, through, identities):
+        return 0, {}
 
     async def workspace_folder(self, call, context_id):
         return None
@@ -226,33 +263,173 @@ class ReadPort:
     async def stored_title(self, call, context_id):
         return None
 
+    async def stored_alerts(self, call, context_id):
+        return ()
+
     async def command_receipt(self, call, context_id, command_id):
         return None
 
-    async def message(self, call, context_id, message_id):
+    def fact(self, message_id):
+        """The Message the log of every Context here holds under this id."""
+
         raise LookupError(message_id)
+
+    @asynccontextmanager
+    async def reading(self, context_id):
+        yield
+
+    async def own_applications(self, call, lineage):
+        return ()
 
     async def resource(self, call, context_id, resource_id):
         raise LookupError(resource_id)
 
 
+def _card(
+    message_id: str,
+    context_id: ContextId,
+    *,
+    run_id: str,
+    request: ApprovalRequest | ConfirmationRequest,
+    at: float,
+    channel: str,
+) -> PostedCommunicationMessage:
+    return PostedCommunicationMessage(
+        message_id=MessageId(message_id),
+        channel_id=ChannelId(channel),
+        sender_endpoint_id=context_endpoint_id(context_id),
+        content=InteractionRequestContent(
+            kind=MessageContentKind.INTERACTION_REQUEST,
+            context_id=context_id,
+            run_id=RunId(run_id),
+            request=request,
+        ),
+        attachments=(),
+        reply_to=None,
+        occurred_at=OccurredAt(at),
+        origin=None,
+    )
+
+
+def _confirmation(title: str, body: str) -> ConfirmationRequest:
+    return ConfirmationRequest(
+        intent=InteractionIntent.CONFIRMATION, title=title, body=body
+    )
+
+
+def _completion(work: str, title: str, message_id: str, at: float) -> Message:
+    """The fact by which a released WorkItem delivered one result."""
+
+    return Message(
+        meta=MessageMeta(
+            id=MessageId(message_id),
+            name=parse_message_name("work.completed"),
+            source=RuntimeMessageSource(
+                kind=MessageSourceKind.RUNTIME,
+                content_authority=MessageAuthority.RUNTIME,
+                component_id=RuntimeComponentId("context"),
+            ),
+            at=OccurredAt(at),
+        ),
+        data=WorkCompleted(
+            work_item_id=WorkItemId(work),
+            result=WorkResultVersion(
+                version=1,
+                goal="Publish a result",
+                done_when=None,
+                title=title,
+                resources=(
+                    SubmittedResource(
+                        resource_id=ResourceId("result-body"), name="result.md"
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _delivering(work: str, *heads: tuple[str, float]) -> WorkItemRecord:
+    """A completed WorkItem and the versions it delivered, the latest last."""
+
+    return WorkItemRecord(
+        context_id=ContextId("personal"),
+        work_item_id=WorkItemId(work),
+        goal="Publish a result",
+        phase=WorkPhase.COMPLETED,
+        results=tuple(
+            WorkResultHead(
+                version=number,
+                message_id=MessageId(identity),
+                title=identity,
+                completed_at=OccurredAt(at),
+                file_count=1,
+                files=("result.md",),
+            )
+            for number, (identity, at) in enumerate(heads, start=1)
+        ),
+    )
+
+
+def _inference(
+    name: str,
+    phase: InferencePhase,
+    *,
+    settled: float = 2.0,
+    failure: RunFailure | None = None,
+    **fields: object,
+) -> InferenceAdmission:
+    return queued_inference(
+        name,
+        context_id=ContextId("personal"),
+        lifecycle=InferenceLifecycle(
+            phase=phase,
+            settled_at=OccurredAt(settled),
+            terminal_message_id=MessageId(f"{name}-ended"),
+            failure=failure,
+        ),
+        **fields,
+    )
+
+
+def _failure(
+    summary: str,
+    *,
+    category: ErrorCategory = ErrorCategory.UNKNOWN,
+    model_failure: ModelRequestFailure | None = None,
+    limit: RunLimit | None = None,
+) -> RunFailure:
+    return RunFailure(
+        category=category,
+        developer=DeveloperDiagnostic(summary=summary),
+        agent_sentence=summary,
+        exit_code=1,
+        model_failure=model_failure,
+        limit=limit,
+    )
+
+
+class InferencePort(ReadPort):
+    """A Context that admitted these Inferences, the earliest first."""
+
+    def __init__(self, *inferences: InferenceAdmission) -> None:
+        super().__init__()
+        self.inferences = inferences
+
+    def rows(self, tx: ContextTransaction) -> None:
+        tx.put(*self.inferences)
+
+
 @pytest.mark.anyio
 async def test_creation_time_comes_from_the_exact_opened_fact():
     class OpenedReads(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
-            return state.model_copy(
-                update={
-                    "record": state.record.model_copy(
-                        update={"opened_message_id": MessageId("actual-open")}
-                    )
-                }
+        def record(self, context_id):
+            return (
+                super()
+                .record(context_id)
+                .model_copy(update={"opened_message_id": MessageId("actual-open")})
             )
 
-        async def message(self, call, context_id, message_id):
+        def fact(self, message_id):
             assert message_id == MessageId("actual-open")
             return Message(
                 meta=MessageMeta(
@@ -266,101 +443,59 @@ async def test_creation_time_comes_from_the_exact_opened_fact():
                     at=OccurredAt(4),
                 ),
                 data=ContextOpened(
-                    context_id=context_id,
+                    context_id=self.owner,
                     provisioning_message_id=MessageId("provisioned"),
-                    responsible_endpoint_id=context_endpoint_id(context_id),
+                    responsible_endpoint_id=context_endpoint_id(self.owner),
                 ),
             )
 
     port = OpenedReads()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
-    detail = await queries.detail(call(), port.owner)
     directory = await queries.directory(call())
-    assert detail.created_at == OccurredAt(4)
-    assert directory.items[0].created_at == detail.created_at
-    assert directory.items[0].latest_step_activity_at is None
-    assert detail.created_from_step is None
+    assert directory.items[0].created_at == OccurredAt(4)
+    assert directory.items[0].latest_activity_at is None
 
 
 @pytest.mark.anyio
-async def test_directory_projects_latest_step_activity_from_canonical_facts():
-    class StepReads(ReadPort):
-        def __init__(self):
-            super().__init__()
-            self.include_active = True
-
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
-            settled = StepProjection(
-                context_id=context_id,
-                run_id=RunId("settled-run"),
-                step_id=StepId("settled-step"),
-                seq=StepSeq(0),
-                attempt=1,
-                started_message_id=MessageId("settled-start"),
-                started_at=OccurredAt(2),
-                inbox_message_ids=(),
-                terminal=StepTerminal(
-                    kind=StepTerminalKind.COMPLETED,
-                    output=StepOutput(value=None),
-                    error=None,
-                ),
-                terminal_message_id=MessageId("settled-terminal"),
-                terminal_at=OccurredAt(3),
-            )
-            active = StepProjection(
-                context_id=context_id,
-                run_id=RunId("active-run"),
-                step_id=StepId("active-step"),
-                seq=StepSeq(0),
-                attempt=1,
-                started_message_id=MessageId("active-start"),
-                started_at=OccurredAt(4),
-                inbox_message_ids=(),
-            )
-            return state.model_copy(
-                update={
-                    "steps": (settled, active) if self.include_active else (settled,)
-                }
-            )
-
-    port = StepReads()
-    queries = ContextDashboardQueries(
-        port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
+async def test_directory_projects_the_latest_activity_from_canonical_facts(tmp_path):
+    context = await open_worked_context(
+        tmp_path / "activity.db", context_id=ContextId("personal")
     )
-    directory = await queries.directory(call())
-    assert directory.items[0].latest_step_activity_at == OccurredAt(4)
-    port.include_active = False
-    port.position = LogPosition(2)
+    port = Workspaces(context.store)
+    queries = dashboard_queries(
+        port,
+        clock=lambda: OccurredAt(1_000),
+        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(1_000)),
+    )
+
+    async def recorded() -> dict[str, CodeRunRecord]:
+        return await context.store.read(
+            lambda rows: {
+                str(row.code_run_id): row for row in rows.all(CODE_RUN_RECORD)
+            }
+        )
+
+    await context.ends(await context.runs("settled"))
+    settled_at = (await recorded())["settled"].settled_at
     settled_only = await queries.directory(call())
-    assert settled_only.items[0].latest_step_activity_at == OccurredAt(3)
-
-
-@pytest.mark.anyio
-async def test_an_untitled_personal_context_displays_perdura():
-    port = ReadPort(title=None)
-    queries = ContextDashboardQueries(
-        port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
-    )
-    assert (await queries.detail(call(), port.owner)).title == "Perdura"
-    assert (await queries.personal(call())).title == "Perdura"
+    assert settled_only.items[0].latest_activity_at == settled_at
+    await context.runs("active")
+    started_at = (await recorded())["active"].submitted_at
+    assert settled_at is not None and started_at is not None
+    assert started_at > settled_at
+    directory = await queries.directory(call())
+    assert directory.items[0].latest_activity_at == started_at
+    await context.close()
 
 
 @pytest.mark.anyio
 async def test_directory_uses_current_metadata_and_reports_unavailable_without_old_title():
     port = ReadPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -368,7 +503,7 @@ async def test_directory_uses_current_metadata_and_reports_unavailable_without_o
     current = await queries.directory(call())
     assert current.items[0].title == "Current title"
     assert current.items[0].pending_request_count == 0
-    assert current.items[0].failed_run_count == 0
+    assert current.items[0].failed_inference_count == 0
     assert current.items[0].active_work_item_count == 0
     assert current.items[0].result_head_count == 0
     assert current.items[0].contextual_preview is None
@@ -377,12 +512,10 @@ async def test_directory_uses_current_metadata_and_reports_unavailable_without_o
     assert unavailable.items[0].availability.value == "unavailable"
     assert unavailable.items[0].title is None
     assert unavailable.items[0].pending_request_count is None
-    assert unavailable.items[0].failed_run_count is None
+    assert unavailable.items[0].failed_inference_count is None
     assert unavailable.items[0].active_work_item_count is None
     assert unavailable.items[0].result_head_count is None
     assert unavailable.items[0].contextual_preview is None
-    with pytest.raises(ContextRuntimeUnavailableError):
-        await queries.detail(call(), port.owner)
 
 
 @pytest.mark.anyio
@@ -406,59 +539,27 @@ async def test_directory_keeps_siblings_when_owner_becomes_unavailable_during_pr
             )
             return directory.model_copy(update={"entries": (original, sibling)})
 
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
+        def record(self, context_id):
+            record = super().record(context_id)
+            if context_id != self.owner or failed_read != "created":
+                return record
+            return record.model_copy(update={"opened_message_id": MessageId("opened")})
 
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
-            if context_id != self.owner:
-                return state
-            if failed_read == "created":
-                return state.model_copy(
-                    update={
-                        "record": state.record.model_copy(
-                            update={"opened_message_id": MessageId("opened")}
-                        )
-                    }
-                )
-            if failed_read == "result":
-                payload = WorkCompleted(
-                    work_item_id=WorkItemId("result-work"),
-                    result=WorkResultVersion(
-                        version=1,
-                        goal="Publish a result",
-                        done_when=None,
-                        title="Publication",
-                        resources=(
-                            SubmittedResource(
-                                resource_id=ResourceId("result-body"), name="result.md"
-                            ),
-                        ),
-                    ),
-                )
-                return state.model_copy(
-                    update={
-                        "work": recorded_result(
-                            state.work,
-                            state.record.context_id,
-                            payload,
-                            MessageId("submitted"),
-                            OccurredAt(1),
-                        )
-                    }
-                )
-            return state
+        def rows(self, tx):
+            owner = tx.context.context_id
+            if owner == self.owner and failed_read == "result":
+                tx.put(_delivering("result-work", ("submitted", 1)), _result_body())
 
-        async def pending_requests(self, call, state):
-            if failed_read == "pending" and state.record.context_id == self.owner:
+        async def pending_requests(self, call, context_id):
+            if failed_read == "pending" and context_id == self.owner:
                 raise ContextRuntimeUnavailableError(self.owner)
             return ()
 
-        async def message(self, call, context_id, message_id):
-            raise ContextRuntimeUnavailableError(context_id)
+        def fact(self, message_id):
+            raise ContextRuntimeUnavailableError(self.owner)
 
     port = LateUnavailablePort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -483,42 +584,14 @@ async def test_directory_keeps_siblings_when_owner_becomes_unavailable_during_pr
 )
 async def test_directory_does_not_hide_projection_refusals(refusal: type[Exception]):
     class RefusedReadPort(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
+        def rows(self, tx):
+            tx.put(_delivering("result-work", ("submitted", 1)), _result_body())
 
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
-            payload = WorkCompleted(
-                work_item_id=WorkItemId("result-work"),
-                result=WorkResultVersion(
-                    version=1,
-                    goal="Publish a result",
-                    done_when=None,
-                    title="Publication",
-                    resources=(
-                        SubmittedResource(
-                            resource_id=ResourceId("result-body"), name="result.md"
-                        ),
-                    ),
-                ),
-            )
-            return state.model_copy(
-                update={
-                    "work": recorded_result(
-                        state.work,
-                        state.record.context_id,
-                        payload,
-                        MessageId("submitted"),
-                        OccurredAt(1),
-                    )
-                }
-            )
-
-        async def message(self, call, context_id, message_id):
+        def fact(self, message_id):
             raise refusal("Canonical projection refused")
 
     port = RefusedReadPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -529,122 +602,50 @@ async def test_directory_does_not_hide_projection_refusals(refusal: type[Excepti
 
 @pytest.mark.anyio
 async def test_directory_counts_current_work_and_heads_and_previews_latest_result():
-    class PublicationPort(ReadPort):
-        def __init__(self):
-            super().__init__()
-            self.include_requests = False
-            self.result_work = WorkState()
-            self.messages: dict[MessageId, Message] = {}
-            for identity, at, replaces in (
-                ("draft", 1, None),
-                ("latest", 9, "draft"),
-                ("other", 3, None),
-            ):
-                payload = WorkCompleted(
-                    work_item_id=WorkItemId(
-                        "other-work" if identity == "other" else "result-work"
-                    ),
-                    result=WorkResultVersion(
-                        version=2
-                        if (MessageId(replaces) if replaces else None) is not None
-                        else 1,
-                        goal="Publish a result",
-                        done_when=None,
-                        title=identity,
-                        resources=(
-                            SubmittedResource(
-                                resource_id=ResourceId("result-body"), name="result.md"
-                            ),
-                        ),
-                    ),
-                )
-                message_id = MessageId(identity)
-                self.result_work = recorded_result(
-                    self.result_work, self.owner, payload, message_id, OccurredAt(at)
-                )
-                self.messages[message_id] = Message(
-                    meta=MessageMeta(
-                        id=message_id,
-                        name=parse_message_name("work.completed"),
-                        source=RuntimeMessageSource(
-                            kind=MessageSourceKind.RUNTIME,
-                            content_authority=MessageAuthority.RUNTIME,
-                            component_id=RuntimeComponentId("context"),
-                        ),
-                        at=OccurredAt(at),
-                    ),
-                    data=payload,
-                )
-
-        async def resource(self, call, context_id, resource_id):
-            digest = ResourceDigest("a" * 64)
-            return ResourceRecord(
-                resource_id=resource_id,
-                digest=digest,
-                size=ByteCount(12),
-                media_type=MediaType("text/markdown"),
-                locator=canonical_resource_locator(digest),
-            )
-
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
-            requests = (
-                tuple(
-                    PostedCommunicationMessage(
-                        message_id=MessageId(identity),
-                        channel_id=ChannelId("decision-channel"),
-                        sender_endpoint_id=context_endpoint_id(context_id),
-                        content=InteractionRequestContent(
-                            kind=MessageContentKind.INTERACTION_REQUEST,
-                            context_id=context_id,
-                            run_id=RunId("request-owner"),
-                            request=ConfirmationRequest(
-                                intent=InteractionIntent.CONFIRMATION,
-                                title=identity,
-                                body="Decide the next action",
-                            ),
-                        ),
-                        attachments=(),
-                        reply_to=None,
-                        occurred_at=OccurredAt(5),
-                        origin=None,
-                    )
-                    for identity in ("z-decision", "a-decision")
-                )
-                if self.include_requests
-                else ()
-            )
-            return state.model_copy(
+    delivered = (("draft", 1), ("latest", 9))
+    messages = {
+        MessageId(identity): _completion(work, identity, identity, at)
+        for work, identity, at in (
+            ("result-work", "draft", 1),
+            ("result-work", "latest", 9),
+            ("other-work", "other", 3),
+        )
+    }
+    # The series of one result counts once, by its latest version.
+    messages[MessageId("latest")] = messages[MessageId("latest")].model_copy(
+        update={
+            "data": messages[MessageId("latest")].data.model_copy(
                 update={
-                    "communication": CommunicationState(messages=requests),
-                    "work": WorkState(
-                        items=(
-                            *self.result_work.items,
-                            *tuple(
-                                WorkItemRecord(
-                                    context_id=context_id,
-                                    work_item_id=WorkItemId(phase.value),
-                                    goal=phase.value,
-                                    phase=phase,
-                                )
-                                for phase in WorkPhase
-                            ),
-                        )
-                    ),
+                    "result": messages[MessageId("latest")].data.result.model_copy(
+                        update={"version": 2}
+                    )
                 }
             )
+        }
+    )
 
-        async def message(self, call, context_id, message_id):
-            return self.messages[message_id]
+    class PublicationPort(ReadPort):
+        def rows(self, tx):
+            tx.put(
+                _delivering("result-work", *delivered),
+                _delivering("other-work", ("other", 3)),
+                _result_body(),
+                *(
+                    WorkItemRecord(
+                        context_id=tx.context.context_id,
+                        work_item_id=WorkItemId(phase.value),
+                        goal=phase.value,
+                        phase=phase,
+                    )
+                    for phase in WorkPhase
+                ),
+            )
 
-        async def pending_requests(self, call, state):
-            return state.communication.messages
+        def fact(self, message_id):
+            return messages[message_id]
 
     port = PublicationPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -656,7 +657,17 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
     assert item.contextual_preview.result_id == MessageId("latest")
     assert item.contextual_preview.version == 2
     assert item.contextual_preview.committed_at == OccurredAt(9)
-    port.include_requests = True
+    port.cards = tuple(
+        _card(
+            identity,
+            port.owner,
+            run_id="request-owner",
+            request=_confirmation(identity, "Decide the next action"),
+            at=5,
+            channel="decision-channel",
+        )
+        for identity in ("z-decision", "a-decision")
+    )
     port.position = LogPosition(2)
     (with_decision,) = (await queries.directory(call())).items
     assert with_decision.pending_request_count == 2
@@ -674,249 +685,63 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
 
 
 @pytest.mark.anyio
-async def test_personal_is_discovered_and_foreign_or_absent_execution_is_refused():
+async def test_a_foreign_or_absent_execution_is_refused():
     port = ReadPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
-    assert (await queries.personal(call())).context_id == port.owner
     with pytest.raises(LookupError):
-        await queries.run(call(), port.owner, RunId("absent"))
+        await queries.inference(call(), port.owner, RunId("absent"))
     port.foreign = True
     with pytest.raises(ValueError, match="another Context"):
-        await queries.detail(call(), port.owner)
+        await queries.inference(call(), port.owner, RunId("absent"))
     port.denied = True
     with pytest.raises(PermissionError):
         await queries.directory(call())
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("observation_at_latest", [False, True])
-async def test_run_reads_its_frozen_configuration_and_exact_recorded_step_refs(
-    observation_at_latest: bool,
-):
-    class RunPort(ReadPort):
-        namespace = False
-        empty = False
-
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            current = bind_responsible(await super().snapshot(call, context_id))
-            frozen = current.record.model_copy(
-                update={
-                    "declarations": ContextDeclarations(
-                        settings=ExecutionSettings(user_timezone="UTC")
-                    )
-                }
-            )
-            run = RunRecord(
-                permission_goal_epoch=0,
-                driver=LlmDriverSpec(description="Fixture execution"),
-                responsible_endpoint_id=current.record.responsible_endpoint_id,
-                invocation=RunInvocation(
-                    context_id=context_id,
-                    run_id=RunId("execution"),
-                    operation_id=OperationId("invoke"),
-                ),
-                configuration=resolve_context(ContextLineage(nodes=(frozen,))),
-                admitted_message_id=MessageId("admitted"),
-                admitted_at=OccurredAt(1),
-                step_ids=(StepId("opaque-step"),),
-                phase=RunPhase.RUNNING,
-                attempt=1,
-                system_recovery_ceiling=3,
-            )
-            changed = current.record.model_copy(
-                update={
-                    "revision": 1,
-                    "declarations": ContextDeclarations(
-                        settings=ExecutionSettings(user_timezone="Asia/Tokyo")
-                    ),
-                }
-            )
-            step = StepProjection(
-                context_id=context_id,
-                run_id=RunId("execution"),
-                step_id=StepId("opaque-step"),
-                seq=StepSeq(0),
-                attempt=1,
-                started_message_id=MessageId("step-started"),
-                started_at=OccurredAt(2),
-                inbox_message_ids=(),
-            )
-            state = current.model_copy(
-                update={"record": changed, "runs": (run,), "steps": (step,)}
-            )
-            if self.empty:
-                return state.model_copy(
-                    update={
-                        "runs": (run.model_copy(update={"step_ids": ()}),),
-                        "steps": (),
-                    }
-                )
-            if not self.namespace:
-                return state
-            settled = step.model_copy(
-                update={
-                    "terminal": StepTerminal(
-                        kind=StepTerminalKind.COMPLETED,
-                        output=StepOutput(value=None),
-                        error=None,
-                    ),
-                    "terminal_message_id": MessageId("step-completed"),
-                    "terminal_at": OccurredAt(3),
-                }
-            )
-            latest = step.model_copy(
-                update={
-                    "step_id": StepId("latest-without-observation"),
-                    "seq": StepSeq(1),
-                    "started_message_id": MessageId("latest-started"),
-                    "started_at": OccurredAt(4),
-                }
-            )
-            recorded = state.model_copy(
-                update={
-                    "runs": (
-                        run.model_copy(
-                            update={"step_ids": (settled.step_id, latest.step_id)}
-                        ),
-                    ),
-                    "steps": (settled, latest),
-                }
-            )
-            return recorded_step_prompt(
-                recorded,
-                step_id=latest.step_id if observation_at_latest else settled.step_id,
-                snapshot=namespace_snapshot(
-                    observation=namespace_observation(total_bytes=0)
-                ),
-            )
-
-    port = RunPort()
-    queries = ContextDashboardQueries(
-        port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
+async def test_a_run_reads_the_configuration_it_was_admitted_with(tmp_path):
+    context = await open_worked_context(
+        tmp_path / "configuration.db", context_id=ContextId("personal")
     )
-    detail = await queries.run(call(), port.owner, RunId("execution"))
+    port = DashboardReads(context.store)
+    owner = context.store.context_id
+
+    async def set_timezone(zone: str) -> int:
+        record = await context.store.read(context_record)
+        await context.happens(
+            CHANGE_CONTEXT_SETTINGS,
+            ChangeContextSettings(
+                context_id=owner,
+                expected_revision=record.revision,
+                settings=ExecutionSettings(user_timezone=zone),
+                message_id=MessageId(zone),
+                occurred_at=OccurredAt(context.time),
+                source=SOURCE,
+            ),
+        )
+        return (await context.store.read(context_record)).revision
+
+    admitted_revision = await set_timezone("UTC")
+    inference = await context.answers(await context.hears("job"))
+    assert await set_timezone("Asia/Tokyo") > admitted_revision
+    queries = dashboard_queries(
+        port,
+        clock=lambda: OccurredAt(1_000),
+        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(1_000)),
+    )
+    address = inference_public_id(inference.origin)
+    empty = await queries.inference(call(), owner, address)
+    assert empty.code_run_count == 0
+    await context.runs("opaque", inference)
+    detail = await queries.inference(call(), owner, address)
     assert detail.configuration.settings.user_timezone == "UTC"
-    assert detail.configuration.lineage[0].revision == 0
-    assert detail.steps[0].context_id == port.owner
-    assert detail.steps[0].run_id == RunId("execution")
-    assert detail.steps[0].step_id == StepId("opaque-step")
-    assert detail.observed_namespace_step is None
-    port.namespace = True
-    observed = await queries.run(call(), port.owner, RunId("execution"))
-    assert observed.steps[-1].step_id == StepId("latest-without-observation")
-    assert (
-        observed.observed_namespace_step
-        == observed.steps[-1 if observation_at_latest else 0]
-    )
-    port.empty = True
-    empty = await queries.run(call(), port.owner, RunId("execution"))
-    assert empty.steps == ()
-    assert empty.observed_namespace_step is None
-
-
-@pytest.mark.anyio
-async def test_application_list_keeps_owner_and_refuses_an_unknown_run_before_loading():
-    class ApplicationPort(ReadPort):
-        def __init__(self):
-            super().__init__()
-            self.loads = 0
-            self.foreign_application = False
-
-        async def applications(self, call, state, run_id=None):
-            self.loads += 1
-            return (
-                DashboardContextApplicationView(
-                    context_id=ContextId("foreign")
-                    if self.foreign_application
-                    else state.record.context_id,
-                    run_id=run_id,
-                    id=DashboardDescriptorId("reading-desk"),
-                    title="Reading desk",
-                    src="/bridge/v1/contexts/grant/personal/plugins/desk/dashboard/index.html",
-                    content_revision=1,
-                    icon=None,
-                    plugin_name=PluginName("desk"),
-                    plugin_version=PluginVersion("1.0.0"),
-                    bridge=None,
-                    unavailable_reason=None,
-                ),
-            )
-
-    port = ApplicationPort()
-    queries = ContextDashboardQueries(
-        port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
-    )
-    listed = await queries.applications(call(), port.owner)
-    assert listed.context_id == port.owner
-    assert listed.items[0].title == "Reading desk"
-    with pytest.raises(LookupError):
-        await queries.applications(call(), port.owner, RunId("missing"))
-    assert port.loads == 1
-    port.foreign_application = True
-    with pytest.raises(ValueError, match="another Context"):
-        await queries.applications(call(), port.owner)
-
-
-@pytest.mark.anyio
-async def test_an_application_is_unseen_until_its_revision_is_viewed():
-    revision = {"value": 1}
-
-    class ApplicationPort(ReadPort):
-        async def applications(self, call, state, run_id=None, *, owned_only=False):
-            return (
-                DashboardContextApplicationView(
-                    context_id=state.record.context_id,
-                    run_id=run_id,
-                    id=DashboardDescriptorId("reading-desk"),
-                    title="Reading desk",
-                    src="/bridge/v1/contexts/grant/personal/plugins/desk/index.html",
-                    content_revision=revision["value"],
-                    icon=None,
-                    plugin_name=PluginName("desk"),
-                    plugin_version=PluginVersion("1.0.0"),
-                    bridge=None,
-                    unavailable_reason=None,
-                ),
-            )
-
-    port = ApplicationPort()
-    seen = {"state": InstanceDashboardSeenState()}
-    queries = ContextDashboardQueries(
-        port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
-        dashboard_seen=lambda: seen["state"],
-    )
-
-    async def unseen() -> bool:
-        return (await queries.applications(call(), port.owner)).items[0].unseen
-
-    assert await unseen()
-    seen["state"] = reduce_dashboard_seen(
-        seen["state"],
-        DashboardSeenRecorded(
-            record=DashboardSeenRecord(
-                kind=DashboardSeenKind.APPLICATION,
-                context_id=port.owner,
-                subject="reading-desk",
-                version=1,
-            )
-        ),
-    )
-    assert not await unseen()
-    revision["value"] = 2
-    assert await unseen()
+    assert detail.configuration.lineage[0].revision == admitted_revision
+    assert detail.code_run_count == 1
+    await context.close()
 
 
 @pytest.mark.anyio
@@ -924,40 +749,27 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
     class WorkPort(ReadPort):
         populated = False
 
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        def rows(self, tx):
             if not self.populated:
-                return state
-            return state.model_copy(
-                update={
-                    "work": WorkState(
-                        items=(
-                            WorkItemRecord(
-                                context_id=context_id,
-                                work_item_id=WorkItemId("read"),
-                                goal="Read sources",
-                                phase=WorkPhase.COMPLETED,
-                            ),
-                            WorkItemRecord(
-                                context_id=context_id,
-                                work_item_id=WorkItemId("compare"),
-                                goal="Compare sources",
-                                refs=(
-                                    WorkRef(
-                                        message_id=MessageId("source-fact"),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    )
-                }
+                return
+            owner = tx.context.context_id
+            tx.put(
+                WorkItemRecord(
+                    context_id=owner,
+                    work_item_id=WorkItemId("read"),
+                    goal="Read sources",
+                    phase=WorkPhase.COMPLETED,
+                ),
+                WorkItemRecord(
+                    context_id=owner,
+                    work_item_id=WorkItemId("compare"),
+                    goal="Compare sources",
+                    refs=(WorkRef(message_id=MessageId("source-fact")),),
+                ),
             )
 
     port = WorkPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -972,7 +784,7 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
     detail = await queries.work_item(call(), port.owner, WorkItemId("compare"))
     assert detail.evidence[0].message_id == MessageId("source-fact")
     assert detail.evidence[0].preview is None
-    assert detail.activity_steps == ()
+    assert detail.code_runs == ()
     with pytest.raises(LookupError):
         await queries.work_item(call(), port.owner, WorkItemId("missing"))
 
@@ -980,7 +792,7 @@ async def test_progress_reads_recorded_work_dependencies_without_inventing_a_pla
 @pytest.mark.anyio
 async def test_attention_reports_unavailable_source_without_treating_it_as_empty():
     port = ReadPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -993,179 +805,252 @@ async def test_attention_reports_unavailable_source_without_treating_it_as_empty
     assert unavailable.sources[0].availability.value == "unavailable"
     assert unavailable.sources[0].unavailable_reason
     assert unavailable.sources[0].pending_request_count is None
-    assert unavailable.sources[0].failed_run_count is None
+    assert unavailable.sources[0].failed_inference_count is None
     port.denied = True
     with pytest.raises(PermissionError):
         await queries.attention(call())
 
 
-def _recorded_run(state: ContextState, run_id: str, *, phase: RunPhase) -> RunRecord:
-    current = bind_responsible(state)
-    return RunRecord(
-        permission_goal_epoch=0,
-        driver=LlmDriverSpec(description="Fixture execution"),
-        responsible_endpoint_id=current.record.responsible_endpoint_id,
-        invocation=RunInvocation(
-            context_id=state.record.context_id,
-            run_id=RunId(run_id),
-            operation_id=OperationId(f"invoke-{run_id}"),
-        ),
-        configuration=resolve_context(ContextLineage(nodes=(current.record,))),
-        admitted_message_id=MessageId(f"admitted-{run_id}"),
-        admitted_at=OccurredAt(1),
-        phase=phase,
-        settled_at=OccurredAt(2),
-        attempt=1,
-        system_recovery_ceiling=3,
+@pytest.mark.anyio
+async def test_attention_reads_unclaimed_failed_sends_after_owner_failure():
+    class FailedOwner(ReadPort):
+        async def stored_alerts(self, call, context_id):
+            held = HeldContext(self.record(context_id))
+            held.write(
+                lambda tx: tx.put(
+                    PostedCommunicationMessage(
+                        message_id=MessageId("report"),
+                        channel_id=ChannelId("room"),
+                        sender_endpoint_id=context_endpoint_id(context_id),
+                        content=TextMessageContent(
+                            kind=MessageContentKind.TEXT, text="Report"
+                        ),
+                        occurred_at=OccurredAt(1),
+                        attachments=(),
+                        reply_to=None,
+                        origin=None,
+                        code_run_id="code",
+                    ),
+                    message_send(
+                        "report",
+                        context_id=context_id,
+                        error=DeliveryError(
+                            category=DeliveryErrorCategory.PROVIDER_REJECTION,
+                            detail="closed",
+                        ),
+                    ),
+                )
+            )
+            return held.ask(
+                failed_owner_alerts, position=self.position, facts=_Facts(self.fact)
+            )
+
+    port = FailedOwner()
+    port.unavailable = True
+    queries = dashboard_queries(
+        port,
+        clock=lambda: OccurredAt(10),
+        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
+    attention = await queries.attention(call())
+    assert attention.sources[0].availability.value == "unavailable"
+    (alert,) = attention.alerts
+    assert alert.message_id == "report" and alert.delivery_failed
 
 
 @pytest.mark.anyio
-async def test_attention_keeps_only_the_latest_outstanding_failed_run():
-    class FailedRunsPort(ReadPort):
-        latest_phase = RunPhase.FAILED
-        settled_goal = False
-
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = bind_responsible(await super().snapshot(call, context_id))
-            runs = (
-                _recorded_run(state, "earlier", phase=RunPhase.FAILED),
-                _recorded_run(state, "latest", phase=self.latest_phase),
-            )
-            record = state.record
-            if self.settled_goal:
-                record = record.model_copy(
-                    update={
-                        "goal_outcome": ContextGoalReturned(
-                            message_id=MessageId("returned"),
-                            occurred_at=OccurredAt(3),
-                            execution_id=RunId("latest"),
-                            step_id=StepId("returned-step"),
-                            value=python_value_ref("done"),
-                        )
-                    }
-                )
-            return state.model_copy(update={"record": record, "runs": runs})
-
-    port = FailedRunsPort()
-    queries = ContextDashboardQueries(
+async def test_attention_keeps_only_the_latest_outstanding_failure():
+    earlier = _inference("earlier", InferencePhase.FAILED, failure=_failure("Early"))
+    port = InferencePort(
+        earlier,
+        _inference("latest", InferencePhase.FAILED, failure=_failure("Late")),
+    )
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
     outstanding = await queries.attention(call())
-    assert [run.run_id for run in outstanding.failed_runs] == [RunId("latest")]
-    assert outstanding.sources[0].failed_run_count == 1
-    port.latest_phase = RunPhase.SUCCEEDED
+    assert [run.inference_id for run in outstanding.failed_inferences] == [
+        inference_public_id(port.inferences[1].origin)
+    ]
+    assert outstanding.sources[0].failed_inference_count == 1
+    port.inferences = (earlier, _inference("latest", InferencePhase.SUCCEEDED))
     port.position = LogPosition(2)
     recovered = await queries.attention(call())
-    assert recovered.failed_runs == ()
-    assert recovered.sources[0].failed_run_count == 0
-    port.latest_phase = RunPhase.FAILED
-    port.settled_goal = True
-    port.position = LogPosition(3)
-    settled = await queries.attention(call())
-    assert settled.failed_runs == ()
-    assert settled.sources[0].failed_run_count == 0
+    assert recovered.failed_inferences == ()
+    assert recovered.sources[0].failed_inference_count == 0
 
 
 @pytest.mark.anyio
-async def test_attention_states_why_a_failed_run_stopped():
-    class FailedRunPort(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
+async def test_a_page_reads_what_to_mask_once_after_all_its_rows():
+    class SeveralFailed(InferencePort):
+        read_since_mask = 0
 
-        async def snapshot(self, call, context_id):
-            state = bind_responsible(await super().snapshot(call, context_id))
-            run = _recorded_run(state, "failed", phase=RunPhase.FAILED).model_copy(
-                update={
-                    "error": RunFailure(
-                        category=ErrorCategory.UNKNOWN,
-                        developer=DeveloperDiagnostic(
-                            summary="The model provider rejected the credentials."
-                        ),
-                        agent_sentence="The model provider rejected the credentials.",
-                        exit_code=1,
-                    )
-                }
+        async def directory(self, call):
+            (entry,) = (await super().directory(call)).entries
+            return ContextDirectory(
+                personal_context_id=self.owner,
+                entries=(
+                    entry,
+                    *(
+                        entry.model_copy(
+                            update={
+                                "intent": entry.intent.model_copy(
+                                    update={
+                                        "context_id": ContextId(name),
+                                        "parent_context_id": self.owner,
+                                        "layer": AgentRole.WORKSPACE,
+                                        "operation_id": OperationId(f"create-{name}"),
+                                    }
+                                ),
+                                "provisioning_message_id": MessageId(f"made-{name}"),
+                                "opened_message_id": MessageId(f"opened-{name}"),
+                            }
+                        )
+                        for name in ("second", "third")
+                    ),
+                ),
             )
-            return state.model_copy(update={"runs": (run,)})
 
-    port = FailedRunPort()
-    queries = ContextDashboardQueries(
+        async def read(self, call, context_id, question):
+            self.read_since_mask += 1
+            return await super().read(call, context_id, question)
+
+    port = SeveralFailed(
+        _inference("run", InferencePhase.FAILED, failure=_failure("said a-value"))
+    )
+    asked = 0
+
+    async def mask():
+        nonlocal asked
+        asked += 1
+        port.read_since_mask = 0
+        return lambda text: text.replace("a-value", "<masked>")
+
+    queries = dashboard_queries(port, clock=lambda: OccurredAt(10), failure_mask=mask)
+    for page, listed_contexts in ((queries.directory, 3), (queries.workspaces, 2)):
+        asked = 0
+        listed = await page(call())
+        assert [item.latest_inference.failure for item in listed.items] == [
+            "said <masked>"
+        ] * listed_contexts
+        assert (asked, port.read_since_mask) == (1, 0)
+    asked = 0
+    outstanding = await queries.attention(call())
+    assert {run.failure for run in outstanding.failed_inferences} == {"said <masked>"}
+    assert (asked, port.read_since_mask) == (1, 0)
+
+
+@pytest.mark.anyio
+async def test_a_failure_that_ends_while_the_mask_is_read_waits_for_the_next_page():
+    port = InferencePort(
+        _inference("run", InferencePhase.FAILED, failure=_failure("said a-value"))
+    )
+    stored = ["a-value"]
+
+    async def mask():
+        known = tuple(stored)
+        if len(known) == 1:
+            stored.append("new-value")
+            port.inferences = (
+                *port.inferences,
+                _inference(
+                    "next", InferencePhase.FAILED, failure=_failure("said new-value")
+                ),
+            )
+
+        def masked(text: str) -> str:
+            for value in known:
+                text = text.replace(value, "<masked>")
+            return text
+
+        return masked
+
+    queries = dashboard_queries(port, clock=lambda: OccurredAt(10), failure_mask=mask)
+    for count in (1, 2):
+        listed = await queries.inferences(call(), ContextId("personal"))
+        assert [item.failure for item in listed.items] == ["said <masked>"] * count
+
+
+@pytest.mark.anyio
+async def test_attention_states_why_released_work_stopped():
+    port = InferencePort(
+        _inference(
+            "failed",
+            InferencePhase.FAILED,
+            failure=_failure("The model provider rejected the credentials."),
+        )
+    )
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
     outstanding = await queries.attention(call())
-    assert [run.failure for run in outstanding.failed_runs] == [
+    assert [run.failure for run in outstanding.failed_inferences] == [
         "The model provider rejected the credentials."
     ]
-    assert [run.failure_cause for run in outstanding.failed_runs] == [None]
+    assert [run.failure_cause for run in outstanding.failed_inferences] == [
+        DashboardInferenceFailureCause.RUNTIME_FAULT
+    ]
 
 
 @pytest.mark.parametrize(
-    ("origin", "category", "model_failure", "cause"),
+    ("category", "model_failure", "limit", "cause"),
     [
         (
-            RunFailureClaimOrigin.AGENT_CLAIMED,
-            ErrorCategory.EXECUTION_FAILED,
-            None,
-            DashboardRunFailureCause.AGENT_REPORTED,
-        ),
-        (
-            RunFailureClaimOrigin.SYSTEM_LIMIT,
             ErrorCategory.SANDBOX_FAILED,
             None,
-            DashboardRunFailureCause.LIMIT_REACHED,
+            RunLimit.NO_PROGRESS,
+            DashboardInferenceFailureCause.LIMIT_REACHED,
         ),
         (
-            RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.EXECUTION_FAILED,
             ModelRequestFailure(code=ProviderErrorCode.AUTHENTICATION_FAILED),
-            DashboardRunFailureCause.MODEL_REQUEST_FAILED,
+            None,
+            DashboardInferenceFailureCause.MODEL_REQUEST_FAILED,
         ),
         (
-            RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.SANDBOX_FAILED,
             None,
-            DashboardRunFailureCause.ENVIRONMENT_FAILED,
+            None,
+            DashboardInferenceFailureCause.ENVIRONMENT_FAILED,
         ),
         (
-            RunFailureClaimOrigin.SYSTEM_TERMINAL,
             ErrorCategory.RESOURCE_EXHAUSTED,
             None,
-            DashboardRunFailureCause.RUNTIME_FAULT,
+            None,
+            DashboardInferenceFailureCause.RUNTIME_FAULT,
         ),
-        (None, ErrorCategory.SANDBOX_FAILED, None, None),
     ],
 )
 @pytest.mark.anyio
-async def test_a_failed_run_cause_follows_its_recorded_origin_and_category(
-    origin: RunFailureClaimOrigin | None,
+async def test_a_failure_cause_follows_its_recorded_limit_and_category(
     category: ErrorCategory,
     model_failure: ModelRequestFailure | None,
-    cause: DashboardRunFailureCause | None,
+    limit: RunLimit | None,
+    cause: DashboardInferenceFailureCause,
 ) -> None:
-    state = await ReadPort().snapshot(call(), ContextId("owner"))
-    run = _recorded_run(state, "failed", phase=RunPhase.FAILED).model_copy(
-        update={
-            "error": RunFailure(
+    port = InferencePort(
+        _inference(
+            "failed",
+            InferencePhase.FAILED,
+            failure=_failure(
+                "It stopped.",
                 category=category,
-                developer=DeveloperDiagnostic(
-                    summary="Run environment unavailable; stage=lifecycle"
-                ),
-                exit_code=1,
-                agent_sentence="The Run stopped.",
                 model_failure=model_failure,
+                limit=limit,
             ),
-            "failure_claim_origin": origin,
-        }
+        )
     )
-    assert run_failure_cause(run) is cause
+    queries = dashboard_queries(
+        port,
+        clock=lambda: OccurredAt(10),
+        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
+    )
+    (row,) = (await queries.inferences(call(), port.owner)).items
+    assert row.failure_cause is cause
 
 
 @pytest.mark.anyio
@@ -1174,41 +1059,23 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
         answerable = True
         dependency_available = True
 
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
-            request = PostedCommunicationMessage(
-                message_id=MessageId("external-request"),
-                channel_id=ChannelId("shared-channel"),
-                sender_endpoint_id=context_endpoint_id(ContextId("external-owner")),
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=ContextId("external-owner"),
-                    run_id=RunId("external-run"),
-                    request=ConfirmationRequest(
-                        intent=InteractionIntent.CONFIRMATION,
-                        title="Continue external work",
-                        body="Confirm the next part",
-                    ),
-                ),
-                attachments=(),
-                reply_to=None,
-                occurred_at=OccurredAt(4),
-                origin=None,
-            )
-            return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
-            )
-
-        async def pending_requests(self, call, state):
+        async def pending_requests(self, call, context_id):
             if not self.dependency_available:
                 raise ContextRuntimeUnavailableError(ContextId("external-owner"))
-            return state.communication.messages if self.answerable else ()
+            external = _card(
+                "external-request",
+                ContextId("external-owner"),
+                run_id="external-run",
+                request=_confirmation(
+                    "Continue external work", "Confirm the next part"
+                ),
+                at=4,
+                channel="shared-channel",
+            )
+            return (external,) if self.answerable else ()
 
     port = DependentPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1232,106 +1099,111 @@ async def test_row_reuse_rechecks_pending_dependencies_outside_its_own_cursor():
 
 
 @pytest.mark.anyio
+async def test_a_dropped_history_is_freed_after_one_more_read():
+    """A history given back at the same log position is not kept by any page."""
+
+    class DroppingPort(ReadPort):
+        def __init__(self) -> None:
+            super().__init__()
+            self.given: list[weakref.ref[HeldContext]] = []
+
+        async def read(self, call, context_id, question):
+            held = self.held(context_id)
+            self.given.append(weakref.ref(held))
+            return held.ask(question)
+
+    port = DroppingPort()
+    queries = dashboard_queries(port, clock=lambda: OccurredAt(10))
+    first = await queries.directory(call())
+    await queries.attention(call())
+    earlier = tuple(port.given)
+    assert earlier
+    port.title = "Title after the history was dropped"
+    again = await queries.directory(call())
+    assert again.items[0].cursor == first.items[0].cursor
+    assert again.items[0].title == "Title after the history was dropped"
+    gc.collect()
+    assert [held for held in earlier if held() is not None] == []
+
+
+@pytest.mark.anyio
 async def test_progress_uses_actual_event_status_and_pending_schedule(tmp_path):
     proof = prepared_host_watch_source(tmp_path)
 
     class EventPort(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
+        def rows(self, tx):
+            context_id = tx.context.context_id
             active = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     filesystem_source=None,
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("watch"),
                     owner_context_id=context_id,
                     source=TimerAtSource(fire_at=50),
-                    action=MsgActionSpec(text="Review sources"),
                 ),
                 registered_message_id=MessageId("watch-registered"),
+                registered_at=OccurredAt(1.0),
+                due_at=OccurredAt(50),
             )
             exhausted = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     filesystem_source=None,
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("spent"),
                     owner_context_id=context_id,
                     source=TimerAtSource(fire_at=20),
-                    action=MsgActionSpec(text="Old review"),
                 ),
                 registered_message_id=MessageId("spent-registered"),
+                registered_at=OccurredAt(1.0),
                 fire_count=1,
             )
             webhook = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     filesystem_source=None,
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("webhook"),
                     owner_context_id=context_id,
                     source=WebhookEventSource(endpoint_id="incoming"),
-                    action=MsgActionSpec(text="Handle webhook"),
                 ),
                 registered_message_id=MessageId("webhook-registered"),
+                registered_at=OccurredAt(1.0),
                 fire_count=2,
             )
             watched = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("files"),
                     registered_by_run_id=RunId("file-registration"),
                     filesystem_source=proof,
                     owner_context_id=context_id,
                     source=FileEventSource(paths=("watched",)),
-                    action=MsgActionSpec(text="Handle file"),
                 ),
                 registered_message_id=MessageId("files-registered"),
+                registered_at=OccurredAt(1.0),
             )
             cancelled = EventSubscriptionRecord(
-                subscription=EventSubscription(
+                subscription=HeldSubscription(
                     filesystem_source=None,
                     origin=EventSubscriptionOrigin.AGENT,
                     subscription_id=SubscriptionId("cancelled"),
                     owner_context_id=context_id,
                     source=TimerAtSource(fire_at=60),
-                    action=MsgActionSpec(text="Cancelled"),
                 ),
                 registered_message_id=MessageId("cancelled-registered"),
+                registered_at=OccurredAt(1.0),
+                due_at=OccurredAt(60),
                 cancelled=True,
             )
-            return state.model_copy(
-                update={
-                    "events": EventState(
-                        subscriptions=(active, exhausted, webhook, watched, cancelled)
-                    ),
-                    "schedules": ScheduleState(
-                        schedules=(
-                            ScheduleRecord(
-                                schedule_id=ScheduleId("scheduled-review"),
-                                purpose=SchedulePurpose.EVENT_TIMER,
-                                due_at=OccurredAt(50),
-                                target=EventTimerTarget(
-                                    subscription_id=SubscriptionId("watch"),
-                                    fire_ordinal=FireOrdinal(1),
-                                ),
-                            ),
-                            ScheduleRecord(
-                                schedule_id=ScheduleId("cancelled-review"),
-                                purpose=SchedulePurpose.EVENT_TIMER,
-                                due_at=OccurredAt(60),
-                                target=EventTimerTarget(
-                                    subscription_id=SubscriptionId("cancelled"),
-                                    fire_ordinal=FireOrdinal(1),
-                                ),
-                            ),
-                        )
-                    ),
-                }
+            tx.put(
+                active,
+                exhausted,
+                webhook,
+                watched,
+                cancelled,
             )
 
     port = EventPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1389,42 +1261,28 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
                 }
             )
 
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
+        def held(self, context_id):
             if context_id == ContextId("quarantined"):
                 raise ContextRuntimeUnavailableError(context_id)
-            state = await super().snapshot(call, context_id)
-            request = PostedCommunicationMessage(
-                message_id=MessageId("canonical-request"),
-                channel_id=ChannelId("selected-channel"),
-                sender_endpoint_id=context_endpoint_id(context_id),
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=context_id,
-                    run_id=RunId("actual-owner-run"),
-                    request=ConfirmationRequest(
-                        intent=InteractionIntent.CONFIRMATION,
-                        title="Investigate outage",
-                        body="Review the canonical result",
-                    ),
-                ),
-                attachments=(),
-                reply_to=None,
-                occurred_at=OccurredAt(4),
-                origin=None,
-            )
-            return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
-            )
+            return super().held(context_id)
 
-        async def pending_requests(self, call, state):
-            return state.communication.messages
+        async def pending_requests(self, call, context_id):
+            return (
+                _card(
+                    "canonical-request",
+                    context_id,
+                    run_id="actual-owner-run",
+                    request=_confirmation(
+                        "Investigate outage", "Review the canonical result"
+                    ),
+                    at=4,
+                    channel="selected-channel",
+                ),
+            )
 
     port = AttentionPort()
     service = ContextUseCases(
-        ContextDashboardQueries(
+        dashboard_queries(
             port,
             clock=lambda: OccurredAt(10),
             result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1433,7 +1291,7 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    view = (await service.attention(call())).unwrap()
+    view = (await service.read(call(), service.queries.attention)).unwrap()
     assert [source.context_id for source in view.sources] == [
         port.owner,
         ContextId("quarantined"),
@@ -1451,24 +1309,19 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
     assert request.description == "Review the canonical result"
     unauthenticated = call().model_copy(update={"principal_id": None})
     assert (
-        await service.attention(unauthenticated)
+        await service.read(unauthenticated, service.queries.attention)
     ).failure().kind.value == "unauthenticated"
 
 
 @pytest.mark.anyio
 async def test_unknown_context_is_a_not_found_application_result():
     class MissingPort(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            if context_id != self.owner:
-                raise ContextNotFoundError(context_id)
-            return await super().snapshot(call, context_id)
+        async def read(self, call, context_id, question):
+            raise ContextNotFoundError(context_id)
 
     port = MissingPort()
     service = ContextUseCases(
-        ContextDashboardQueries(
+        dashboard_queries(
             port,
             clock=lambda: OccurredAt(10),
             result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1477,7 +1330,7 @@ async def test_unknown_context_is_a_not_found_application_result():
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    result = await service.detail(call(), ContextId("missing"))
+    result = await service.read(call(), service.queries.detail, ContextId("missing"))
     assert result.failure().kind.value == "not_found"
 
 
@@ -1499,14 +1352,11 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
                 }
             )
 
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
+        def held(self, context_id):
             raise ContextRuntimeUnavailableError(context_id)
 
     port = UnopenedPort()
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1516,27 +1366,94 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
     assert row.context_id == port.owner
     assert row.availability.value == "unavailable"
     assert row.title is None
-    assert row.goal is None
+    assert row.instructions is None
     assert row.revision is None
+
+
+@pytest.mark.anyio
+async def test_workspace_results_name_a_child_still_being_created():
+    """A Host killed while an Agent created a child leaves that child an intent."""
+
+    workspace, child = ContextId("workspace"), ContextId("child")
+
+    class Family(ReadPort):
+        async def directory(self, call):
+            personal = (await super().directory(call)).entries[0]
+
+            def below(owner, parent, layer, **phase):
+                return personal.model_copy(
+                    update={
+                        "intent": personal.intent.model_copy(
+                            update={
+                                "context_id": owner,
+                                "parent_context_id": parent,
+                                "layer": layer,
+                                "operation_id": OperationId(f"create-{owner}"),
+                                "title": f"The {owner}",
+                            }
+                        ),
+                        "provisioning_message_id": MessageId(f"provision-{owner}"),
+                        **phase,
+                    }
+                )
+
+            return ContextDirectory(
+                personal_context_id=self.owner,
+                entries=(
+                    personal,
+                    below(workspace, self.owner, AgentRole.WORKSPACE),
+                    below(
+                        child,
+                        workspace,
+                        AgentRole.CHILD,
+                        phase=ContextProvisioningPhase.INTENT,
+                        opened_message_id=None,
+                    ),
+                ),
+            )
+
+        def rows(self, tx):
+            tx.put(
+                _delivering("report", ("workspace-result", 3)).model_copy(
+                    update={"context_id": workspace}
+                ),
+                _result_body(),
+            )
+
+        def fact(self, message_id):
+            return _completion("report", "workspace-result", message_id, 3)
+
+        def held(self, context_id):
+            if context_id == child:
+                raise ContextRuntimeUnavailableError(context_id)
+            return super().held(context_id)
+
+    port = Family()
+    queries = dashboard_queries(port, clock=lambda: OccurredAt(10))
+
+    for asked in (workspace, child):
+        view = await queries.workspace_results(call(), asked)
+        assert [item.result_id for item in view.items] == ["workspace-result"]
+        assert [source.context_id for source in view.sources] == [workspace]
+        (named,) = view.unavailable
+        assert (named.context_id, named.unavailable_context_id) == (child, child)
+        assert (named.title, named.cause, named.failure) == (
+            "The child",
+            ContextUnavailableCause.BEING_CREATED,
+            None,
+        )
 
 
 async def test_attention_describes_an_approval_with_the_reasons_it_gives():
     class AttentionPort(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
-            request = PostedCommunicationMessage(
-                message_id=MessageId("approval-request"),
-                channel_id=ChannelId("selected-channel"),
-                sender_endpoint_id=context_endpoint_id(context_id),
-                content=InteractionRequestContent(
-                    kind=MessageContentKind.INTERACTION_REQUEST,
-                    context_id=context_id,
-                    run_id=RunId("actual-owner-run"),
+        async def pending_requests(self, call, context_id):
+            return (
+                _card(
+                    "approval-request",
+                    context_id,
+                    run_id="actual-owner-run",
                     request=ApprovalRequest(
-                        goal_epoch=state.record.permission_goal_epoch,
+                        goal_epoch=0,
                         intent=InteractionIntent.APPROVAL,
                         title="2 permissions required",
                         permissions=(
@@ -1574,22 +1491,14 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
                             ),
                         ),
                     ),
+                    at=4,
+                    channel="selected-channel",
                 ),
-                attachments=(),
-                reply_to=None,
-                occurred_at=OccurredAt(4),
-                origin=None,
             )
-            return state.model_copy(
-                update={"communication": CommunicationState(messages=(request,))}
-            )
-
-        async def pending_requests(self, call, state):
-            return state.communication.messages
 
     port = AttentionPort()
     service = ContextUseCases(
-        ContextDashboardQueries(
+        dashboard_queries(
             port,
             clock=lambda: OccurredAt(10),
             result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
@@ -1598,7 +1507,11 @@ async def test_attention_describes_an_approval_with_the_reasons_it_gives():
         provisioning=MagicMock(spec=ContextProvisioningService),
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
-    (request,) = (await service.attention(call())).unwrap().pending_requests
+    (request,) = (
+        (await service.read(call(), service.queries.attention))
+        .unwrap()
+        .pending_requests
+    )
     assert request.description == "Read the export\nArchive the export"
 
 
@@ -1627,43 +1540,22 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
             )
             return directory.model_copy(update={"entries": (original, sibling)})
 
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            state = await super().snapshot(call, context_id)
-            requests = tuple(
-                PostedCommunicationMessage(
-                    message_id=message_id,
-                    channel_id=ChannelId("operator"),
-                    sender_endpoint_id=context_endpoint_id(context_id),
-                    content=InteractionRequestContent(
-                        kind=MessageContentKind.INTERACTION_REQUEST,
-                        context_id=context_id,
-                        run_id=RunId("asking-run"),
-                        request=ConfirmationRequest(
-                            intent=InteractionIntent.CONFIRMATION,
-                            title=str(message_id),
-                            body="",
-                        ),
-                    ),
-                    attachments=(),
-                    reply_to=None,
-                    occurred_at=OccurredAt(at),
-                    origin=None,
+        async def pending_requests(self, call, context_id):
+            return tuple(
+                _card(
+                    str(message_id),
+                    context_id,
+                    run_id="asking-run",
+                    request=_confirmation(str(message_id), ""),
+                    at=at,
+                    channel="operator",
                 )
                 for message_id, at in asked[context_id]
             )
-            return state.model_copy(
-                update={"communication": CommunicationState(messages=requests)}
-            )
-
-        async def pending_requests(self, call, state):
-            return state.communication.messages
 
     port = AttentionPort()
     service = ContextUseCases(
-        ContextDashboardQueries(
+        dashboard_queries(
             port,
             clock=lambda: OccurredAt(50),
             result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(50)),
@@ -1673,7 +1565,7 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
         folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
     )
 
-    attention = (await service.attention(call())).unwrap()
+    attention = (await service.read(call(), service.queries.attention)).unwrap()
 
     assert [
         (request.context_id, request.message_id, request.asked_at)
@@ -1686,75 +1578,781 @@ async def test_attention_states_when_each_request_was_asked_oldest_first():
 
 
 @pytest.mark.anyio
-async def test_progress_keeps_status_evidence_and_run_history_keeps_every_run() -> None:
-    original = personal_run_naming_history(runs=200).state
-    old_wait = original.runs[10].model_copy(update={"phase": RunPhase.WAITING})
-    last_to_finish = original.runs[20].model_copy(
-        update={"settled_at": OccurredAt(10_000)}
+async def test_progress_keeps_the_latest_of_each_ending_and_history_keeps_every_one() -> (
+    None
+):
+    record = ReadPort().record(ContextId("personal"))
+    configuration = resolve_context(ContextLineage(nodes=(record,)))
+    reference = configuration_ref(configuration)
+    count = 200
+    settled = {index: float(index + 1) for index in range(count)}
+    settled[20] = 10_000.0
+    settled[count - 1] = settled[count - 2]
+    runs = tuple(
+        _inference(
+            f"run-{index:03}",
+            InferencePhase.FAILED if index == 10 else InferencePhase.SUCCEEDED,
+            settled=settled[index],
+            failure=_failure("It stopped") if index == 10 else None,
+            configuration_ref=reference,
+        )
+        for index in range(count)
     )
-    newest_by_clock = original.runs[30].model_copy(
-        update={"admitted_at": OccurredAt(800)}
-    )
-    runs = list(original.runs)
-    runs[10], runs[20], runs[30] = old_wait, last_to_finish, newest_by_clock
-    state = original.model_copy(update={"runs": tuple(runs)})
 
-    class LongHistoryPort(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
+    class LongHistoryPort(InferencePort):
+        def rows(self, tx):
+            keep_configuration(tx, configuration)
+            super().rows(tx)
 
-        async def snapshot(self, call, context_id):
-            return state
-
-    port = LongHistoryPort()
+    port = LongHistoryPort(*runs)
 
     def clock() -> OccurredAt:
         return OccurredAt(20_000)
 
-    queries = ContextDashboardQueries(
+    queries = dashboard_queries(
         port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
     )
-    owner = state.record.context_id
-    progress = await queries.progress(call(), owner)
-    history = await queries.runs(call(), owner)
-    historical = await queries.run(call(), owner, original.runs[0].invocation.run_id)
+    identities = tuple(inference_public_id(run.origin) for run in runs)
+    progress = await queries.progress(call(), port.owner)
+    history = await queries.inferences(call(), port.owner)
+    historical = await queries.inference(call(), port.owner, identities[0])
 
-    assert progress.runs[0].run_id == runs[-1].invocation.run_id
-    assert {row.run_id for row in progress.runs} == {
-        run.invocation.run_id
-        for run in (runs[-1], old_wait, last_to_finish, newest_by_clock)
+    assert progress.inferences[0].inference_id == identities[-1]
+    assert {row.inference_id for row in progress.inferences} == {
+        identities[-1],
+        identities[10],
+        identities[20],
     }
-    assert progress.work_items[0].steps[0].step_id == runs[0].step_ids[0]
-    assert tuple(row.run_id for row in history.items) == tuple(
-        run.invocation.run_id for run in reversed(runs)
+    assert tuple(row.inference_id for row in history.items) == tuple(
+        reversed(identities)
     )
-    assert historical.run == history.items[-1]
+    assert historical.inference == history.items[-1]
 
 
 @pytest.mark.anyio
-async def test_run_detail_includes_the_step_count_and_the_two_displayed_references() -> (
-    None
-):
-    state = long_context(runs=1, steps_per_run=120, messages_per_run=4).state
-
-    class LongRunPort(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            return state
+async def test_run_detail_counts_every_recorded_execution(tmp_path: Path) -> None:
+    context = await open_worked_context(
+        tmp_path / "long.db", context_id=ContextId("personal")
+    )
+    inference = await context.answers(await context.hears("job"))
+    for turn in range(120):
+        await context.thinks_and_runs(
+            f"code-{turn:03}",
+            inference,
+            UsageMetrics(input_tokens=1, output_tokens=1),
+            turn=turn,
+        )
 
     def clock() -> OccurredAt:
         return OccurredAt(20_000)
 
-    port = LongRunPort()
-    queries = ContextDashboardQueries(
+    port = DashboardReads(context.store)
+    queries = dashboard_queries(
         port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
     )
-    run = state.runs[0]
-    detail = await queries.run(call(), state.record.context_id, run.invocation.run_id)
+    detail = await queries.inference(
+        call(), context.store.context_id, inference_public_id(inference.origin)
+    )
 
-    assert detail.step_count == len(run.step_ids)
-    assert detail.steps[-1].step_id == run.step_ids[-1]
-    assert detail.observed_namespace_step is not None
-    assert set(detail.steps) == {detail.steps[-1], detail.observed_namespace_step}
+    assert detail.code_run_count == 120
+    assert detail.turn_count == 120
+    await context.close()
+
+
+@pytest.mark.anyio
+async def test_home_sums_closed_child_and_takes_work_timers_and_requests_from_open_only(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db", context_id=ContextId("personal")
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    child = await open_worked_context(
+        tmp_path / "child.db",
+        context_id=ContextId("child"),
+        parent=workspace.store.context_id,
+        layer=AgentRole.CHILD,
+    )
+    try:
+        ws_inf = await workspace.answers(await workspace.hears("start"))
+        await workspace.thinks_and_runs(
+            "ws-code-0",
+            ws_inf,
+            UsageMetrics(input_tokens=40, output_tokens=10),
+            turn=0,
+        )
+        child.time = 500.0
+        child_inf = await child.answers(await child.hears("subtask"))
+        await child.thinks_and_runs(
+            "child-code-0",
+            child_inf,
+            UsageMetrics(input_tokens=120, output_tokens=30),
+            turn=0,
+        )
+        await child.concludes(child_inf, turn=1)
+        await child.closes()
+
+        # Leave an open WorkItem, a timer, and a pending request on the closed child,
+        # and an open WorkItem on the open workspace.
+        ws_item = WorkItemRecord(
+            context_id=workspace.store.context_id,
+            work_item_id=WorkItemId("ws-item"),
+            goal="Open workspace work",
+            phase=WorkPhase.ACTIVE,
+            created_by_run_id=inference_public_id(ws_inf.origin),
+            clock=WorkClock(created_at=OccurredAt(100.0), updated_at=OccurredAt(100.0)),
+        )
+        child_item = WorkItemRecord(
+            context_id=child.store.context_id,
+            work_item_id=WorkItemId("child-item"),
+            goal="Closed child work",
+            phase=WorkPhase.ACTIVE,
+            clock=WorkClock(created_at=OccurredAt(200.0), updated_at=OccurredAt(200.0)),
+        )
+        closed_timer = EventSubscriptionRecord(
+            subscription=HeldSubscription(
+                filesystem_source=None,
+                origin=EventSubscriptionOrigin.AGENT,
+                subscription_id=SubscriptionId("closed-timer"),
+                owner_context_id=child.store.context_id,
+                source=TimerAtSource(fire_at=900.0),
+            ),
+            registered_message_id=MessageId("closed-timer-registered"),
+            registered_at=OccurredAt(1.0),
+            due_at=OccurredAt(900.0),
+        )
+        await workspace.store.step(lambda tx: tx.put(ws_item))
+        await child.store.step(lambda tx: tx.put(child_item, closed_timer))
+        closed_card = _card(
+            "closed-req",
+            child.store.context_id,
+            run_id="run-closed",
+            request=_confirmation("Confirm", "Should not suppress open work"),
+            at=510.0,
+            channel="channel-closed",
+        )
+
+        class FamilyReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                specs = (
+                    (personal.store.context_id, None, AgentRole.PERSONAL),
+                    (
+                        workspace.store.context_id,
+                        personal.store.context_id,
+                        AgentRole.WORKSPACE,
+                    ),
+                    (
+                        child.store.context_id,
+                        workspace.store.context_id,
+                        AgentRole.CHILD,
+                    ),
+                )
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in specs
+                    ),
+                )
+
+            async def pending_requests(
+                self, call_ctx: object, context_id: ContextId
+            ) -> tuple[PostedCommunicationMessage, ...]:
+                del call_ctx
+                if context_id == child.store.context_id:
+                    return (closed_card,)
+                return ()
+
+        port = FamilyReads(personal.store, workspace.store, child.store)
+
+        def clock() -> OccurredAt:
+            return OccurredAt(1_000.0)
+
+        queries = dashboard_queries(
+            port, clock=clock, result_queries=ContextResultQueries(port, clock=clock)
+        )
+        directory = await queries.workspaces(call(), include_home=True)
+
+        (home,) = directory.home
+        assert home.context_id == workspace.store.context_id
+        # Totals and updated_at include the closed child (child concludes adds 3 in / 1 out).
+        assert home.totals.input_tokens == 163
+        assert home.totals.output_tokens == 41
+        assert home.updated_at is not None and home.updated_at >= OccurredAt(500.0)
+        # Timers, pending requests and work in progress come from open Contexts only.
+        assert home.triggers == ()
+        assert home.working is True
+        assert home.work is not None
+        assert home.work.context_id == workspace.store.context_id
+        assert home.work.work_item_id == WorkItemId("ws-item")
+
+        # Once the open workspace settles, a closed child's work does not mark
+        # the workspace as working.
+        await workspace.concludes(ws_inf, turn=1)
+        await workspace.store.step(
+            lambda tx: tx.put(ws_item.model_copy(update={"phase": WorkPhase.COMPLETED}))
+        )
+        idle = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert idle.working is False
+        assert idle.work is None
+        assert idle.triggers == ()
+        assert idle.totals.input_tokens == 166
+        assert idle.totals.output_tokens == 42
+    finally:
+        for store in (personal, workspace, child):
+            await store.close()
+
+
+async def test_home_caches_closed_child_until_reopened_or_deleted_and_skips_unrelated_periods(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db",
+        context_id=ContextId("ctx-personal"),
+        layer=AgentRole.PERSONAL,
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("ctx-workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    child = await open_worked_context(
+        tmp_path / "child.db",
+        context_id=ContextId("ctx-child"),
+        parent=workspace.store.context_id,
+        layer=AgentRole.CHILD,
+    )
+    try:
+        workspace.time = 100.0
+        ws_inf = await workspace.answers(await workspace.hears("Workspace work"))
+        await workspace.thinks_and_runs(
+            "ws-run", ws_inf, UsageMetrics(input_tokens=100, output_tokens=20)
+        )
+        await workspace.concludes(ws_inf, turn=1)
+
+        child.time = 200.0
+        child_inf = await child.answers(await child.hears("Child work"))
+        await child.thinks_and_runs(
+            "child-run", child_inf, UsageMetrics(input_tokens=60, output_tokens=15)
+        )
+        await child.concludes(child_inf, turn=1)
+        await child.closes()
+
+        hub = LogAdvanceHub(location="test.closed_child_cache")
+        present = [
+            (personal.store.context_id, None, AgentRole.PERSONAL),
+            (
+                workspace.store.context_id,
+                personal.store.context_id,
+                AgentRole.WORKSPACE,
+            ),
+            (child.store.context_id, workspace.store.context_id, AgentRole.CHILD),
+        ]
+
+        unread: set[ContextId] = set()
+
+        class MutableFamilyReads(DashboardReads):
+            async def read(self, call, context_id, question):
+                if context_id in unread:
+                    raise ContextRuntimeUnavailableError(context_id)
+                return await super().read(call, context_id, question)
+
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in present
+                    ),
+                )
+
+        port = MutableFamilyReads(personal.store, workspace.store, child.store)
+
+        def clock() -> OccurredAt:
+            return OccurredAt(10_000.0)
+
+        queries = dashboard_queries(
+            port,
+            clock=clock,
+            result_queries=ContextResultQueries(port, clock=clock),
+            subscribe_changes=hub.subscribe_changes,
+        )
+
+        # Cold Home read opens the closed child once and caches its totals.
+        cold = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert cold.totals.input_tokens == 166
+        assert port.asked.count(child.store.context_id) == 1
+
+        # Repeated Home read does not open the closed child's store again.
+        port.asked.clear()
+        repeated = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert repeated.totals == cold.totals
+        assert repeated.updated_at == cold.updated_at
+        assert child.store.context_id not in port.asked
+
+        # A period window after the child's activity skips opening the child store.
+        port.asked.clear()
+        later = await queries.receipts_period(call(), since=5_000.0, until=10_000.0)
+        assert later.input_tokens == 0
+        assert child.store.context_id not in port.asked
+
+        # A period window covering the child counts it from cache without opening it.
+        port.asked.clear()
+        covered = await queries.receipts_period(call(), since=0.0, until=10_000.0)
+        assert covered.input_tokens == 166
+        assert child.store.context_id not in port.asked
+
+        # Reopening the child publishes a log advance, invalidating its cache entry.
+        personal_rec = await personal.store.read(context_record)
+        ws_rec = await workspace.store.read(context_record)
+        await child.reopens(personal_rec, ws_rec)
+        child.time = 6_000.0
+        reopened_inf = await child.answers(await child.hears("More child work"))
+        await child.thinks_and_runs(
+            "child-run-2", reopened_inf, UsageMetrics(input_tokens=40, output_tokens=10)
+        )
+        await child.concludes(reopened_inf, turn=1)
+        pos = await child.store.read(lambda rows: rows.position)
+        hub.publish_for_context(child.store.context_id, pos).unwrap()
+
+        port.asked.clear()
+        after_reopen = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert child.store.context_id in port.asked
+        assert after_reopen.totals.input_tokens == 209
+
+        # Closing it again re-populates the cache; deleting it drops it immediately.
+        await child.closes()
+        pos = await child.store.read(lambda rows: rows.position)
+        hub.publish_for_context(child.store.context_id, pos).unwrap()
+
+        # While the child cannot be read, the total says that it is not the whole.
+        unread.add(child.store.context_id)
+        without = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert (without.totals.input_tokens, without.totals.incomplete) == (103, True)
+        unread.clear()
+        assert not after_reopen.totals.incomplete
+        await queries.workspaces(call(), include_home=True)
+        port.asked.clear()
+        await queries.workspaces(call(), include_home=True)
+        assert child.store.context_id not in port.asked
+
+        present.pop()
+        after_delete = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert after_delete.totals.input_tokens == 103
+    finally:
+        for store in (personal, workspace, child):
+            await store.close()
+
+
+async def test_closed_child_home_cache_evicts_least_recently_used_at_its_bound(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db",
+        context_id=ContextId("ctx-personal"),
+        layer=AgentRole.PERSONAL,
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("ctx-workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    children = [
+        await open_worked_context(
+            tmp_path / f"child-{idx}.db",
+            context_id=ContextId(f"ctx-child-{idx}"),
+            parent=workspace.store.context_id,
+            layer=AgentRole.CHILD,
+        )
+        for idx in range(3)
+    ]
+    try:
+        for idx, child in enumerate(children):
+            child.time = 200.0 + idx * 10.0
+            inf = await child.answers(await child.hears(f"Child {idx}"))
+            await child.thinks_and_runs(
+                f"child-run-{idx}", inf, UsageMetrics(input_tokens=10, output_tokens=5)
+            )
+            await child.concludes(inf, turn=1)
+            await child.closes()
+
+        child_specs = [
+            (child.store.context_id, workspace.store.context_id, AgentRole.CHILD)
+            for child in children
+        ]
+
+        class BoundedReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                specs = (
+                    (personal.store.context_id, None, AgentRole.PERSONAL),
+                    (
+                        workspace.store.context_id,
+                        personal.store.context_id,
+                        AgentRole.WORKSPACE,
+                    ),
+                    *child_specs,
+                )
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in specs
+                    ),
+                )
+
+        port = BoundedReads(
+            personal.store, workspace.store, *(child.store for child in children)
+        )
+        queries = dashboard_queries(
+            port,
+            clock=lambda: OccurredAt(1_000.0),
+            result_queries=ContextResultQueries(
+                port, clock=lambda: OccurredAt(1_000.0)
+            ),
+            closed_child_cache_limit=2,
+        )
+
+        first = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert first.totals.input_tokens == 39
+
+        # Limit=2 kept children 1 and 2 and evicted child 0; reading [2, 1, 0]
+        # hits cache for 2 and 1 and only re-reads the evicted child 0.
+        child_specs.reverse()
+        port.asked.clear()
+        second = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert second.totals.input_tokens == 39
+        assert children[0].store.context_id in port.asked
+        assert children[1].store.context_id not in port.asked
+        assert children[2].store.context_id not in port.asked
+    finally:
+        for store in (personal, workspace, *children):
+            await store.close()
+
+
+async def test_concurrent_drain_does_not_let_an_in_flight_read_cache_a_reopened_child(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db",
+        context_id=ContextId("ctx-personal"),
+        layer=AgentRole.PERSONAL,
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("ctx-workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    child = await open_worked_context(
+        tmp_path / "child.db",
+        context_id=ContextId("ctx-child"),
+        parent=workspace.store.context_id,
+        layer=AgentRole.CHILD,
+    )
+    try:
+        workspace.time = 100.0
+        ws_inf = await workspace.answers(await workspace.hears("Workspace work"))
+        await workspace.thinks_and_runs(
+            "ws-run", ws_inf, UsageMetrics(input_tokens=100, output_tokens=20)
+        )
+        await workspace.concludes(ws_inf, turn=1)
+
+        child.time = 200.0
+        child_inf = await child.answers(await child.hears("Child work"))
+        await child.thinks_and_runs(
+            "child-run", child_inf, UsageMetrics(input_tokens=60, output_tokens=15)
+        )
+        await child.concludes(child_inf, turn=1)
+        await child.closes()
+
+        hub = LogAdvanceHub(location="test.concurrent_reopen")
+        read_started = anyio.Event()
+        release_read = anyio.Event()
+        hold_once = True
+
+        class BarrierFamilyReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                specs = (
+                    (personal.store.context_id, None, AgentRole.PERSONAL),
+                    (
+                        workspace.store.context_id,
+                        personal.store.context_id,
+                        AgentRole.WORKSPACE,
+                    ),
+                    (
+                        child.store.context_id,
+                        workspace.store.context_id,
+                        AgentRole.CHILD,
+                    ),
+                )
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in specs
+                    ),
+                )
+
+            async def read[AnswerT](
+                self,
+                call_ctx: object,
+                context_id: ContextId,
+                question: Callable[[object], AnswerT],
+            ) -> AnswerT:
+                nonlocal hold_once
+                answer = await super().read(call_ctx, context_id, question)
+                if context_id == child.store.context_id and hold_once:
+                    hold_once = False
+                    read_started.set()
+                    await release_read.wait()
+                return answer
+
+        port = BarrierFamilyReads(personal.store, workspace.store, child.store)
+        queries = dashboard_queries(
+            port,
+            clock=lambda: OccurredAt(10_000.0),
+            result_queries=ContextResultQueries(
+                port, clock=lambda: OccurredAt(10_000.0)
+            ),
+            subscribe_changes=hub.subscribe_changes,
+        )
+
+        async def request_a() -> None:
+            await queries.workspaces(call(), include_home=True)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(request_a)
+            await read_started.wait()
+            personal_rec = await personal.store.read(context_record)
+            ws_rec = await workspace.store.read(context_record)
+            await child.reopens(personal_rec, ws_rec)
+            child.time = 6_000.0
+            reopened_inf = await child.answers(await child.hears("After reopen"))
+            await child.thinks_and_runs(
+                "child-run-2",
+                reopened_inf,
+                UsageMetrics(input_tokens=40, output_tokens=10),
+            )
+            await child.concludes(reopened_inf, turn=1)
+            pos = await child.store.read(lambda rows: rows.position)
+            hub.publish_for_context(child.store.context_id, pos).unwrap()
+            # Request B drains the shared subscription before Request A resumes.
+            await queries.workspaces(call(), include_home=False)
+            release_read.set()
+
+        port.asked.clear()
+        after = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert child.store.context_id in port.asked
+        assert after.totals.input_tokens == 209
+    finally:
+        for store in (personal, workspace, child):
+            await store.close()
+
+
+async def test_unscoped_change_clears_cached_closed_children_and_discards_in_flight_reads(
+    tmp_path: Path,
+) -> None:
+    personal = await open_worked_context(
+        tmp_path / "personal.db",
+        context_id=ContextId("ctx-personal"),
+        layer=AgentRole.PERSONAL,
+    )
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=ContextId("ctx-workspace"),
+        parent=personal.store.context_id,
+        layer=AgentRole.WORKSPACE,
+    )
+    child = await open_worked_context(
+        tmp_path / "child.db",
+        context_id=ContextId("ctx-child"),
+        parent=workspace.store.context_id,
+        layer=AgentRole.CHILD,
+    )
+    try:
+        child.time = 200.0
+        child_inf = await child.answers(await child.hears("Child work"))
+        await child.thinks_and_runs(
+            "child-run", child_inf, UsageMetrics(input_tokens=60, output_tokens=15)
+        )
+        await child.concludes(child_inf, turn=1)
+        await child.closes()
+
+        hub = LogAdvanceHub(location="test.unscoped_invalidation")
+        read_started = anyio.Event()
+        release_read = anyio.Event()
+        hold_next = False
+
+        class UnscopedReads(DashboardReads):
+            async def directory(self, call_ctx: object) -> ContextDirectory:
+                del call_ctx
+                specs = (
+                    (personal.store.context_id, None, AgentRole.PERSONAL),
+                    (
+                        workspace.store.context_id,
+                        personal.store.context_id,
+                        AgentRole.WORKSPACE,
+                    ),
+                    (
+                        child.store.context_id,
+                        workspace.store.context_id,
+                        AgentRole.CHILD,
+                    ),
+                )
+                return ContextDirectory(
+                    personal_context_id=personal.store.context_id,
+                    entries=tuple(
+                        ContextDirectoryEntry(
+                            intent=ContextProvisioningIntent(
+                                context_id=owner,
+                                parent_context_id=parent_id,
+                                layer=layer,
+                                operation_id=OperationId(str(owner)),
+                                instructions="Recorded work",
+                                initial_responsible=responsible_descriptor(owner),
+                                initial_declarations=ContextDeclarations(),
+                                parent_endpoint=None
+                                if parent_id is None
+                                else responsible_descriptor(parent_id),
+                            ),
+                            phase=ContextProvisioningPhase.READY,
+                            provisioning_message_id=MessageId(f"provision-{owner}"),
+                            opened_message_id=MessageId(f"open-{owner}"),
+                        )
+                        for owner, parent_id, layer in specs
+                    ),
+                )
+
+            async def read[AnswerT](
+                self,
+                call_ctx: object,
+                context_id: ContextId,
+                question: Callable[[object], AnswerT],
+            ) -> AnswerT:
+                nonlocal hold_next
+                answer = await super().read(call_ctx, context_id, question)
+                if context_id == child.store.context_id and hold_next:
+                    hold_next = False
+                    read_started.set()
+                    await release_read.wait()
+                return answer
+
+        port = UnscopedReads(personal.store, workspace.store, child.store)
+        queries = dashboard_queries(
+            port,
+            clock=lambda: OccurredAt(10_000.0),
+            result_queries=ContextResultQueries(
+                port, clock=lambda: OccurredAt(10_000.0)
+            ),
+            subscribe_changes=hub.subscribe_changes,
+        )
+
+        # Warm the cache and confirm a repeated read hits it.
+        await queries.workspaces(call(), include_home=True)
+        port.asked.clear()
+        await queries.workspaces(call(), include_home=True)
+        assert child.store.context_id not in port.asked
+
+        # An unscoped change clears the whole cache.
+        hub.publish(LogPosition(99)).unwrap()
+        port.asked.clear()
+        await queries.workspaces(call(), include_home=True)
+        assert child.store.context_id in port.asked
+
+        # An unscoped change while Request A is in flight, drained by Request B,
+        # must prevent Request A from caching its in-flight read.
+        hub.publish(LogPosition(100)).unwrap()
+        hold_next = True
+        port.asked.clear()
+
+        async def request_a() -> None:
+            await queries.workspaces(call(), include_home=True)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(request_a)
+            await read_started.wait()
+            hub.publish(LogPosition(101)).unwrap()
+            await queries.workspaces(call(), include_home=False)
+            release_read.set()
+
+        port.asked.clear()
+        await queries.workspaces(call(), include_home=True)
+        assert child.store.context_id in port.asked
+    finally:
+        for store in (personal, workspace, child):
+            await store.close()

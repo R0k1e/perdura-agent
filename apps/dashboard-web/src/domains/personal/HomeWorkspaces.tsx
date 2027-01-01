@@ -41,7 +41,7 @@ function HomeBlock({ block, rows, preview = false }: {
   if (rows.length === 0) return null;
   return <Grid as="section" columns="implicit" gap="tight" className="home-block" data-home-block={block} aria-labelledby={id}>
     <SectionHeading title={t(`personal.homeNow.blocks.${block}`)} metadata={rows.length} headingId={id} />
-    <div id={listId}><RowList layout="divided">{preview && !expanded ? rows.slice(0, previewRows) : rows}</RowList></div>
+    <div id={listId}><RowList>{preview && !expanded ? rows.slice(0, previewRows) : rows}</RowList></div>
     {preview && rows.length > previewRows ? <div>
       <Button variant="link" size="sm" aria-controls={listId} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         {expanded ? t("personal.homeNow.showLess") : t("personal.homeNow.showAll", { count: rows.length })}
@@ -122,7 +122,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
   const rows = workspaces.map(item => {
     const title = viewWorkspaceTitle(item);
     const current = facts.get(item.context_id);
-    const target = { connectionId, contextId: item.context_id, runId: null };
+    const target = { connectionId, contextId: item.context_id, inferenceId: null };
     const pending = requests.get(item) ?? [];
     const request = pending[0];
     // The state the workspace's header and sidebar state, so its block, filter count and dot follow it.
@@ -137,7 +137,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
       : request !== undefined ? [t(request.permissions.length === 0 ? "personal.receipt.awaitingAnswer" : "personal.receipt.awaitingApproval"), approvalTitle(request.title, request.permissions)].join(" · ")
       : activity === "failed" ? status.label
       : activity === "working" && current?.work != null ? [t("personal.agentLine.working"), current.work.goal].join(" · ")
-      : (activity === "waiting" || activity === "idle") && timer !== null && item.firings_held_until == null ? t("personal.waitingForTimerAt", { at: timer })
+      : (activity === "waiting" || activity === "idle") && timer !== null ? t("personal.waitingForTimerAt", { at: timer })
       : activity === "waiting" && current?.work != null ? [status.label, current.work.goal].join(" · ")
       : activity === "idle" && results.length > 0 ? [t("personal.receiptDirectory.states.delivered"), formatAbsoluteInstant(results[0].committed_at)].join(" · ")
       : status.label;
@@ -169,8 +169,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
   const pausedIds = new Set(paused.map(row => row.item.context_id));
   const idle = active.filter(row => !waitingIds.has(row.item.context_id) && !workingIds.has(row.item.context_id) && !pausedIds.has(row.item.context_id))
     .sort((left, right) => (right.current?.updated_at ?? right.item.created_at ?? 0) - (left.current?.updated_at ?? left.item.created_at ?? 0));
-  // Held firings admit no work until the person acts, so they have no next time to list.
-  const triggers = active.filter(row => row.item.firings_held_until == null).flatMap(row => (row.current?.triggers ?? []).flatMap(trigger => trigger.next_fire_at == null ? [] : [{ row, trigger, at: trigger.next_fire_at }]))
+  const triggers = active.flatMap(row => (row.current?.triggers ?? []).flatMap(trigger => trigger.next_fire_at == null ? [] : [{ row, trigger, at: trigger.next_fire_at }]))
     .sort((left, right) => left.at - right.at);
   const expandedId = expanded === null || waitingIds.has(expanded ?? "") ? expanded : waiting[0]?.item.context_id;
   const unreadDeliveries = rows.reduce((sum, row) => sum + row.newDeliveries, 0);
@@ -192,7 +191,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
     </FilterToolbar>
     {resultsMode ? visible.length === 0 ? <SectionEmptyNote statement={t("personal.homeNow.noMatches")} /> : <div className="receipt-directory-table">
       <WorkRowLabels name={t("personal.homeNow.workspaces")} />
-      <RowList layout="divided">{visible.map(({ item, title, activity, phrase, current, results, open }) => <DenseWorkRow
+      <RowList>{visible.map(({ item, title, activity, phrase, current, results, open }) => <DenseWorkRow
         key={item.context_id} title={title} phrase={phrase} tone={presentedStatusTone(activity)}
         messages={item.unread_count ?? 0} excerpt={item.latest_unread_excerpt} elapsed={current?.totals.active_seconds}
         cost={current === undefined ? { value: "—" } : workCost(current.totals)} results={results} connectionId={connectionId} onOpen={open} />)}</RowList>
@@ -203,7 +202,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
         failed.map(row => <FailedRow key={row.item.context_id} title={row.title} phrase={row.phrase} onOpen={() => onNavigate(row.target, "progress")} />))} />
       <HomeBlock block="working" rows={working.map(row => {
         const work = row.current?.work;
-        const latest = work == null ? undefined : jobRecord(work.activity ?? [], () => null, work.step_counts).at(-1);
+        const latest = work == null ? undefined : jobRecord(work.activity ?? [], () => null, work.code_run_counts).at(-1);
         return <DetailActionRow key={row.item.context_id} title={<WorkspaceName title={row.title} tone={presentedStatusTone(row.activity)} />} meta={null} onOpen={row.open} detail={<>
           {work == null ? <Text role="metadata">{row.phrase}</Text> : <Text>{work.goal}</Text>}
           {latest === undefined || latest.kind === "hidden" ? null : <Text role="metadata" className="home-activity">
@@ -219,7 +218,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
         detail={<Text role="metadata"><time dateTime={new Date(at * 1000).toISOString()}>{formatAbsoluteInstant(at)}</time>{[period(trigger.source)].filter(Boolean).map(value => ` · ${value}`)}</Text>}
         meta={null} onOpen={() => onNavigate(row.target, "triggers")} />)} />
       <HomeBlock block="idle" preview rows={idle.map(row => <DetailActionRow key={row.item.context_id} title={<WorkspaceName title={row.title} tone="neutral" />}
-        detail={row.item.firings_held_until != null ? <Text role="metadata">{row.status.label}</Text> : row.current?.updated_at == null ? null : <Text role="metadata">{t("personal.homeNow.updated", { at: formatAbsoluteInstant(row.current.updated_at) })}</Text>}
+        detail={row.current?.updated_at == null ? null : <Text role="metadata">{t("personal.homeNow.updated", { at: formatAbsoluteInstant(row.current.updated_at) })}</Text>}
         meta={row.current === undefined ? null : <>{formatSpanTotal(row.current.totals.active_seconds)}<br />{workCost(row.current.totals).value}</>} onOpen={row.open} />)} />
     </>}
   </Grid>;

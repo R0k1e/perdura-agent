@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "a-stored-prohibition-forbids"
+
+[change.source]
+kind = "human_direction"
+summary = "A stored permission rule of level none on a service or a secret binding is accepted and shown, but nothing reads it: web requests, searches, MCP connections, plugin configuration, messaging adapters and webhook ingress keep using the secret."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized making a stored permission rule of level none forbid the object it names, beginning with services and secret bindings."
+
+[change.contract]
+version = 2
+approved_base = "1b6746d515b12bb912a7f83a8d5a7a6b2fd1e52e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A stored rule of level none on a service, a secret binding or another object that the existing revocation decision covers refuses that object on every way that reaches it. A rule for all objects refuses what the Agent's work reaches, not the model it thinks with."
+acceptance = ["On a real Host, each way that uses a secret or a service is refused while the rule is stored and works again after the rule is changed.", "The rule wins over an always-allow entry, an earlier task permission and the sandbox mode."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A rule stored while code runs or a connection is open reaches that code and that connection, as a revocation does."
+acceptance = ["Running code and an open connection stop using the object after the rule is committed."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A refusal names the rule and where to change it. An Agent whose model may not be used tells the person why and does not repeat the attempt."
+acceptance = ["The refusal text identifies the forbidden object and the place of its rule.", "A Context whose model service or key is forbidden states the reason once and starts no further inference for it."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A person who upgrades learns which stored rules now take effect."
+acceptance = ["The release notes state the change in one line."]
+
+[change.contract.autonomy]
+allowed = ["Read stored rules of level none for services, secret bindings and the other kinds the same decision covers", "Change the test expectations that stated such a rule has no effect"]
+requires_confirmation = ["Making a rule decide a sandbox leaving or keep an Agent out of its own workspace", "Refusing a credential file that asks today"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Prove by running which kinds a stored rule of level none refuses today and which ways reach a secret or a service without that decision."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-002"]
+action = "Decide services and secret bindings with the existing revocation decision and lead every way that yields a secret value through it."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003", "REQ-004"]
+action = "State the refusal, the model case, the permission wording and the release note, and verify them on a real Host and in the browser."

@@ -3,7 +3,6 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 from helpers.http_app import create_test_http_app, open_test_http_sync_client
 from perdura.infra.plugin.package_archive import read_canonical_plugin_package
@@ -62,6 +61,3 @@ def test_plugin_package_export_reports_not_found_without_a_partial_archive(
             assert detail["code"] == "not_found"
             assert name in detail["message"]
             assert version in detail["message"]
-
-
-pytestmark = pytest.mark.contract_family("runtime.plugins")

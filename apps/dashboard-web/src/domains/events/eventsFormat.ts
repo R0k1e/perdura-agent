@@ -1,42 +1,18 @@
 import type {
-  DashboardEventActivityListResponseOutput,
+  EventActivityListResponseOutput,
   OperationOutcome,
-  DashboardContextEventOutput,
+  ContextEventOutput,
 } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
-import { formatAbsoluteInstant as formatTimestamp } from "@/primitives/timeFormat";
+import { formatSpanTotal } from "@/primitives/span";
+import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 import type { StatusTone } from "@/primitives/StatusDot";
 import type { DashboardContextContinuationViewOutput } from "@/generated/ui/schemas";
 
-// `formatTimestamp` used to be its own implementation here — the guard only
-// checked `null`, not `<= 0` or non-finite, and it never showed a year. It is
-// now a re-export of the single cross-domain authority in
-// `primitives/timeFormat.ts`, shared with the workbench and chat domains.
-// Imported under its local name because the event fire and timeline callers
-// use that name.
-export { formatTimestamp };
+type EventSource = DashboardContextContinuationViewOutput["source"] | ContextEventOutput["source"];
 
-type EventSource = DashboardContextContinuationViewOutput["source"] | DashboardContextEventOutput["source"];
-type EventAction = DashboardContextEventOutput["action"];
-
-/**
- * What `describeSource`/`describeAction`/`describeRule` below actually read
- * off a subscription: its rule's own source and action, plus the one instant
- * `describeSource`'s Timer branch states alongside them. A structural type
- * rather than `DashboardContextEventOutput` itself, so a caller with a narrower recorded shape
- * carrying only these fields can still share this one rule-sentence author
- * instead of composing a second description of the same subscription.
- * `DashboardContextEventOutput` itself still satisfies this type structurally, so every
- * existing caller (`scheduledTimelineFirings`, `WakeConditionsPanel`,
- * `EventFiringDetailContent`) is unaffected.
- */
-export type RuleFact = Pick<DashboardContextEventOutput, "action" | "next_fire_at"> & { source: EventSource };
-// Exported: the events browser panel's own filter chips narrow on these two
-// kind vocabularies directly (`EventsBrowserPanel.tsx`), and this module
-// already owns the one place each is derived from the generated union.
 export type EventSourceKind = NonNullable<EventSource["kind"]>;
-export type EventActionKind = NonNullable<EventAction["kind"]>;
 
 // The generated members carry `kind` as an optional literal, which cannot
 // discriminate: `undefined` matches every member. Each member's own required
@@ -44,10 +20,9 @@ export type EventActionKind = NonNullable<EventAction["kind"]>;
 type TimerSource = Extract<EventSource, { schedule: string }>;
 type WebhookSource = Extract<EventSource, { endpoint_id: string }>;
 type FileSource = Extract<EventSource, { paths: string[] }>;
-type MsgAction = Extract<EventAction, { text: string }>;
-type CodeAction = Extract<EventAction, { program: string }>;
+type MessageSource = Extract<EventSource, { kind?: "message" }>;
 
-export type EventActivity = DashboardEventActivityListResponseOutput[number];
+export type EventActivity = EventActivityListResponseOutput[number];
 
 /**
  * How one occurrence reads on this surface. Narrower than `OperationOutcome`,
@@ -60,6 +35,7 @@ export enum OutcomeClass {
   FAILED = "failed",
   REJECTED = "rejected",
   UNSETTLED = "unsettled",
+  UNREADABLE = "unreadable",
 }
 
 const OUTCOME_LABEL_KEY: Readonly<Record<OutcomeClass, TranslationKey>> = Object.freeze({
@@ -67,6 +43,7 @@ const OUTCOME_LABEL_KEY: Readonly<Record<OutcomeClass, TranslationKey>> = Object
   [OutcomeClass.FAILED]: "events.fireTimeline.outcomeFailed",
   [OutcomeClass.REJECTED]: "events.fireTimeline.outcomeRejected",
   [OutcomeClass.UNSETTLED]: "events.fireTimeline.outcomeUnsettled",
+  [OutcomeClass.UNREADABLE]: "events.fireTimeline.outcomeUnreadable",
 });
 
 
@@ -88,12 +65,15 @@ const OUTCOME_CLASS: Readonly<Record<OperationOutcome, OutcomeClass>> = Object.f
 /**
  * The one classification of an activity item. `kind` cannot discriminate the
  * generated union — it carries a default, so it is optional on every member and
- * `undefined` matches all of them. `rejection` is required on exactly one
- * member and therefore can.
+ * `undefined` matches all of them. `rejection` and `unreadable` are each
+ * required on exactly one member and therefore can.
  */
 export function outcomeClassOf(activity: EventActivity): OutcomeClass {
   if ("rejection" in activity) {
     return OutcomeClass.REJECTED;
+  }
+  if ("unreadable" in activity) {
+    return OutcomeClass.UNREADABLE;
   }
   // A null outcome means the action has not ended. Counting it as either an
   // ending would state a result the projection never recorded.
@@ -171,20 +151,15 @@ const SOURCE_KIND_KEY: Readonly<Record<EventSourceKind, TranslationKey>> =
     timer: "events.sourceKind.timer",
     webhook: "events.sourceKind.webhook",
     file: "events.sourceKind.file",
-  });
-
-const ACTION_KIND_KEY: Readonly<Record<EventActionKind, TranslationKey>> =
-  Object.freeze({
-    msg: "events.actionKind.msg",
-    code: "events.actionKind.code",
-    spawn: "events.actionKind.spawn",
+    work_item: "events.sourceKind.workItem",
+    message: "events.sourceKind.message",
   });
 
 export function sourceKindLabel(kind: EventSourceKind): string {
   return t(SOURCE_KIND_KEY[kind]);
 }
 
-const SUBSCRIPTION_STATUS_KEY: Readonly<Record<DashboardContextEventOutput["status"], TranslationKey>> =
+const SUBSCRIPTION_STATUS_KEY: Readonly<Record<ContextEventOutput["status"], TranslationKey>> =
   Object.freeze({
     active: "events.subscriptionStatus.active",
     paused: "events.subscriptionStatus.paused",
@@ -192,7 +167,7 @@ const SUBSCRIPTION_STATUS_KEY: Readonly<Record<DashboardContextEventOutput["stat
     cancelled: "events.subscriptionStatus.cancelled",
   });
 
-export function subscriptionStatusLabel(status: DashboardContextEventOutput["status"]): string {
+export function subscriptionStatusLabel(status: ContextEventOutput["status"]): string {
   return t(SUBSCRIPTION_STATUS_KEY[status]);
 }
 
@@ -202,7 +177,7 @@ export function subscriptionStatusLabel(status: DashboardContextEventOutput["sta
  * surface that marks a subscription's status (the Work Plan list, the
  * `event_subscription` detail) reads this rather than restating the mapping.
  */
-export const SUBSCRIPTION_STATUS_TONE: Readonly<Record<DashboardContextEventOutput["status"], StatusTone>> =
+export const SUBSCRIPTION_STATUS_TONE: Readonly<Record<ContextEventOutput["status"], StatusTone>> =
   Object.freeze({
     active: "active",
     paused: "attention",
@@ -210,19 +185,12 @@ export const SUBSCRIPTION_STATUS_TONE: Readonly<Record<DashboardContextEventOutp
     cancelled: "neutral",
   });
 
-/** What admits the work a settled goal's held firings wait for: Try again, or a message. */
-export function heldFiringsPhrase(until: "retry" | "message"): string {
-  return until === "retry" ? t("personal.agentLine.firingsHeldRetry") : t("personal.agentLine.firingsHeldMessage");
-}
-
-/**
- * A subscription's state as the Automatic runs tab and its detail state it.
- * While the settled goal holds its firings an active one admits no work, so it
- * states the hold and until what, and no next fire.
- */
-export function presentedSubscription<T extends { status: DashboardContextEventOutput["status"]; next_fire_at?: number | null }>(rule: T, heldUntil: "retry" | "message" | null): { tone: StatusTone; label: string; rule: T } {
-  if (heldUntil === null || rule.status !== "active") return { tone: SUBSCRIPTION_STATUS_TONE[rule.status], label: subscriptionStatusLabel(rule.status), rule };
-  return { tone: "wait", label: heldFiringsPhrase(heldUntil), rule: { ...rule, next_fire_at: null } };
+/** A subscription's state as the Automatic runs tab and its detail state it. */
+export function presentedSubscription<T extends { status: ContextEventOutput["status"]; source: EventSource }>(rule: T): { tone: StatusTone; label: string } {
+  const label = rule.status === "exhausted" && "work_item_id" in rule.source
+    ? t("events.subscriptionStatus.oneShotFired")
+    : subscriptionStatusLabel(rule.status);
+  return { tone: SUBSCRIPTION_STATUS_TONE[rule.status], label };
 }
 
 function timerSide(source: TimerSource, nextFireAt: number | null | undefined): RuleSide {
@@ -257,7 +225,7 @@ function timerSide(source: TimerSource, nextFireAt: number | null | undefined): 
       headline:
         nextFireAt == null
           ? t("events.source.cronScheduled")
-          : t("events.source.cronNext", { at: formatTimestamp(nextFireAt) }),
+          : t("events.source.cronNext", { at: formatAbsoluteInstant(nextFireAt) }),
       detail: [
         {
           label: t("events.source.cronLabel"),
@@ -278,7 +246,7 @@ function timerSide(source: TimerSource, nextFireAt: number | null | undefined): 
     };
   }
   if (source.schedule === "at" && source.fire_at != null) {
-    const at = formatTimestamp(source.fire_at);
+    const at = formatAbsoluteInstant(source.fire_at);
     return {
       kind,
       headline: t("events.source.at", { at }),
@@ -292,7 +260,9 @@ function timerSide(source: TimerSource, nextFireAt: number | null | undefined): 
   return { kind, headline: t("events.source.unscheduled"), detail: [] };
 }
 
-function fireLimitDetail(maxFires: number): readonly SummaryField[] {
+function fireLimitDetail(maxFires: number | null | undefined): readonly SummaryField[] {
+  // A recurring source without a ceiling fires until it is cancelled.
+  if (maxFires == null) return [];
   return [
     {
       label: t("events.source.fireLimitLabel"),
@@ -368,8 +338,18 @@ function fileSide(source: FileSource): RuleSide {
   };
 }
 
+function messageSide(source: MessageSource): RuleSide {
+  const matched = [
+    ...(source.channel == null ? [] : [{ label: t("events.source.channelLabel"), value: source.channel, verbatim: true }]),
+    ...(source.sender == null ? [] : [{ label: t("events.source.senderLabel"), value: source.sender, verbatim: true }]),
+    ...(source.reply_to == null ? [] : [{ label: t("events.source.replyToLabel"), value: source.reply_to, verbatim: true }]),
+  ];
+  return { kind: sourceKindLabel("message"), headline: t("events.source.messageHeadline"), detail: matched };
+}
+
 /**
  * The same side with every fact the headline already stated dropped from its
+
  * detail. The row states the headline; an expansion that repeats it verbatim
  * makes the reader read one fact twice to discover the second copy adds
  * nothing. Only exact equality is dropped — a headline that embeds a value in a
@@ -392,7 +372,7 @@ function withoutRestatedDetail(side: RuleSide): RuleSide {
  * `describeSource` below already has to: by each member's own required
  * field, never by `kind` — `kind` carries a per-member default and is
  * therefore optional on every member, so `undefined` would otherwise match
- * all three. Exported so a filter chip (`EventsBrowserPanel.tsx`) reads the
+ * all three. Exported so every caller reads the
  * same answer this module's own renderer does, rather than trusting the
  * possibly-absent `kind` field a second time.
  */
@@ -403,10 +383,13 @@ export function sourceKindOf(source: EventSource): EventSourceKind {
   if ("paths" in source) {
     return "file";
   }
-  return "timer";
+  if ("work_item_id" in source) {
+    return "work_item";
+  }
+  return "schedule" in source ? "timer" : "message";
 }
 
-export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">): RuleSide {
+export function describeSource(event: { source: EventSource; next_fire_at?: number | null }): RuleSide {
   const source: EventSource = event.source;
   if ("endpoint_id" in source) {
     return withoutRestatedDetail(webhookSide(source));
@@ -414,73 +397,15 @@ export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">)
   if ("paths" in source) {
     return withoutRestatedDetail(fileSide(source));
   }
+  if ("work_item_id" in source) {
+    const kind = sourceKindLabel("work_item");
+    return { kind, headline: t("events.source.workItemEnds", { id: source.work_item_id }), detail: [] };
+  }
+  if (!("schedule" in source)) {
+    return withoutRestatedDetail(messageSide(source));
+  }
   return withoutRestatedDetail(timerSide(source, event.next_fire_at));
-}
 
-/**
- * What the rule does when it fires, in its own terms: the message it sends, the
- * program it starts.
- */
-export function describeAction(event: RuleFact): RuleSide {
-  const action: EventAction = event.action;
-  if ("text" in action) {
-    return withoutRestatedDetail(messageSide(action));
-  }
-  if ("program" in action) {
-    return withoutRestatedDetail(codeSide(action));
-  }
-  const kind = t(ACTION_KIND_KEY.spawn);
-  return { kind, headline: kind, detail: [] };
-}
-
-function messageSide(action: MsgAction): RuleSide {
-  return {
-    kind: t(ACTION_KIND_KEY.msg),
-    headline: t("events.action.messageHeadline", {
-      text: clampToHeadline(action.text),
-    }),
-    detail: [
-      { label: t("events.action.textLabel"), value: action.text, verbatim: false },
-    ],
-  };
-}
-
-function codeSide(action: CodeAction): RuleSide {
-  const detail: SummaryField[] = [
-    {
-      label: t("events.action.resourceNameLabel"),
-      value: action.name,
-      verbatim: false,
-    },
-    ...(action.arguments_excerpt == null
-      ? []
-      : [
-          {
-            label: t("events.action.argumentsLabel"),
-            value: action.arguments_excerpt,
-            verbatim: true,
-          },
-        ]),
-  ];
-  return {
-    kind: t(ACTION_KIND_KEY.code),
-    headline: clampToHeadline(action.program),
-    detail: [
-      ...detail,
-      { label: t("events.action.programLabel"), value: action.program, verbatim: true },
-    ],
-  };
-}
-
-export function describeRule(event: RuleFact): string {
-  const source = describeSource(event);
-  const action = describeAction(event);
-  return t("events.timeline.ruleSummary", {
-    source: source.kind,
-    sourceDetail: source.headline,
-    action: action.kind,
-    actionDetail: action.headline,
-  });
 }
 
 /** The short statement of a source when no rule is at hand, as an activity fact has only the source. */
@@ -521,8 +446,8 @@ export function triggerScheduleFacts(rule: { source: EventSource; next_fire_at?:
   const timezone = typeof zone === "string" && zone !== "" ? zone : null;
   const next = nextAt == null || scheduleStatesItsInstant(rule.source)
     ? null
-    : t("events.overview.nextFireAt", { at: formatTimestamp(nextAt) });
-  return { schedule, timezone, next, nextAt: next === null || nextAt === null ? null : formatTimestamp(nextAt) };
+    : t("events.overview.nextFireAt", { at: formatAbsoluteInstant(nextAt) });
+  return { schedule, timezone, next, nextAt: next === null || nextAt === null ? null : formatAbsoluteInstant(nextAt) };
 }
 
 export function triggerScheduleLine(rule: { source: EventSource; next_fire_at?: number | null }): string {
@@ -534,7 +459,7 @@ export function triggerScheduleLine(rule: { source: EventSource; next_fire_at?: 
   ].join(" · ");
 }
 
-const SOURCE_RUNTIME_LABEL: Readonly<Record<DashboardContextEventOutput["source_runtime"], TranslationKey>> = Object.freeze({
+const SOURCE_RUNTIME_LABEL: Readonly<Record<ContextEventOutput["source_runtime"], TranslationKey>> = Object.freeze({
   ready: "personal.sourceRuntime.ready",
   starting: "personal.sourceRuntime.starting",
   failed: "personal.sourceRuntime.failed",
@@ -547,8 +472,8 @@ const SOURCE_RUNTIME_LABEL: Readonly<Record<DashboardContextEventOutput["source_
  * stays visible, and none of these labels is an action outcome.
  */
 export function sourceReadinessNote(rule: {
-  status?: DashboardContextEventOutput["status"];
-  source_runtime?: DashboardContextEventOutput["source_runtime"] | null;
+  status?: ContextEventOutput["status"];
+  source_runtime?: ContextEventOutput["source_runtime"] | null;
 }): string | null {
   const runtime = rule.source_runtime;
   if (runtime == null || runtime === "ready") return null;
@@ -565,8 +490,8 @@ export function triggerExecutionSummary(
   rule: {
     fire_count: number;
     last_fired_at?: number | null;
-    status?: DashboardContextEventOutput["status"];
-    source_runtime?: DashboardContextEventOutput["source_runtime"] | null;
+    status?: ContextEventOutput["status"];
+    source_runtime?: ContextEventOutput["source_runtime"] | null;
   },
   options?: { source?: boolean },
 ): string {
@@ -574,68 +499,82 @@ export function triggerExecutionSummary(
     ? t("personal.eventNeverFired")
     : [
         t("personal.eventFireCount", { count: rule.fire_count }),
-        ...(rule.last_fired_at == null ? [] : [t("personal.eventLastFire", { at: formatTimestamp(rule.last_fired_at) })]),
+        ...(rule.last_fired_at == null ? [] : [t("personal.eventLastFire", { at: formatAbsoluteInstant(rule.last_fired_at) })]),
       ].join(" · ");
   if (options?.source === false) return executed;
   const readiness = sourceReadinessNote(rule);
   return readiness == null ? executed : `${executed} · ${readiness}`;
 }
 
-/**
- * A spawn rule's latest run and, while it is paused, why. A run that ended with
- * its command's exit status states that status; any other ending states the
- * outcome. A rule that never ran a command states nothing here.
- */
-const RUN_OUTCOME_KEY: Readonly<Record<OperationOutcome, TranslationKey>> = Object.freeze({
-  succeeded: "events.lastRun.outcome.succeeded",
-  failed: "events.lastRun.outcome.failed",
-  timed_out: "events.lastRun.outcome.timed_out",
-  cancelled: "events.lastRun.outcome.cancelled",
-  outcome_unknown: "events.lastRun.outcome.outcome_unknown",
-});
-
-const PAUSE_REASON_KEY: Readonly<Record<NonNullable<DashboardContextEventOutput["pause_reason"]>, TranslationKey>> = Object.freeze({
+/** Why a paused subscription stopped firing and what failed, or nothing when it did not hold itself. */
+const PAUSE_REASON_KEY: Readonly<Record<NonNullable<ContextEventOutput["pause_reason"]>, TranslationKey>> = Object.freeze({
   consecutive_failures: "events.pauseReason.consecutive_failures",
   outcome_unknown: "events.pauseReason.outcome_unknown",
+  record_unreadable: "events.pauseReason.record_unreadable",
 });
 
-export function lastRunSummary(rule: {
-  last_run?: DashboardContextEventOutput["last_run"];
-  pause_reason?: DashboardContextEventOutput["pause_reason"];
+export function pauseReasonNote(rule: {
+  pause_reason?: ContextEventOutput["pause_reason"];
+  pause_error?: ContextEventOutput["pause_error"];
 }): string | null {
-  const run = rule.last_run;
-  const facts: string[] = [];
-  if (run != null) {
-    const at = formatTimestamp(run.fired_at);
-    if (run.outcome == null) facts.push(t("events.lastRun.running", { at }));
-    else if (run.outcome === "succeeded" && run.exit_code != null) facts.push(t("events.lastRun.exited", { at, code: run.exit_code }));
-    else facts.push(t("events.lastRun.ended", { at, outcome: t(RUN_OUTCOME_KEY[run.outcome]) }));
-  }
-  if (rule.pause_reason != null) facts.push(t(PAUSE_REASON_KEY[rule.pause_reason]));
-  return facts.length === 0 ? null : facts.join(" · ");
+  if (rule.pause_reason == null) return null;
+  const reason = t(PAUSE_REASON_KEY[rule.pause_reason]);
+  return rule.pause_error == null ? reason : t("events.pauseReason.withError", { reason, error: rule.pause_error });
 }
+
+export function commandTotals(summary: NonNullable<ContextEventOutput["command_summary"]>): string {
+  const status = summary.status == null ? null : t(OUTCOME_LABEL_KEY[OUTCOME_CLASS[summary.status]]);
+  return [
+    t("events.commands.counts", { attempts: summary.attempts, skipped: summary.skipped }),
+    summary.duration_ms == null ? null : formatSpanTotal(summary.duration_ms / 1000),
+    status,
+    pauseReasonNote(summary),
+  ].filter(Boolean).join(" · ");
+}
+
+export function latestCommand(rule: ContextEventOutput): string | null {
+  const latest = rule.command_summary;
+  if (latest?.fired_at == null) return null;
+  const at = formatAbsoluteInstant(latest.fired_at);
+  return latest.exit_code == null
+    ? t("events.commands.latest", { at })
+    : t("events.commands.exit", { at, code: latest.exit_code });
+}
+
+const NOTIFY_KEY: Readonly<Record<ContextEventOutput["notify"], TranslationKey>> = Object.freeze({
+  always: "events.notify.always",
+  on_failure: "events.notify.on_failure",
+  never: "events.notify.never",
+});
 
 const ACTION_BODY_LIMIT = 120;
 
-/** The registered action once. A long or multiline body can collapse visually; the string is not copied. */
-export function actionBody(action: EventAction): {
+/**
+ * The registered action once: the wake sentence, or the function's source with
+ * its name and notify setting as facts. A long or multiline body can collapse
+ * visually; the string is not copied.
+ */
+export function actionBody(rule: Pick<ContextEventOutput, "action" | "notify" | "unreadable">): {
   text: string;
   code: boolean;
   collapses: boolean;
   facts: readonly SummaryField[];
 } {
-  if (action.kind === "spawn") {
-    return { text: t(ACTION_KIND_KEY.spawn), code: false, collapses: false, facts: [] };
+  const action = rule.action;
+  if (rule.unreadable != null) {
+    return { text: t("events.action.unreadable", { record: rule.unreadable.key }), code: false, collapses: false, facts: [] };
   }
-  const code = "program" in action;
-  const text = code ? action.program : action.text;
-  const side = code ? codeSide(action) : messageSide(action);
-  const omitted = new Set<string>([t("events.action.textLabel"), t("events.action.programLabel")]);
+  if (action == null) {
+    return { text: t("events.action.wakeHeadline"), code: false, collapses: false, facts: [] };
+  }
   return {
-    text,
-    code,
-    collapses: text.length > ACTION_BODY_LIMIT || text.includes("\n"),
-    facts: side.detail.filter((field) => !omitted.has(field.label)),
+    text: action.code,
+    code: true,
+    collapses: action.code.length > ACTION_BODY_LIMIT || action.code.includes("\n"),
+    facts: [
+      { label: t("events.action.functionLabel"), value: action.name, verbatim: true },
+      { label: t("events.action.notifyLabel"), value: t(NOTIFY_KEY[rule.notify]), verbatim: false },
+    ],
   };
 }
 
@@ -654,7 +593,7 @@ function exactElapsedField(source: EventSource, field: SummaryField): SummaryFie
 export function sourceRecordFields(rule: {
   event_id: string;
   registered_at: number;
-  source_runtime: DashboardContextEventOutput["source_runtime"];
+  source_runtime: ContextEventOutput["source_runtime"];
   source: EventSource;
 }): SummaryField[] {
   const described = describeSource({ source: rule.source, next_fire_at: null });
@@ -669,7 +608,7 @@ export function sourceRecordFields(rule: {
     : [];
   return [
     { label: t("events.detail.eventId"), value: rule.event_id, verbatim: true },
-    { label: t("events.detail.registeredAt"), value: formatTimestamp(rule.registered_at), verbatim: false },
+    { label: t("events.detail.registeredAt"), value: formatAbsoluteInstant(rule.registered_at), verbatim: false },
     ...parameters,
     ...elapsed,
     { label: t("events.detail.sourceRuntime"), value: t(SOURCE_RUNTIME_LABEL[rule.source_runtime]), verbatim: false },

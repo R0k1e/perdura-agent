@@ -29,22 +29,22 @@ class WorkItemTerminalSubscriptions(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     active_subscriptions: tuple[str, ...]
+    still_open: JsonObject | None = None
 
 
 WORK_ITEM_STATE_FIELD_DESCRIPTIONS: tuple[tuple[str, str], ...] = (
-    ("phase", "ready, active, completed, or cancelled."),
+    ("phase", "active, completed, or cancelled."),
     ("goal", "The goal."),
-    ("done_when", "The done_when sentence, stored as a one-element list."),
-    (
-        "wait",
-        "The registered wait, when one is held; right after a wait registration that "
-        "replaced a held wait, followed by the wait it replaced.",
-    ),
+    ("done_when", "The done_when sentence, when the item has one."),
     ("refs", "The first three cited messages, when any."),
     ("ref_count", "How many messages the item cites."),
     (
+        "waiting_for",
+        "What the item waits for, as declared with update(waiting_for=): kind and target_id; absent once it ended.",
+    ),
+    (
         "result",
-        "The latest result this item's complete recorded, when any: version, title, files, at and attachments. Pass attachments to files= on an outgoing message to attach the exact delivered files.",
+        "The latest result this item's complete recorded, when any: version, title, files, at and attachments.",
     ),
 )
 WORK_ITEM_ALWAYS_PRESENT: tuple[str, ...] = ("phase",)
@@ -59,15 +59,20 @@ def work_item_state(handle: BaseHandle) -> JsonObject:
 def work_item_terminal_result(
     handle: BaseHandle,
     active_subscriptions: tuple[ContextSubscriptionObservation, ...],
+    *,
+    still_open: JsonObject | None,
 ) -> JsonObject:
     """Extend the item's existing projection with its current subscriptions."""
 
     observation = WorkItemTerminalSubscriptions(
+        still_open=still_open,
         active_subscriptions=tuple(
             subscription_line(row) for row in active_subscriptions
-        )
+        ),
     )
-    payload = _JSON_OBJECT.validate_python(observation.model_dump(mode="json"))
+    payload = _JSON_OBJECT.validate_python(
+        observation.model_dump(mode="json", exclude_none=True)
+    )
     return {**work_item_state(handle), **payload}
 
 

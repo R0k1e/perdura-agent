@@ -50,7 +50,10 @@ from perdura.abi.plugin.host_ports import (
     PreparedEffectPort,
     kernel_op,
 )
-from perdura.abi.plugin.im_activation_error import im_activation_delivery_error
+from perdura.abi.plugin.im_activation_error import (
+    im_activation_delivery_error,
+    unconfirmed_greeting_action,
+)
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.im_profile import resolve_im_profile_owner
 from perdura.abi.plugin.messaging_identity import (
@@ -81,9 +84,6 @@ from perdura.primitive.identities import ChannelId, MessageId
 from pydantic import BaseModel, ConfigDict, Field
 
 _ACTIVATION_ID_BYTES = 6
-_PROVIDER_REACHING_OPERATIONS = frozenset(
-    {IMOperation.ACTIVATE_FOR_CONTEXT, IMOperation.DISCONNECT}
-)
 
 
 class IMProfileRequest(BaseModel):
@@ -143,23 +143,38 @@ class IMExecutionProvider:
                 provider,
                 prepare=KernelPreparationBinding(prepare, owner_type=cls),
                 module=IM_MODULE_ROOT,
-                ceiling=SyscallCeiling.INLINE
-                if operation in _PROVIDER_REACHING_OPERATIONS
-                else SyscallCeiling.LOCAL,
+                ceiling=ceiling,
             )
-            for operation, provider, prepare in (
+            for operation, provider, prepare, ceiling in (
                 (
                     IMOperation.ACTIVATE_FOR_CONTEXT,
                     cls._activate_for_context,
                     cls._prepare_activation,
+                    SyscallCeiling.EXTERNAL,
                 ),
-                (IMOperation.LIST_CONFIGURED, cls._profile_rows, cls._prepare_profiles),
-                (IMOperation.LIST_SESSIONS, cls._session_rows, cls._prepare_sessions),
-                (IMOperation.DISCONNECT, cls._disconnect, cls._prepare_disconnect),
+                (
+                    IMOperation.LIST_CONFIGURED,
+                    cls._profile_rows,
+                    cls._prepare_profiles,
+                    SyscallCeiling.LOCAL,
+                ),
+                (
+                    IMOperation.LIST_SESSIONS,
+                    cls._session_rows,
+                    cls._prepare_sessions,
+                    SyscallCeiling.LOCAL,
+                ),
+                (
+                    IMOperation.DISCONNECT,
+                    cls._disconnect,
+                    cls._prepare_disconnect,
+                    SyscallCeiling.EXTERNAL,
+                ),
                 (
                     IMOperation.ACTIVATION_CANCEL,
                     cls._cancel_activation,
                     cls._prepare_cancel,
+                    SyscallCeiling.LOCAL,
                 ),
             )
         )
@@ -269,7 +284,7 @@ class IMExecutionProvider:
             if item.profile_id != profile_id:
                 continue
             discovered = _discovered_session(item)
-            binding = _run_operations(ctx).im_session_binding(
+            binding = _run_operations(ctx).messaging.im_session_binding(
                 platform=request.platform,
                 name=request.name,
                 chat_id=discovered.session_id,
@@ -284,10 +299,10 @@ class IMExecutionProvider:
                 )
             )
         seen = {row.session_id for row in rows}
-        for discovered in _run_operations(ctx).setup_conversations(account):
+        for discovered in _run_operations(ctx).messaging.setup_conversations(account):
             if discovered.session_id in seen:
                 continue
-            binding = _run_operations(ctx).im_session_binding(
+            binding = _run_operations(ctx).messaging.im_session_binding(
                 platform=request.platform,
                 name=request.name,
                 chat_id=discovered.session_id,
@@ -353,7 +368,7 @@ class IMExecutionProvider:
             known = {row.session_id: row for row in matching}
             known.update(
                 (row.session_id, row)
-                for row in _run_operations(ctx).setup_conversations(account)
+                for row in _run_operations(ctx).messaging.setup_conversations(account)
                 if row.session_id == request.chat_id
             )
             if len(known) != 1:
@@ -404,7 +419,7 @@ class IMExecutionProvider:
         )
         operations = _run_operations(ctx)
         if prepared.setup_person:
-            correlation = await operations.post_setup_person_greeting(
+            correlation = await operations.messaging.post_setup_person_greeting(
                 {
                     "platform": request.platform,
                     "name": request.name,
@@ -414,6 +429,7 @@ class IMExecutionProvider:
                 person=prepared.setup_person,
                 account=prepared.account,
                 ctx=ctx,
+                activation_id=operation_id,
             )
             await operations.submit_handle_operation(
                 HandleOperationSubmission(
@@ -447,6 +463,7 @@ class IMExecutionProvider:
             session=prepared.session,
             account=prepared.account,
             greeting_text=request.greeting,
+            activation_id=operation_id,
         )
         if prepared.setup_person_conversation:
             result = _as_setup_person_conversation(result)
@@ -634,7 +651,7 @@ async def _attach(
     account: MessagingAccountPermissionObject,
 ) -> str:
     attach_data = _json_result(
-        await _run_operations(ctx).attach_im_session_for_activation(
+        await _run_operations(ctx).messaging.attach_im_session_for_activation(
             _json_object(arguments), session=session, account=account, ctx=ctx
         ),
         location="IMExecutionProvider activation attach",
@@ -651,6 +668,7 @@ async def _attach_and_greet(
     session: IMDiscoveredSession,
     account: MessagingAccountPermissionObject,
     greeting_text: str,
+    activation_id: OperationId,
 ) -> JsonObject:
     """Attach a discovered session and post its verification greeting once."""
 
@@ -667,9 +685,9 @@ async def _attach_and_greet(
     try:
         generation = 0
         abandoned: SentMessageDelivery | None = None
-        greeting = run_operations.owned_message_delivery(
+        greeting = run_operations.messaging.owned_message_delivery(
             channel_id=channel_id,
-            identity=_verification_greeting_identity(generation),
+            identity=_verification_greeting_identity(ctx, generation),
         )
         while (
             greeting is not None
@@ -678,17 +696,18 @@ async def _attach_and_greet(
         ):
             abandoned = greeting
             generation += 1
-            greeting = run_operations.owned_message_delivery(
+            greeting = run_operations.messaging.owned_message_delivery(
                 channel_id=channel_id,
-                identity=_verification_greeting_identity(generation),
+                identity=_verification_greeting_identity(ctx, generation),
             )
         replaced = abandoned if greeting is None else None
         if greeting is None:
-            greeting = await run_operations.post_owned_message(
+            greeting = await run_operations.messaging.post_owned_message(
                 channel_id=channel_id,
-                identity=_verification_greeting_identity(generation),
+                identity=_verification_greeting_identity(ctx, generation),
                 text=greeting_text,
                 account=account,
+                activation_id=activation_id,
             )
     except Exception as verification_error:
         return _activation_verification_failed(
@@ -925,7 +944,7 @@ def _activation_verification_failed(
         platform=session.platform,
         name=session.name,
         activation_phase=IMActivationPhase.TASK_ATTACHED,
-        next_action=IMActivationNextAction.RETRY_VERIFICATION,
+        next_action=unconfirmed_greeting_action(possibly_delivered),
         context_addressable=False,
         attached_session_id=session.session_id,
         channel_id=channel_id,
@@ -936,16 +955,16 @@ def _activation_verification_failed(
     ).model_dump(mode="json")
 
 
-def _verification_greeting_identity(generation: int) -> str:
-    """The identity of one activation greeting of a Context in a session Channel.
+def _verification_greeting_identity(ctx: StepKernelCtx, generation: int) -> str:
+    """The identity of the greeting one call posts in a session Channel.
 
     Activation owns its greeting by this name instead of looking for it in the
     Channel's history, so no traffic in the Channel and no run that withholds
-    history makes a later call post a second one. A generation is used up only
+    history makes the call, made again, post a second one. A generation is used up only
     by an abandoned delivery; the next one names its replacement.
     """
 
-    return f"im-verification-greeting:{generation}"
+    return f"im-verification-greeting:{ctx.operation_id}:{generation}"
 
 
 __all__ = [

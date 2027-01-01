@@ -21,7 +21,7 @@ from perdura.infra.diagnostics.bundle import (
     write_diagnostic_bundle,
 )
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
-    namespace_generation_path,
+    namespace_generation_dir,
 )
 from perdura.primitive.identities import ContextId
 
@@ -54,10 +54,13 @@ def test_run_diagnosis_uses_only_canonical_durable_inputs(tmp_path: Path) -> Non
     )
     locator.parent.mkdir(parents=True, exist_ok=True)
     locator.write_bytes(b"abc")
-    generation = namespace_generation_path(
-        store_root,
-        ContextId("job-1"),
-        "terminal-1",
+    generation = (
+        namespace_generation_dir(
+            store_root,
+            ContextId("job-1"),
+            "terminal-1",
+        )
+        / "manifest.json"
     )
     generation.parent.mkdir(parents=True)
     generation.write_bytes(b'{"schema_version":1}')
@@ -78,9 +81,7 @@ def test_run_diagnosis_uses_only_canonical_durable_inputs(tmp_path: Path) -> Non
             for line in archive.read("messages.jsonl").decode("utf-8").splitlines()
         ]
     assert [message["message"]["message_name"] for message in messages] == [
-        "run.admitted",
-        "run.started",
-        "run.opening_brief",
+        "inference.admitted"
     ]
     assert {message["context_id"] for message in messages} == {"job-1"}
     runtime_evidence = _read_json(output, "runtime-evidence.json")
@@ -197,6 +198,6 @@ def test_subtree_builder_exports_descendants_and_excludes_the_sibling(
     }
     encoded = "\n".join(json.dumps(message) for message in messages)
     assert "context.closed" in encoded
-    assert tree.operation_id in encoded
+    assert tree.failure_message_id in encoded
     assert tree.grandchild_run_id in encoded
     assert tree.sibling not in encoded
