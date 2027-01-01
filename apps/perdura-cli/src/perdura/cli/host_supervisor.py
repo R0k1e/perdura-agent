@@ -40,7 +40,6 @@ from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 # Bytes on a lifeline are not a request; only its end of file is.
 _LIFELINE_READ_BYTES = 4096
-_CHILD_CHECK_MILLISECONDS = 250
 
 
 class HostLaunch(StrEnum):
@@ -113,6 +112,7 @@ class _StopRequest:
         self.child: subprocess.Popen[bytes] | None = None
         self._lifeline = lifeline
         self._wake_read, self._wake_write = os.pipe()
+        os.set_blocking(self._wake_read, False)
         os.set_blocking(self._wake_write, False)
 
     def handle(self, _signum: int, _frame: FrameType | None) -> None:
@@ -123,6 +123,9 @@ class _StopRequest:
         child = self.child
         if child is not None:
             child.send_signal(signal.SIGTERM)
+        self._wake()
+
+    def _wake(self, _signum: int = 0, _frame: FrameType | None = None) -> None:
         try:
             os.write(self._wake_write, b"\0")
         except BlockingIOError:
@@ -134,13 +137,26 @@ class _StopRequest:
         events.register(self._wake_read, select.POLLIN)
         if self._lifeline is not None:
             events.register(self._lifeline, select.POLLHUP)
-        while not self.requested:
-            status = child.poll()
-            if status is not None:
-                return status
-            for fd, flags in events.poll(_CHILD_CHECK_MILLISECONDS):
-                if fd == self._lifeline and flags & select.POLLHUP:
-                    self.handle(signal.SIGTERM, None)
+        # Install before polling the child so an early exit cannot be missed.
+        previous = signal.signal(signal.SIGCHLD, self._wake)
+        try:
+            while not self.requested:
+                status = child.poll()
+                if status is not None:
+                    return status
+                for fd, flags in events.poll():
+                    if fd == self._wake_read:
+                        os.read(fd, _LIFELINE_READ_BYTES)
+                    elif flags & select.POLLHUP:
+                        self.handle(signal.SIGTERM, None)
+        finally:
+            signal.signal(signal.SIGCHLD, previous)
+            # An exit between the poll and the status read can leave a wake
+            # byte behind. It must not shorten the next restart delay.
+            try:
+                os.read(self._wake_read, _LIFELINE_READ_BYTES)
+            except BlockingIOError:
+                pass
 
         deadline = self._deadline
         if deadline is None:
