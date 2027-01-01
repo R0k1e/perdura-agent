@@ -12,7 +12,7 @@ recorded_at = 2026-12-28
 statement = "Assigned by the coordinating Agent on 2026-12-28. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 9
+version = 10
 approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -130,6 +130,11 @@ id = "REQ-023"
 outcome = "A stop requested of the supervisor ends even a Host that does not respond, before or after readiness. The Host keeps its full shutdown budget and ordinary startup has no new time limit."
 acceptance = ["Exercise a child that ignores a stop signal or a closed lifeline, check that it is reaped without restart, and retain graceful exit and restart behavior."]
 
+[[change.contract.requirements]]
+id = "REQ-024"
+outcome = "The unreleased notes identify the changes since 0.1.5, the effects on existing installations and the actions needed for automation and scripts."
+acceptance = ["Check the notes against the released behavior, the upgrade path, the Dashboard and the current command surface."]
+
 [change.contract.autonomy]
 allowed = ["Integrate the eight assigned members and repair their interactions, tests and current documentation", "Repair subscription dispatch and the Connection controls", "Port the 0.1.5 repairs and review the affected dependencies"]
 requires_confirmation = ["Change a third-party Plugin interface or add another member"]
@@ -208,3 +213,8 @@ action = "Override Orval's exact js-yaml pin, refresh the npm lock and verify th
 id = "STEP-015"
 requirements = ["REQ-023"]
 action = "Bound the supervisor's wait after an explicit stop and check stalled and ordinary children, including desktop shutdown."
+
+[[change.execution.steps]]
+id = "STEP-016"
+requirements = ["REQ-024"]
+action = "Reconcile the unreleased changelog with the verified differences and the upgrade checks."
