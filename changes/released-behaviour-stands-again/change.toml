@@ -12,7 +12,7 @@ recorded_at = 2026-12-28
 statement = "Assigned by the coordinating Agent on 2026-12-28. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 10
+version = 11
 approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -135,6 +135,11 @@ id = "REQ-024"
 outcome = "The unreleased notes identify the changes since 0.1.5, the effects on existing installations and the actions needed for automation and scripts."
 acceptance = ["Check the notes against the released behavior, the upgrade path, the Dashboard and the current command surface."]
 
+[[change.contract.requirements]]
+id = "REQ-025"
+outcome = "The owner approved refusing a tool call when a pre-use hook times out or raises. A post-use hook failure preserves the committed result."
+acceptance = ["Check both phases with a raised error, a timeout and caller cancellation. Verify the recorded refusal, absence of effects, the remaining hooks and diagnostic redaction."]
+
 [change.contract.autonomy]
 allowed = ["Integrate the eight assigned members and repair their interactions, tests and current documentation", "Repair subscription dispatch and the Connection controls", "Port the 0.1.5 repairs and review the affected dependencies"]
 requires_confirmation = ["Change a third-party Plugin interface or add another member"]
@@ -218,3 +223,8 @@ action = "Bound the supervisor's wait after an explicit stop and check stalled a
 id = "STEP-016"
 requirements = ["REQ-024"]
 action = "Reconcile the unreleased changelog with the verified differences and the upgrade checks."
+
+[[change.execution.steps]]
+id = "STEP-017"
+requirements = ["REQ-025"]
+action = "Use the recorded refusal path for failed pre-use hooks, preserve post-use results and verify the two phases separately."
