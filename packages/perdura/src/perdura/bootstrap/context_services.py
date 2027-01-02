@@ -319,7 +319,10 @@ def compose_context_services(
             directories=owners.actors.directories,
         )
     )
-    code_runs = CodeRunQueries(context_reads, clock=runtime.command_time)
+    failure_mask = InstanceTextMask(host.instance_root)
+    code_runs = CodeRunQueries(
+        context_reads, clock=runtime.command_time, failure_mask=failure_mask.credentials
+    )
     context_results = ContextResultQueries(context_reads, clock=runtime.command_time)
     context_access = LocalContextFileRuntime(
         instance=runtime,
@@ -409,7 +412,7 @@ def compose_context_services(
             work_handoffs=library.conversations.personal_request_delegations,
             activity_queries=activity,
             observers_stopped=observer_quarantine.reason,
-            failure_mask=InstanceTextMask(host.instance_root).now,
+            failure_mask=failure_mask.now,
             dashboard_seen=lambda: runtime.state.dashboard_seen,
             read_model_prices=lambda: read_configured_model_prices(
                 runtime.state.settings, host.registry.resolve_provider_capability

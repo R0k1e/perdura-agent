@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from typing import NamedTuple, Protocol
 
@@ -38,6 +38,7 @@ from perdura.app.inference_prompt_views import (
     request_ref,
     request_view,
 )
+from perdura.app.inference_views import Redact
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunDetailView,
     DashboardCodeRunId,
@@ -48,6 +49,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunView,
     DashboardNamespaceChanges,
     DashboardNamespaceView,
+    DashboardOperationRecordView,
     DashboardPromptRole,
     DashboardProviderMessageView,
     DashboardTextOutputView,
@@ -150,12 +152,54 @@ def _require_limit(limit: int) -> None:
         raise ValueError("A page limit must be between 1 and 500")
 
 
+def _has_failure(run: DashboardCodeRunView) -> bool:
+    return run.error is not None or any(
+        record.error_summary is not None
+        for operation in run.operations
+        for record in (operation, *operation.effects)
+    )
+
+
+def _mask_operation[Record: DashboardOperationRecordView](
+    record: Record, redact: Redact
+) -> Record:
+    if record.error_summary is None:
+        return record
+    return record.model_copy(update={"error_summary": redact(record.error_summary)})
+
+
+def _mask_run(run: DashboardCodeRunView, redact: Redact) -> DashboardCodeRunView:
+    if not _has_failure(run):
+        return run
+    operations = tuple(
+        _mask_operation(operation, redact).model_copy(
+            update={
+                "effects": tuple(
+                    _mask_operation(effect, redact) for effect in operation.effects
+                )
+            }
+        )
+        for operation in run.operations
+    )
+    return run.model_copy(
+        update={
+            "error": None if run.error is None else redact(run.error),
+            "operations": operations,
+        }
+    )
+
+
 class CodeRunQueries:
     def __init__(
-        self, port: CodeRunReadPort, *, clock: Callable[[], OccurredAt]
+        self,
+        port: CodeRunReadPort,
+        *,
+        clock: Callable[[], OccurredAt],
+        failure_mask: Callable[[], Awaitable[Redact]] | None = None,
     ) -> None:
         self._port = port
         self._clock = clock
+        self._failure_mask = failure_mask
 
     async def list_code_runs(
         self,
@@ -168,12 +212,19 @@ class CodeRunQueries:
     ) -> Result[DashboardCodeRunPage, BoundaryError]:
         async def read() -> DashboardCodeRunPage:
             _require_limit(limit)
-            return await self._port.read(
+            page = await self._port.read(
                 call,
                 context_id,
                 partial(
                     _code_run_page, inference_id=inference_id, after=after, limit=limit
                 ),
+            )
+            if self._failure_mask is None or not any(map(_has_failure, page.items)):
+                return page
+            # Read the mask once, after the rows whose failures it must cover.
+            redact = await self._failure_mask()
+            return page.model_copy(
+                update={"items": tuple(_mask_run(run, redact) for run in page.items)}
             )
 
         return await boundary_result(read)
@@ -224,7 +275,28 @@ class CodeRunQueries:
                 observed_at=self._clock(),
             )
 
-        return await boundary_result(read)
+        async def masked() -> DashboardCodeRunDetailView:
+            detail = await read()
+            error = detail.error
+            if self._failure_mask is None or (
+                error is None and not _has_failure(detail.code_run)
+            ):
+                return detail
+            redact = await self._failure_mask()
+            if error is not None:
+                error = error.model_copy(
+                    update={
+                        "summary": redact(error.summary),
+                        "traceback": None
+                        if error.traceback is None
+                        else redact(error.traceback),
+                    }
+                )
+            return detail.model_copy(
+                update={"code_run": _mask_run(detail.code_run, redact), "error": error}
+            )
+
+        return await boundary_result(masked)
 
     async def prompt(
         self, call: BoundaryCallContext, context_id: ContextId, code_run_id: str

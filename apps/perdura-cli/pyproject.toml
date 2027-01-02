@@ -1,6 +1,6 @@
 [project]
 name = "perdura-cli"
-version = "0.1.5"
+version = "0.2.0"
 description = "Command-line application for local and remote Perdura workflows"
 license = "Apache-2.0"
 authors = [{ name = "R0k1e" }]
@@ -16,8 +16,8 @@ license-files = ["LICENSE"]
 readme = { text = "# perdura-cli\n\nCommand-line application for local and remote Perdura workflows. Part of Perdura Agent: https://github.com/R0k1e/perdura-agent\n", content-type = "text/markdown" }
 requires-python = ">=3.13"
 dependencies = [
-    "perdura==0.1.5",
-    "perdura-sdk==0.1.5",
+    "perdura==0.2.0",
+    "perdura-sdk==0.2.0",
     "anyio>=4.16.0",
     "loguru>=0.7.3",
     "pydantic>=2.12.4",

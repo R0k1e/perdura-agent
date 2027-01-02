@@ -1,6 +1,6 @@
 [project]
 name = "perdura"
-version = "0.1.5"
+version = "0.2.0"
 description = "Tell it once. See what it did. A CodeAct harness: the model decides, and the runtime keeps the task's state and shows the model a projection of it."
 license = "Apache-2.0"
 authors = [{ name = "R0k1e" }]
@@ -16,7 +16,7 @@ license-files = ["LICENSE"]
 readme = { text = "# perdura\n\nCodeAct ReAct Agent Framework — execution engine, kernel, server. Part of Perdura Agent: https://github.com/R0k1e/perdura-agent\n", content-type = "text/markdown" }
 requires-python = ">=3.13"
 dependencies = [
-    "perdura-abi==0.1.5",
+    "perdura-abi==0.2.0",
     "fastapi>=0.138.0",
     "httpx[socks]>=0.28.1",
     "httpcore>=1.0.9",

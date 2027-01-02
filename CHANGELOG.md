@@ -1,6 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2027-01-02
+
+### Keep working while the Agent waits
+
+You can ask for progress while the Agent waits for a decision. For
+example, ask it to prepare two reports in separate workspaces. One
+can finish while the other waits for your choice. Open **Receipts**
+to see what each task delivered and which files it submitted.
+
+### Conversations and automation
 
 - You can ask the Agent another question in the same workspace while
   it waits for your answer. To answer the original question in the
@@ -12,6 +21,8 @@
   can also listen for incoming messages. The Agent can use a rule to
   handle routine messages without calling the model. When the rule
   needs a decision, the model receives the message and the reason.
+### Recovery and visibility
+
 - If Perdura stops while code is running, the Agent now sees the last
   recorded line and the operation each interrupted coroutine was waiting
   for. It can check which operations finished and which have an unknown
@@ -53,6 +64,10 @@
   missing, Perdura now refuses to export diagnostics. Check old
   errors before sharing a bundle if you have rotated or deleted a
   secret. Older text can still contain the previous value.
+- The Dashboard now masks known credentials in the code execution
+  list, error details and tracebacks. If the secret store cannot be
+  read, Perdura withholds those error messages. The masking rules also
+  recognize common token formats in diagnostics.
 
 ### Before upgrading from 0.1.5
 
