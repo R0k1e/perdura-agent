@@ -7,7 +7,7 @@ import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.waiting_secret_store import WaitingReads, reached
 from perdura.infra.config.paths import instance_secrets_dir
-from perdura.infra.diagnostics.redaction import InstanceTextMask
+from perdura.infra.diagnostics.redaction import InstanceTextMask, redact_text_value
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 
 pytestmark = pytest.mark.anyio
@@ -27,6 +27,15 @@ async def _shown(mask: InstanceTextMask) -> str:
         while "withheld" in (text := (await mask.now())(_TEXT)):
             await asyncio.sleep(0.01)
     return text
+
+
+def test_recognizable_tokens_without_a_registered_value_are_masked() -> None:
+    token = "sk-proj-" + "a" * 24
+    bearer = "b" * 24
+    message = f"Failed with {token}, Bearer {bearer}, at sk-short."
+    assert redact_text_value(message, ()) == (
+        "Failed with <redacted:credential>, Bearer <redacted:credential>, at sk-short."
+    )
 
 
 async def test_a_page_is_masked_by_a_read_that_began_after_it_asked(

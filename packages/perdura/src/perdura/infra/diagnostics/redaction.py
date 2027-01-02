@@ -68,6 +68,13 @@ _TEXT_CONTENT_TYPES = frozenset(
 _AUTH_HEADER_PATTERN = re.compile(
     r"(?i)\b(authorization\s*[:=]\s*)(?:bearer|basic|token)\s+[^\s\",}]+"
 )
+# A provider can put a token in an exception without its field name. Match
+# distinctive formats only, leaving ordinary identifiers and paths readable.
+_TOKEN_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b"
+)
+_BEARER_PATTERN = re.compile(r"(?i)\b(Bearer[ \t]+)[A-Za-z0-9._~+/-]{16,}=*")
 _COOKIE_HEADER_PATTERN = re.compile(r"(?i)\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]+")
 # Which key names carry a credential, and where that key's value begins. Both
 # value shapes -- the scalar the field pattern rewrites and the container the
@@ -409,7 +416,7 @@ def _normalized_secret_name(name: str) -> str:
     return name.upper().replace("-", "_")
 
 
-def _redact_string(value: str, replacements: tuple[tuple[str, str], ...]) -> str:
+def _redact_credentials(value: str, replacements: tuple[tuple[str, str], ...]) -> str:
     redacted = value
     redacted = _AUTH_HEADER_PATTERN.sub(
         lambda match: f"{match.group(1)}{_CREDENTIAL_VALUE_PLACEHOLDER}",
@@ -435,7 +442,11 @@ def _redact_string(value: str, replacements: tuple[tuple[str, str], ...]) -> str
     for plaintext, placeholder in replacements:
         if plaintext in redacted:
             redacted = redacted.replace(plaintext, placeholder)
-    return _redact_host_identity(redacted)
+    redacted = _BEARER_PATTERN.sub(
+        lambda match: f"{match.group(1)}{_CREDENTIAL_VALUE_PLACEHOLDER}", redacted
+    )
+    redacted = _TOKEN_PATTERN.sub(_CREDENTIAL_VALUE_PLACEHOLDER, redacted)
+    return redacted
 
 
 def _is_secret_env_name(name: str) -> bool:
@@ -574,7 +585,7 @@ def redact_text_value(
     value: str,
     replacements: tuple[tuple[str, str], ...],
 ) -> str:
-    return _redact_string(value, replacements)
+    return _redact_host_identity(_redact_credentials(value, replacements))
 
 
 # How long pages wait for one read of the store, which then waits for a person.
@@ -610,6 +621,12 @@ class InstanceTextMask:
     async def now(self) -> Callable[[str], str]:
         """What masks any number of texts, as far as the store answers now."""
 
+        credentials = await self.credentials()
+        return lambda text: _redact_host_identity(credentials(text))
+
+    async def credentials(self) -> Callable[[str], str]:
+        """Protect credentials while keeping local paths usable in approval errors."""
+
         earlier = self._reading
         if earlier is not None and not await earlier.ended():
             return _withhold_until_read
@@ -632,7 +649,7 @@ class InstanceTextMask:
         except SecretsUnreadable as error:
             withheld = f"This text is withheld. {error}"
             return lambda _value: withheld
-        return partial(redact_text_value, replacements=replacements)
+        return partial(_redact_credentials, replacements=replacements)
 
 
 def _withhold_until_read(_value: str) -> str:

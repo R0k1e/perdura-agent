@@ -18,6 +18,8 @@ import anyio
 import httpx
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryPage
+from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path
 from perdura.kernel.instance.run_manifest import (
     RECORD_RUN_MANIFEST,
     RUN_MANIFEST_RECORDED_NAME,
@@ -806,9 +808,9 @@ async def _prove_runtime(
         else _capture_startup_evidence(proof_root / "instance")
     )
     observed_manifest: MessageHistoryPage | None = None
-    port = 8123
+    instance = proof_root / "instance"
     process = await anyio.open_process(
-        [str(executable), "start", "--port", str(port), "--no-open"],
+        [str(executable), "start", "--port", "0", "--no-open"],
         cwd=proof_root,
         env=environment,
         stdout=subprocess.PIPE,
@@ -835,13 +837,22 @@ async def _prove_runtime(
                         f"{executable}: resident process exited before readiness; "
                         f"output={captured.decode(errors='replace')!r}"
                     )
-        request_headers = {"X-Request-ID": "installed-release-proof"}
+        holder = InstanceLock.read_live_holder(instance_lock_path(instance))
+        if holder is None or holder.listen_origin is None:
+            raise ValueError("Installed Host did not report its loopback listener")
+        origin = httpx.URL(holder.listen_origin)
+        if holder.listen_origin != f"http://127.0.0.1:{origin.port}":
+            raise ValueError("Installed Host did not bind an ephemeral loopback port")
+        request_headers = {
+            "X-Request-ID": "installed-release-proof",
+            "Authorization": f"Bearer {InstanceApiToken(instance).read()}",
+        }
         async with httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{port}", timeout=15, follow_redirects=True
+            base_url=holder.listen_origin, timeout=15, follow_redirects=True
         ) as client:
             health = await client.get("/health", headers=request_headers)
             health.raise_for_status()
-            dashboard = await client.get("/", headers=request_headers)
+            dashboard = await client.get("/")
             dashboard.raise_for_status()
             setup = await client.get("/ui-api/v1/setup/status", headers=request_headers)
             setup.raise_for_status()
@@ -946,8 +957,34 @@ async def _verify_install_async(
             "PERDURA_INSTANCE_DIR": str(proof_root / "instance"),
             "PYTHONPATH": "",
         }
+        # The Dashboard contract is generated with the locked FastAPI and
+        # Pydantic versions. The desktop build uses the same production graph.
+        constraints = proof_root / "constraints.txt"
         subprocess.run(
-            isolated_install_command(cli_wheel, dependencies),
+            [
+                "uv",
+                "export",
+                "--locked",
+                "--no-dev",
+                "--no-hashes",
+                "--no-emit-workspace",
+                "--package",
+                "perdura-cli",
+                "--format",
+                "requirements-txt",
+                "--output-file",
+                str(constraints),
+            ],
+            cwd=REPO_ROOT,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            [
+                *isolated_install_command(cli_wheel, dependencies),
+                "--constraints",
+                str(constraints),
+            ],
             cwd=proof_root,
             env=environment,
             check=True,
