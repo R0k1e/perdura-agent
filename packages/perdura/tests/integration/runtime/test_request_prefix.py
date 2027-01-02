@@ -574,6 +574,7 @@ async def test_four_publications_remove_old_messages(
                 background=True,
             ),
             "Asked.",
+            "Answer read.",
             code_tool_turn(
                 "Reply.",
                 "await me.get(next(e for e in me.context.tail if 'Reply to this' in e['text'] and e['kind'] == 'message')['sources'][0]).reply('Done')",
@@ -621,8 +622,9 @@ async def test_four_publications_remove_old_messages(
                 server,
                 context_id=context,
                 predicate=lambda state: len(state.code_run_ends) == 1
-                and state.active_inference is None,
-                what="the card answer",
+                and state.active_inference is None
+                and all(not item.unowned for item in state.open_inputs),
+                what="the request that reads the card answer",
             )
             await converse(host, context, "Reply to this")
             await converse(host, context, "Send a message")
@@ -641,7 +643,7 @@ async def test_four_publications_remove_old_messages(
                 assert state.sections.head.published_version > version
                 version = state.sections.head.published_version
             old = {
-                str(m.message_id) for m in state.messages[: len(waiting.messages) + 5]
+                str(m.message_id) for m in state.messages[: len(waiting.messages) + 6]
             }
             assert not old.intersection(
                 source for e in state.sections.tail for source in e.sources
