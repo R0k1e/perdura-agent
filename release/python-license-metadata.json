@@ -1185,17 +1185,17 @@
     },
     {
       "name": "pillow",
-      "version": "13.0.0",
+      "version": "13.1.0",
       "license": "MIT-CMU",
       "artifact": {
-        "url": "https://files.pythonhosted.org/packages/41/9f/e5b51f2ce8ef4563215334035403ce61a244f93a2e65c24a940131618f87/pillow-13.0.0-cp314-cp314-win_arm64.whl",
-        "hash": "sha256:a6aaa7871aebca081eb5c45f83e845bbd9712ae99fa9286dbfdcee835e63f4b4"
+        "url": "https://files.pythonhosted.org/packages/4f/26/94dbfd9b980753dcc4322377ef6e132a7e210efa1e3485f057770b5eb64b/pillow-13.1.0-cp315-cp315-win_arm64.whl",
+        "hash": "sha256:c983a25ebcb89e1183425e9f58cfaaaeefd47a3dddfec63a0dd9eda4ab3cf274"
       },
       "metadata": {
-        "url": "https://files.pythonhosted.org/packages/41/9f/e5b51f2ce8ef4563215334035403ce61a244f93a2e65c24a940131618f87/pillow-13.0.0-cp314-cp314-win_arm64.whl.metadata",
-        "sha256": "140f39cb31ec9b46109828a6286f034a4848621263d6aab38d2f142083dd06c5"
+        "url": "https://files.pythonhosted.org/packages/4f/26/94dbfd9b980753dcc4322377ef6e132a7e210efa1e3485f057770b5eb64b/pillow-13.1.0-cp315-cp315-win_arm64.whl.metadata",
+        "sha256": "0dc5de541f0f3b0eb7eeddffa451d7e5df431fbc253a7c8e684d6d7e301f79ea"
       },
-      "source": "https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz"
+      "source": "https://files.pythonhosted.org/packages/4a/ad/643c34dbd35d4a5e2b4959322b17e7d0f2764aeafc8d878a6b6fc8fc3dd2/pillow-13.1.0.tar.gz"
     },
     {
       "name": "playwright",

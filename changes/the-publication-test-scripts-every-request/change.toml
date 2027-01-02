@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "the-publication-test-scripts-every-request"
+
+[change.source]
+kind = "agent_direction"
+summary = "test_four_publications_remove_old_messages failed once in a loaded member run. Code that ends starts a model request that reads its result, and the test scripts no answer for that request: it passes only when its next message arrives first and joins the same request."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2027-01-02
+statement = "The owner authorized completing the repairs the 0.2.0 release needs and merging them to main. Tagging and publication require separate approval."
+
+[change.contract]
+version = 1
+approved_base = "0fa6d48d7a1ba0e7f8f31b4e637f8dcd5d4fe88e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The publication test passes whether or not its next message arrives before the request that reads the ended code."
+acceptance = ["The test scripts an answer for the request that reads the code's result and waits until that request has settled.", "With a delay after the card answer the previous test fails and the changed test passes.", "Every assertion about publication stays in force."]
+
+[change.contract.autonomy]
+allowed = ["Change the script and the waits of this test."]
+requires_confirmation = ["Changes to product behavior, tagging and publication."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Script the request that reads the code's result, wait for it to settle, and run the test with and without the delay."
