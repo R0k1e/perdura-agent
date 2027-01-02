@@ -545,6 +545,17 @@ export function smokeStartupReadiness(health, responseOk) {
   return { profile: health.profile, runtime_phase: runtimePhase.status };
 }
 
+export function knownAnswerVerdict(result, model) {
+  if (result?.outcome !== "completed" || result.answer !== "42") {
+    throw new Error(
+      `Installed Runtime did not complete the known-answer Task with "42": ${JSON.stringify({
+        outcome: result?.outcome, answer: result?.answer, error: result?.error,
+      })}`,
+    );
+  }
+  return { model, outcome: result.outcome, answer: result.answer };
+}
+
 function runModelCommand(program, args, options, label, input) {
   return new Promise((resolvePromise, rejectPromise) => {
     const process = execFile(program, args, options, (error, stdout) => {
@@ -659,14 +670,11 @@ print(json.dumps({"origin": holder.listen_origin, "token": token.read(), "tokenP
     let modelTask;
     if (modelAcceptance !== undefined) {
       const result = await runModelCommand(launch.program, [
-        "-m", "perdura", "run", "Compute 6 * 7. Return only the integer result as the Task output.",
+        "-m", "perdura", "run", "Compute 6 * 7. Send me the integer result as one message with no other text.",
         "--name", "Installation smoke Task", "--model", modelId, "--mcp-servers", "[]", "--non-interactive",
         "--connect", origin, "--api-token-file", tokenPath,
       ], commandOptions, "known-answer Task");
-      if (result.status !== "returned" || result.output !== 42) {
-        throw new Error("Installed Runtime did not return 42 from the known-answer Task");
-      }
-      modelTask = { model: modelAcceptance.model, status: result.status, output: result.output };
+      modelTask = knownAnswerVerdict(result, modelAcceptance.model);
     }
     if (!(await stopChild(child))) {
       throw new Error("Installed Runtime did not exit cleanly on stdin EOF");
