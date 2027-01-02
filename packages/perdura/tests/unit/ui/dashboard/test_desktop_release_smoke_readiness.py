@@ -32,6 +32,16 @@ try {{
 }}
 """
 
+_JUDGE = f"""
+import {{ knownAnswerVerdict }} from {_SMOKE_MODULE};
+try {{
+  const result = knownAnswerVerdict(JSON.parse(process.env.SMOKE_RESULT), "release-model");
+  process.stdout.write(JSON.stringify({{ ok: true, result }}));
+}} catch (error) {{
+  process.stdout.write(JSON.stringify({{ ok: false, error: error.message }}));
+}}
+"""
+
 _STARTUP_FAILED_AGGREGATE = {
     "profile": "startup",
     "status": "failed",
@@ -65,6 +75,45 @@ def _evaluate(health: object, response_ok: bool) -> dict[str, object]:
         ),
     )
     return json.loads(completed.stdout)
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The Node module judges a JSON run result with the checked-in pure function; it starts no Runtime, browser or installer.",
+)
+def _judge(result: object) -> dict[str, object]:
+    completed = subprocess.run(  # noqa: S603
+        [_node(), "--input-type=module", "-e", _JUDGE],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=subprocess_environment(SMOKE_RESULT=json.dumps(result)),
+    )
+    return json.loads(completed.stdout)
+
+
+def test_a_completed_run_that_answers_42_is_release_evidence() -> None:
+    verdict = _judge({"outcome": "completed", "answer": "42", "error": None})
+
+    assert verdict == {
+        "ok": True,
+        "result": {"model": "release-model", "outcome": "completed", "answer": "42"},
+    }
+
+
+@pytest.mark.parametrize(
+    "result",
+    (
+        {"outcome": "completed", "answer": "41", "error": None},
+        {"outcome": "completed", "answer": None, "error": None},
+        {"outcome": "failed", "answer": "42", "error": "the model refused"},
+        {"status": "returned", "output": 42},
+        None,
+    ),
+    ids=("wrong-answer", "no-answer", "failed-run", "retired-fields", "no-result"),
+)
+def test_any_other_run_result_is_refused(result: object) -> None:
+    assert _judge(result)["ok"] is False
 
 
 def test_a_blank_instance_passes_when_runtime_phase_is_ok() -> None:
