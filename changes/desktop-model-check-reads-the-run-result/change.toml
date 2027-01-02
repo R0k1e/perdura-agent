@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "desktop-model-check-reads-the-run-result"
+
+[change.source]
+kind = "human_direction"
+summary = "Repair the installed desktop model check before the 0.2.0 release so it reads the result that perdura run prints."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2027-01-02
+statement = "The owner directed the repair of the installed desktop model check as the first step toward the 0.2.0 release. Delivery to main, tagging and publication require separate approval."
+
+[change.contract]
+version = 1
+approved_base = "78b6c5b14702abc5a13d54c9ce0d9729d4f84fd4" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The installed desktop check with a model accepts the run only when it completed and its answer is the string 42."
+acceptance = ["A completed run that answers 42 passes and the release evidence names the model, outcome and answer.", "A wrong answer, a missing answer and a run that did not complete are each refused.", "The check without a model is unchanged."]
+
+[change.contract.autonomy]
+allowed = ["Change the known-answer task text, its verdict and the tests of that verdict."]
+requires_confirmation = ["Changes to the perdura run result, delivery to main, tagging and publication."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Ask the Agent to send the answer, judge the printed outcome and answer, and exercise the check against a scripted model."
