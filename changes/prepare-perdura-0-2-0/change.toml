@@ -20,11 +20,21 @@ id = "REQ-001"
 outcome = "The 0.2.0 candidate identifies one consistent source and desktop release and explains the changes since 0.1.5."
 acceptance = ["The version check accepts v0.2.0 and rejects v0.1.5. The workspace locks and license metadata match the release manifests.", "The dated changelog explains the new behavior and the upgrade steps for existing instances and scripts.", "The candidate passes the repository checks and the results of the upgrade and compatibility probes are available for review."]
 
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The installed release verifier exercises the exact wheels with the locked dependencies and the current authenticated Host interface."
+acceptance = ["The verifier uses the candidate lock, discovers the isolated listener and authenticates its protected reads. The installed Dashboard, settings, diagnostics, catalog, export and existing optional activity checks retain their assertions.", "The verifier rejects a mismatched artifact and a failed Host or HTTP check, and stops its own Host after success or failure."]
+
 [change.contract.autonomy]
-allowed = ["Align release metadata and notes, prepare the candidate and exercise existing behavior against isolated data."]
+allowed = ["Align release metadata and notes, prepare the candidate, repair the installed release verifier and exercise existing behavior against isolated data."]
 requires_confirmation = ["Changes to product behavior, delivery to main, tagging and publication."]
 
 [[change.execution.steps]]
 id = "STEP-001"
 requirements = ["REQ-001"]
 action = "Synchronize the package and desktop versions, lockfiles and license records. Review and date the release notes. Run version, compatibility and repository checks."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Use the production dependency lock and the local Instance authority in the wheel verifier. Run the verifier on the built candidate and check its rejection paths."
