@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "image-reading-uses-patched-pillow"
+
+[change.source]
+kind = "agent_direction"
+summary = "The dependency audit of the delivered main commit reports CVE-2026-137940 in Pillow 13.0.0, which Perdura uses to read images. Pillow 13.1.0 fixes it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2027-01-02
+statement = "The owner authorized completing the repairs the 0.2.0 release needs and merging them to main. Tagging and publication require separate approval."
+
+[change.contract]
+version = 1
+approved_base = "0fa6d48d7a1ba0e7f8f31b4e637f8dcd5d4fe88e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Perdura installs and ships a Pillow release without the reported vulnerability."
+acceptance = ["The dependency audit passes.", "The declared floor, the lock and the bundled license record name the same patched release.", "The existing image reading tests pass."]
+
+[change.contract.autonomy]
+allowed = ["Raise the Pillow floor and lock, and refresh its license record."]
+requires_confirmation = ["Changes to image behavior, tagging and publication."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Raise Pillow to 13.1.0, refresh the lock and license record, and run the audit and the image tests."
