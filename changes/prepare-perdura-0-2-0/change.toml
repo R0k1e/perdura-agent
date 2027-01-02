@@ -25,8 +25,13 @@ id = "REQ-002"
 outcome = "The installed release verifier exercises the exact wheels with the locked dependencies and the current authenticated Host interface."
 acceptance = ["The verifier uses the candidate lock, discovers the isolated listener and authenticates its protected reads. The installed Dashboard, settings, diagnostics, catalog, export and existing optional activity checks retain their assertions.", "The verifier rejects a mismatched artifact and a failed Host or HTTP check, and stops its own Host after success or failure."]
 
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The Dashboard protects recognizable credentials in CodeRun failure text before returning the list or detail."
+acceptance = ["A recorded error containing a currently registered secret or an identifiable credential is masked in the CodeRun list, detail and traceback. An unreadable secret store withholds the affected text.", "The original record stays intact. Successful pages do not load the secret store and the failure mask is obtained at most once per response."]
+
 [change.contract.autonomy]
-allowed = ["Align release metadata and notes, prepare the candidate, repair the installed release verifier and exercise existing behavior against isolated data."]
+allowed = ["Align release metadata and notes, prepare the candidate, repair the installed release verifier, protect displayed CodeRun failures and exercise existing behavior against isolated data."]
 requires_confirmation = ["Changes to product behavior, delivery to main, tagging and publication."]
 
 [[change.execution.steps]]
@@ -38,3 +43,8 @@ action = "Synchronize the package and desktop versions, lockfiles and license re
 id = "STEP-002"
 requirements = ["REQ-002"]
 action = "Use the production dependency lock and the local Instance authority in the wheel verifier. Run the verifier on the built candidate and check its rejection paths."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "Use the Instance text mask for Dashboard CodeRun errors and exercise the list and detail endpoints against synthetic failures."

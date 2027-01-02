@@ -11,10 +11,56 @@ from helpers.conversation_runs import (
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.raster_fixtures import TINY_PNG
+from perdura.infra.diagnostics import redaction
 from perdura.kernel.context import code_run_commands
 from perdura.kernel.context.namespace_rows import NAMESPACE_INTERVAL
 
 pytestmark = pytest.mark.anyio
+
+
+async def test_code_run_failure_text_uses_the_current_instance_mask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only the raised error contains the value, never the submitted source.
+    value = "synthetic-current-value"
+    code = f"raise RuntimeError('failed: ' + bytes({list(value.encode())}).decode())"
+    reads = 0
+
+    def registered(_directory: Path) -> tuple[str, ...]:
+        nonlocal reads
+        reads += 1
+        return (value,)
+
+    async with scripted_inference(
+        tmp_path, monkeypatch, (code_tool_turn("Fail", code), "Done.")
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Try once")
+            monkeypatch.setattr(redaction, "stored_secret_values", registered)
+            path = f"/ui-api/v1/contexts/{context}/code-runs"
+            listed = await host.http.get(path)
+            assert listed.status_code == 200
+            (run,) = listed.json()["items"]
+            assert run["error"].endswith("failed: <secret:backend>")
+            assert reads == 1
+            detail = await host.http.get(f"{path}/{run['code_run_id']}")
+            assert detail.status_code == 200
+            assert reads == 2
+            assert value not in detail.text
+            assert detail.json()["code_run"]["error"] == run["error"]
+            assert detail.json()["error"]["summary"] == run["error"]
+            assert "failed: <secret:backend>" in detail.json()["error"]["traceback"]
+            assert detail.json()["code"] == code
+
+            def unavailable(_directory: Path) -> tuple[str, ...]:
+                raise redaction.SecretsUnreadable("Store unavailable.")
+
+            monkeypatch.setattr(redaction, "stored_secret_values", unavailable)
+            withheld = await host.http.get(f"{path}/{run['code_run_id']}")
+            assert withheld.status_code == 200
+            assert "withheld" in withheld.json()["error"]["summary"]
+            assert value not in withheld.text
 
 
 async def test_repeated_calls_locate_their_own_operations(
@@ -30,6 +76,11 @@ await second.cancel()"""
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, "Do both")
+
+            def unexpected_read(_directory: Path) -> tuple[str, ...]:
+                pytest.fail("A successful page should not read the secret store.")
+
+            monkeypatch.setattr(redaction, "stored_secret_values", unexpected_read)
             response = await host.http.get(f"/ui-api/v1/contexts/{context}/code-runs")
             assert response.status_code == 200
             operations = response.json()["items"][0]["operations"]

@@ -64,6 +64,10 @@ to see what each task delivered and which files it submitted.
   missing, Perdura now refuses to export diagnostics. Check old
   errors before sharing a bundle if you have rotated or deleted a
   secret. Older text can still contain the previous value.
+- The Dashboard now masks known credentials in the code execution
+  list, error details and tracebacks. If the secret store cannot be
+  read, Perdura withholds those error messages. The masking rules also
+  recognize common token formats in diagnostics.
 
 ### Before upgrading from 0.1.5
 

@@ -68,6 +68,13 @@ _TEXT_CONTENT_TYPES = frozenset(
 _AUTH_HEADER_PATTERN = re.compile(
     r"(?i)\b(authorization\s*[:=]\s*)(?:bearer|basic|token)\s+[^\s\",}]+"
 )
+# A provider can put a token in an exception without its field name. Match
+# distinctive formats only, leaving ordinary identifiers and paths readable.
+_TOKEN_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b"
+)
+_BEARER_PATTERN = re.compile(r"(?i)\b(Bearer[ \t]+)[A-Za-z0-9._~+/-]{16,}=*")
 _COOKIE_HEADER_PATTERN = re.compile(r"(?i)\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]+")
 # Which key names carry a credential, and where that key's value begins. Both
 # value shapes -- the scalar the field pattern rewrites and the container the
@@ -435,6 +442,10 @@ def _redact_string(value: str, replacements: tuple[tuple[str, str], ...]) -> str
     for plaintext, placeholder in replacements:
         if plaintext in redacted:
             redacted = redacted.replace(plaintext, placeholder)
+    redacted = _BEARER_PATTERN.sub(
+        lambda match: f"{match.group(1)}{_CREDENTIAL_VALUE_PLACEHOLDER}", redacted
+    )
+    redacted = _TOKEN_PATTERN.sub(_CREDENTIAL_VALUE_PLACEHOLDER, redacted)
     return _redact_host_identity(redacted)
 
 
